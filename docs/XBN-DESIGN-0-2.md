@@ -196,6 +196,8 @@ func main()
 endfunc
 ```
 
+`show_label(User("Aya"))` では、実引数の型から `T = User` と推論する。`show_label[User](User("Aya"))` と明示しても同じ具体化を呼び出す。どちらの書き方でも、コンパイル時に `User` が `Named` を満たすことを検査する。
+
 期待出力
 
 ```text
