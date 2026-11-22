@@ -1,0 +1,4 @@
+' 不正な UTF-8 を decode に渡すと ValueError を報告する。
+func main()
+    print(decode(b"\xFF"))
+endfunc

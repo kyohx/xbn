@@ -1,0 +1,4 @@
+' 標準 test モジュールと同名で、異なるシグネチャのローカル関数を提供する。
+pub func assert(value: int) -> int
+    return value + 1
+endfunc

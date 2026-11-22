@@ -1,0 +1,5 @@
+' 比較できない配列型は test.assert_equal で拒否されることを検証する。
+import test
+func main()
+    test.assert_equal([1], [1])
+endfunc

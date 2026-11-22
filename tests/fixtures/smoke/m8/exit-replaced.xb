@@ -1,0 +1,18 @@
+' finally で発生した例外が保留中の終了要求を置き換えることを検証する。
+import system
+func main()
+    try
+        try
+            system.exit(23)
+        finally
+            throw ValueError("replacement")
+        endtry
+    catch e: ValueError
+        print("recovered")
+    endtry
+    try
+        system.exit(256)
+    catch e: ValueError
+        print("range checked")
+    endtry
+endfunc

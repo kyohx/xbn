@@ -1,0 +1,157 @@
+use super::*;
+use std::{
+    collections::HashMap,
+    env,
+    process::{Command, Stdio},
+    time::Instant,
+};
+
+struct EnvironmentChange {
+    name: String,
+    value: Option<String>,
+}
+
+thread_local! {
+    // A timed-out DNS resolver may still be reading the host environment.
+    // Keep language changes local and pass them explicitly to child processes.
+    static ENVIRONMENT: RefCell<HashMap<String, EnvironmentChange>> = RefCell::default();
+    static START: Instant = Instant::now();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xb_start_clock() {
+    START.with(|_| {});
+}
+
+pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    match op {
+        Operation::SystemOs => Ok(text(env::consts::OS)),
+        Operation::SystemMonotonic => START
+            .with(|start| Word::try_from(start.elapsed().as_nanos()).map_err(|_| SIZE_OVERFLOW)),
+        Operation::SystemRun => run(args),
+        _ => Err(VALUE_ERROR),
+    }
+}
+
+pub(super) fn environment(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    if op == Operation::EnvArgs {
+        return env::args_os()
+            .skip(1)
+            .map(|arg| arg.into_string().map_err(|_| VALUE_ERROR))
+            .collect::<Result<Vec<_>, _>>()
+            .map(strings);
+    }
+    let name = args.text(0);
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return Err(VALUE_ERROR);
+    }
+    let key = if cfg!(windows) {
+        name.to_uppercase()
+    } else {
+        name.to_string()
+    };
+    ENVIRONMENT.with(|environment| match op {
+        Operation::EnvGet => {
+            let environment = environment.borrow();
+            let value = if let Some(change) = environment.get(&key) {
+                change.value.clone()
+            } else {
+                env::var_os(&*name)
+                    .map(|value| value.into_string().map_err(|_| VALUE_ERROR))
+                    .transpose()?
+            };
+            Ok(optional(value.map(|value| managed(Object::Text(value)))))
+        }
+        Operation::EnvSet | Operation::EnvUnset => {
+            let value = if op == Operation::EnvSet {
+                let value = args.text(1);
+                if value.contains('\0') {
+                    return Err(VALUE_ERROR);
+                }
+                Some(value.to_string())
+            } else {
+                None
+            };
+            environment.borrow_mut().insert(
+                key,
+                EnvironmentChange {
+                    name: name.to_string(),
+                    value,
+                },
+            );
+            Ok(0)
+        }
+        _ => Err(VALUE_ERROR),
+    })
+}
+
+fn run(args: Arguments<'_>) -> Result<Word, i32> {
+    let mut command = Command::new(&*args.text(0));
+    ENVIRONMENT.with(|environment| {
+        for change in environment.borrow().values() {
+            if let Some(value) = &change.value {
+                command.env(&change.name, value);
+            } else {
+                command.env_remove(&change.name);
+            }
+        }
+    });
+    let array = args.get(1);
+    let Object::Array(array) = &*array else {
+        unreachable!()
+    };
+    for item in &array.elements {
+        let Value::Ref(value) = item else {
+            unreachable!()
+        };
+        let value = value.borrow();
+        let Object::Text(text) = &*value else {
+            unreachable!()
+        };
+        command.arg(text);
+    }
+    let data = (args.0.len() == 3).then(|| args.bytes(2));
+    let mut child = command
+        .stdin(if data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| PROCESS_ERROR)?;
+    let output = if let Some(data) = data.as_deref() {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        std::thread::scope(|scope| {
+            let writer = match std::thread::Builder::new()
+                .spawn_scoped(scope, move || stdin.write_all(data))
+            {
+                Ok(writer) => writer,
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(PROCESS_ERROR);
+                }
+            };
+            let output = child.wait_with_output();
+            writer
+                .join()
+                .map_err(|_| PROCESS_ERROR)?
+                .map_err(|_| PROCESS_ERROR)?;
+            output.map_err(|_| PROCESS_ERROR)
+        })?
+    } else {
+        child.wait_with_output().map_err(|_| PROCESS_ERROR)?
+    };
+    Ok(record(vec![
+        Value::Nullable(
+            output
+                .status
+                .code()
+                .map(|code| Handle::new(Object::Optional(Value::Word(Word::from(code))))),
+        ),
+        managed(Object::Bytes(output.stdout)),
+        managed(Object::Bytes(output.stderr)),
+    ]))
+}

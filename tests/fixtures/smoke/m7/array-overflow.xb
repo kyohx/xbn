@@ -1,0 +1,5 @@
+' 矩形配列の総要素数が int の上限を超える場合に OverflowError を報告する。
+func main()
+    let matrix = array(0, 9223372036854775807, 2)
+    print(len(matrix))
+endfunc

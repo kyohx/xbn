@@ -1,0 +1,37 @@
+' 辞書の挿入順、列挙キー、集合の重複排除、反復のスナップショットを確認する。
+enum Color
+    Red
+    Green = 5
+    Blue
+endenum
+
+func main()
+    let dict_alias = {"first": [1], "second": [2]}
+    let scores = dict_alias
+    scores["first"] = [5]
+    print(scores["first"][0], contains(scores, "second"))
+    remove(scores, "first")
+    scores["first"] = [8]
+    for name in keys(scores)
+        print(name)
+        scores["later"] = []
+    next
+    let b: dict[Color, int] = {}
+    b[Color.Green] = 9
+    print(b[Color.Green], contains(b, Color.Red))
+    select case Color.Blue
+        case Color.Blue
+            print(6)
+        case else
+            print(99)
+    endselect
+    let a: set[int] = {1, 1, 2}
+    let u = union(a, {2, 3})
+    let i = intersection(a, {2, 3})
+    print(len(a), len(u), len(i), contains(u, 3))
+    for item in i
+        print(item)
+        add(i, 9)
+    next
+    print(len(i))
+endfunc

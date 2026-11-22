@@ -1,0 +1,8 @@
+' 反復範囲が空でも step が 0 なら ValueError を報告し、終了コード 1 を返すことを確認する。
+func main()
+    let stride = 0
+    for i = 3 to 1 step stride
+        print(i)
+    next
+    print(99)
+endfunc

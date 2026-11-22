@@ -1,0 +1,5 @@
+' 実行時に作った format() のパターンをコンパイル時に拒否することを検証する。
+func main()
+    let template = "{}"
+    print(format(template, 42))
+endfunc

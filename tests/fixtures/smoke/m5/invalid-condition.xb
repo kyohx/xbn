@@ -1,0 +1,5 @@
+' int 型の if 条件を拒否し、条件式の行と列を診断に示すことを確認する。
+func main()
+    if 1 then
+    endif
+endfunc

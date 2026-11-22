@@ -1,0 +1,7 @@
+' assert_throws の型引数が標準例外型に限られることを検証する。
+import test
+func action()
+endfunc
+func main()
+    test.assert_throws[int](action)
+endfunc

@@ -1,0 +1,112 @@
+' 既存の失敗の捕捉、catch の例外伝播、finally の順序と戻り値の保持を検証する。
+func overflow()
+    print(9223372036854775807 + 1)
+endfunc
+
+func result() -> string
+    let answer = "saved"
+    try
+        try
+            return answer
+        finally
+            answer = "changed"
+            print("inner")
+        endtry
+    finally
+        print("outer")
+    endtry
+endfunc
+
+func replaced() -> string
+    try
+        return "discard"
+    finally
+        throw KeyError("new")
+    endtry
+endfunc
+
+func main()
+    let numbers = [1]
+    let index = len(numbers)
+    try
+        print(numbers[index])
+    catch e: ValueError
+        print("wrong")
+    catch e: IndexError
+        print("index")
+    finally
+        print("index done")
+    endtry
+
+    try
+        let call = overflow
+        call()
+    catch e: OverflowError
+        print("overflow")
+    endtry
+
+    try
+        try
+            throw ValueError("first")
+        catch e: ValueError
+            print("first")
+            throw KeyError("second")
+        catch e: KeyError
+            print("wrong sibling")
+        finally
+            print("middle")
+        endtry
+    catch e
+        print("second")
+    finally
+        print("outer done")
+    endtry
+
+    print(result())
+    try
+        print(replaced())
+    catch e: KeyError
+        print("replaced")
+    endtry
+
+    try
+        try
+            throw ValueError("old")
+        catch e: FileError
+            print("wrong inner catch")
+        finally
+            throw FileError("new")
+        endtry
+    catch e: FileError
+        print("exception replaced")
+    endtry
+
+    try
+        try
+            throw ValueError("preserved")
+        finally
+            try
+                throw KeyError("handled in finally")
+            catch e: KeyError
+                print("during finally")
+            endtry
+        endtry
+    catch e: ValueError
+        print("original preserved")
+    endtry
+
+    while true
+        try
+            while true
+                break
+            endwhile
+            print("inside")
+            break
+        finally
+            print("leave")
+            while true
+                break
+            endwhile
+        endtry
+    endwhile
+endfunc

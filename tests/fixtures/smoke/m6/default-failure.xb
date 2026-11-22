@@ -1,0 +1,14 @@
+' 明示引数の評価後にデフォルト式が失敗すると、残りの引数と関数本体の実行を打ち切ることを確認する。
+func main()
+    use_defaults(mark(7))
+    print(99)
+endfunc
+
+func use_defaults(explicit: int, failure: int = 9223372036854775807 + 1, later: int = mark(98))
+    print(97)
+endfunc
+
+func mark(value: int) -> int
+    print(value)
+    return value
+endfunc

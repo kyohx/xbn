@@ -1,0 +1,11 @@
+[package]
+name = "xb-middle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+xb-semantic = { path = "../semantic" }
+
+[dev-dependencies]
+xb-syntax = { path = "../syntax" }

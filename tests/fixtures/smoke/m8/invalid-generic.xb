@@ -1,0 +1,7 @@
+' 同じ型パラメータに対して不一致の型が推論された場合を検証する。
+func choose[T](a: T, b: T) -> T
+    return a
+endfunc
+func main()
+    print(choose(1, byte(2)))
+endfunc

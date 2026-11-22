@@ -1,0 +1,5 @@
+' 存在しない辞書キーを取得すると KeyError を報告する。
+func main()
+    let values = {"key": [1]}
+    print(len(values["absent"]))
+endfunc

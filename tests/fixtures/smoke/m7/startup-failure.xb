@@ -1,0 +1,13 @@
+' モジュール初期化の途中で失敗したとき、初期化済みの変数と引数の一時値を解放する。
+let ready = ["keep"]
+let failed = fail(ready, ["temporary"])
+
+func fail(first: string[], second: string[]) -> int
+    let index = len(first)
+    print(second[index])
+    return 0
+endfunc
+
+func main()
+    print(99)
+endfunc

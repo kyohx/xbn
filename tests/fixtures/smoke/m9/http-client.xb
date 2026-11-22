@@ -1,0 +1,50 @@
+' HTTP メソッド、ステータス、複数ヘッダー、リダイレクト、TLS 検証とタイムアウトを検証する。
+import env
+import http
+
+func main()
+    let args = env.args()
+    let base = args[0]
+    let secure = args[1]
+    let options: http.Options = http.default_options()
+    print(options.timeout)
+    options.headers["X-Test"] = "private"
+    let response: http.Response = http.get(base + "/same", options)
+    print(response.status, response.body, response.headers["set-cookie"][0], response.headers["set-cookie"][1])
+    print(http.get(base + "/cross", options).body)
+    let invalid = http.get(base + "/invalid")
+    print(invalid.status, invalid.body, len(invalid.body_bytes))
+    print((http.get(base + "/empty").body ?? "absent") == "")
+    print(http.post(base + "/echo", "日本").body, http.put(base + "/echo", b"put").body)
+    print(http.patch(base + "/echo", "patch").body, http.delete(base + "/echo").body)
+    print(http.post(base + "/same", b"body").status)
+    print(http.get(base + "/chain/10").status)
+    try
+        print(http.get(base + "/chain/11").status)
+    catch error: NetworkError
+        print("redirect limit")
+    endtry
+    options.timeout = 0.15
+    try
+        print(http.get(base + "/slow", options).status)
+    catch error: NetworkError
+        print("body timeout")
+    endtry
+    try
+        print(http.get(base + "/slow-chain/3", options).status)
+    catch error: NetworkError
+        print("redirect timeout")
+    endtry
+    options.timeout = 0
+    try
+        print(http.get(base, options).status)
+    catch error: ValueError
+        print("invalid timeout")
+    endtry
+    print(http.get(secure + "/empty").status)
+    try
+        print(http.get(secure + "/downgrade").status)
+    catch error: NetworkError
+        print("downgrade blocked")
+    endtry
+endfunc

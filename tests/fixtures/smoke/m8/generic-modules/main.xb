@@ -1,0 +1,8 @@
+' 複数モジュールで指定した型引数が同じ構造体の具体型に解決されることを検証する。
+import values
+import test
+func main()
+    let a: values.Box[int] = values.wrap(20)
+    let b: values.Box[int] = values.Box[int](22)
+    test.assert_equal(a.value + b.value, 42)
+endfunc

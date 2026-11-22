@@ -1,0 +1,204 @@
+use super::*;
+
+mod datetime;
+mod files;
+mod format;
+mod http;
+mod json;
+pub(super) use json::Json;
+mod net;
+mod number;
+pub(super) use number::display_float;
+mod system;
+mod testing;
+
+pub(super) use files::OpenFile;
+
+use std::{
+    cell::{Ref, RefMut},
+    io::BufRead,
+    path::Path,
+};
+
+use xb_abi::{EOF_ERROR, FILE_ERROR, NETWORK_ERROR, PROCESS_ERROR};
+
+macro_rules! export {
+    ($name:ident, $dispatch:path) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(
+            operation: Word,
+            args: *const Word,
+            len: usize,
+            result: *mut Word,
+            _pending: *mut Word,
+        ) -> i32 {
+            let Some(operation) = Operation::from_word(operation) else {
+                return VALUE_ERROR;
+            };
+            let args = Arguments(unsafe { std::slice::from_raw_parts(args, len) });
+            match $dispatch(operation, args) {
+                Ok(value) => {
+                    unsafe { result.write(value) };
+                    0
+                }
+                Err(status) => status,
+            }
+        }
+    };
+}
+
+export!(xb_path_op, path);
+export!(xb_files_op, files::dispatch);
+export!(xb_env_op, system::environment);
+export!(xb_system_op, system::dispatch);
+export!(xb_net_op, net::dispatch);
+export!(xb_console_op, console);
+export!(xb_numeric_op, number::dispatch);
+export!(xb_random_op, number::random);
+export!(xb_regex_op, regex);
+export!(xb_json_op, json::dispatch);
+export!(xb_datetime_op, datetime::dispatch);
+export!(xb_http_op, http::dispatch);
+export!(xb_format_op, format::dispatch);
+export!(xb_test_op, testing::failure);
+
+fn regex(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    let regex = regex::Regex::new(&args.text(0)).map_err(|_| VALUE_ERROR)?;
+    let input = args.text(1);
+    if op == Operation::RegexIsMatch {
+        Ok(Word::from(regex.is_match(&input)))
+    } else {
+        Ok(optional(
+            regex
+                .find(&input)
+                .map(|found| managed(Object::Text(found.as_str().into()))),
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Arguments<'a>(&'a [Word]);
+
+impl Arguments<'_> {
+    fn word(&self, index: usize) -> Word {
+        self.0[index]
+    }
+
+    fn get(&self, index: usize) -> Ref<'_, Object> {
+        // The generated code guarantees a live handle of the declared type.
+        unsafe { object_at(&self.0[index]) }.borrow()
+    }
+
+    fn get_mut(&self, index: usize) -> RefMut<'_, Object> {
+        unsafe { object_at(&self.0[index]) }.borrow_mut()
+    }
+
+    fn text(&self, index: usize) -> Ref<'_, str> {
+        Ref::map(self.get(index), |value| match value {
+            Object::Text(text) => text.as_str(),
+            _ => unreachable!("standard ABI requires a string"),
+        })
+    }
+
+    fn bytes(&self, index: usize) -> Ref<'_, [u8]> {
+        Ref::map(self.get(index), |value| match value {
+            Object::Bytes(bytes) => bytes.as_slice(),
+            _ => unreachable!("standard ABI requires bytes"),
+        })
+    }
+}
+
+fn text(value: impl Into<String>) -> Word {
+    object(Object::Text(value.into()))
+}
+
+fn bytes(value: Vec<u8>) -> Word {
+    object(Object::Bytes(value))
+}
+
+fn managed(value: Object) -> Value {
+    Value::Ref(Handle::new(value))
+}
+
+fn optional(value: Option<Value>) -> Word {
+    value.map_or(0, |value| object(Object::Optional(value)))
+}
+
+fn strings(values: Vec<String>) -> Word {
+    let len = values.len();
+    let values = values.into_iter().map(|value| managed(Object::Text(value)));
+    Array::from_elements(values.collect(), vec![len], 1)
+}
+
+fn record(fields: Vec<Value>) -> Word {
+    object(Object::Record(fields))
+}
+
+fn path(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    let first = args.text(0);
+    let path = Path::new(&*first);
+    Ok(match op {
+        Operation::PathJoin => text(path.join(&*args.text(1)).to_str().ok_or(VALUE_ERROR)?),
+        Operation::PathBasename => text(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(""),
+        ),
+        Operation::PathDirname => {
+            let parent = path.parent().unwrap_or(if path.has_root() {
+                path
+            } else {
+                Path::new(".")
+            });
+            text(
+                parent
+                    .to_str()
+                    .filter(|part| !part.is_empty())
+                    .unwrap_or("."),
+            )
+        }
+        Operation::PathExtension => optional(
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| managed(Object::Text(ext.to_owned()))),
+        ),
+        Operation::PathIsAbsolute => Word::from(path.is_absolute()),
+        _ => return Err(VALUE_ERROR),
+    })
+}
+
+fn console(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    if !args.0.is_empty() {
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(args.text(0).as_bytes())
+            .and_then(|_| stdout.flush())
+            .map_err(|_| FILE_ERROR)?;
+    }
+    let mut line = Vec::new();
+    if io::stdin()
+        .lock()
+        .read_until(b'\n', &mut line)
+        .map_err(|_| FILE_ERROR)?
+        == 0
+    {
+        return if op == Operation::Input {
+            Err(EOF_ERROR)
+        } else {
+            Ok(0)
+        };
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    let line = String::from_utf8(line).map_err(|_| VALUE_ERROR)?;
+    Ok(if op == Operation::Input {
+        text(line)
+    } else {
+        optional(Some(managed(Object::Text(line))))
+    })
+}

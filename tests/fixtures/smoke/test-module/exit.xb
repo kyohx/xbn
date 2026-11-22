@@ -1,0 +1,19 @@
+' assert_throws が終了要求を捕捉せず、finally と終了コードを維持することを検証する。
+import system
+import test
+
+func exit_now()
+    try
+        system.exit(19)
+    finally
+        print("callback cleanup")
+    endtry
+endfunc
+
+func main()
+    try
+        test.assert_throws[Error](exit_now)
+    finally
+        print("caller cleanup")
+    endtry
+endfunc

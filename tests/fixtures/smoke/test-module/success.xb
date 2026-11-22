@@ -1,0 +1,66 @@
+' アサーションの成功・捕捉、引数の評価順、混合数値・Optional・NaN の等価性を検証する。
+import test
+
+let log: string = ""
+
+alias ExpectedError = ValueError
+
+func number(label: string, result: int) -> int
+    log += label
+    return result
+endfunc
+
+func message() -> string?
+    log += "M"
+    return null
+endfunc
+
+func value_error()
+    log += "C"
+    throw ValueError("expected")
+endfunc
+
+func callback() -> func()
+    log += "A"
+    return value_error
+endfunc
+
+func nan_mismatch()
+    let value = 0.0 / 0.0
+    test.assert_equal(value, value)
+endfunc
+
+func message_failure() -> string
+    throw KeyError("argument")
+endfunc
+
+func no_effect()
+endfunc
+
+func main()
+    test.assert(true)
+    test.assert(true, "")
+    test.assert_equal(number("L", 4), number("R", 4), message())
+    test.assert_equal(log, "LRM")
+    log = ""
+    test.assert_throws[ExpectedError](callback(), message())
+    test.assert_equal(log, "AMC")
+    test.assert_throws[Error](value_error)
+    test.assert_throws[AssertionError](nan_mismatch)
+    let lower: float? = -0.0
+    let upper: float? = 0.0
+    test.assert_equal(lower, upper)
+    let absent: string? = null
+    test.assert_equal(absent, null)
+    test.assert_equal(byte(7), 7)
+    test.assert_equal(7, 7.0)
+    test.assert_equal(7.0, 7)
+    test.assert_equal("😀", "😀")
+    test.assert_equal(false, false)
+    try
+        test.assert_throws[KeyError](no_effect, message_failure())
+        print("argument error was swallowed")
+    catch error: KeyError
+        test.assert(true)
+    endtry
+endfunc

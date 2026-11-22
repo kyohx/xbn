@@ -1,0 +1,8 @@
+' 公開したジェネリック構造体を宣言元の関数から返す。
+pub struct Box[T]
+    value: T
+endstruct
+
+pub func wrap[T](value: T) -> Box[T]
+    return Box[T](value)
+endfunc

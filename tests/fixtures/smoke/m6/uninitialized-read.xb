@@ -1,0 +1,10 @@
+' モジュール初期化中に後続の変数を読むと ValueError が発生し、main に進まないことを確認する。
+let first = initialize()
+let unavailable = 1
+func initialize() -> int
+    return unavailable
+    return 0
+endfunc
+func main()
+    print(99)
+endfunc

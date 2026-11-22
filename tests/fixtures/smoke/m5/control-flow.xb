@@ -1,0 +1,111 @@
+' コメントと改行、分岐での変数更新、ループの境界値と break、短絡評価、select case を確認する。
+/* Multiple statements are separated by newlines, including through a comment. */
+func main() ' entry point
+    let total: int = 0 /* next statement
+    */ let enabled: bool = true
+    let limit = 3
+    if enabled and (
+        limit + /* multiline
+        expression */ 1 >= 4
+    ) then
+        total = 10
+    else
+        total = 99
+    endif
+    print(total)
+    enabled = not enabled
+    if enabled then
+        total = 99
+    else
+        total += 10
+    endif
+    print(total)
+
+    while total < 23
+        total += 1
+        for i = 1 to 5
+            print(i)
+            if i == 2 then
+                break
+            endif
+        next
+        if total == 22 then
+            break
+        endif
+    endwhile
+    print(total)
+    while true
+        if enabled then
+            break
+        else
+            break
+        endif
+        print(99)
+    endwhile
+
+    for i = limit to 1 step -1
+        print(i)
+        limit = 0
+    next
+    let stride = 2
+    for i = 4 to 8 step stride
+        print(i)
+        stride = 0
+    next
+    for i = 3 to 1
+        print(99)
+    next
+    for i = 1 to 3 step -1
+        print(99)
+    next
+    for i = 9223372036854775806 to 9223372036854775807 step 2
+        print(i)
+    next
+    for i = -9223372036854775807 to -9223372036854775808 step -2
+        print(i)
+    next
+    for i = 9223372036854775807 to 9223372036854775807
+        print(i)
+    next
+    for i = -9223372036854775808 to -9223372036854775808 step -1
+        print(i)
+    next
+    for i = 0 to -9223372036854775808 step -9223372036854775808
+        print(i)
+    next
+
+    if false and (9223372036854775807 + 1 == 0) then
+        print(99)
+    endif
+    if true or (9223372036854775807 + 1 == 0) then
+        let total = total + 1
+        print(total)
+    endif
+    if (true and (false or enabled)) == false then
+        print(total)
+    endif
+
+    const FIRST = 1
+    const SECOND: int = FIRST + 1
+    let status = 1
+    select case status + 1
+        case FIRST, SECOND
+            let status = status + 39
+            print(status)
+        case SECOND
+            print(99)
+        case else
+            print(99)
+    endselect
+    select case status
+        case SECOND
+            print(99)
+        case else
+            print(41)
+    endselect
+    select case status
+        case SECOND
+            print(99)
+    endselect
+    print(42)
+endfunc

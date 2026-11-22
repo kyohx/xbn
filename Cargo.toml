@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/abi",
+    "crates/xbc",
+    "crates/syntax",
+    "crates/semantic",
+    "crates/middle",
+    "crates/backend",
+    "crates/runtime",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.2"
+rust-version = "1.90"
+
+[workspace.dependencies]
+cranelift-codegen = "=0.125.4"
+cranelift-frontend = "=0.125.4"
+cranelift-module = "=0.125.4"
+cranelift-object = "=0.125.4"

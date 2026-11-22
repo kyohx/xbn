@@ -1,0 +1,40 @@
+' UTF-8 の文字数とバイト数、文字列の内容比較、バイト列の共有と反復を確認する。
+const EXPECTED = "A" + "😀B"
+
+func main()
+    let text = "A" + "\u{1F600}" + "B"
+    print(len(text), bytelen(text), charat(text, 1))
+    print(substr(text, 1, 2), text == "A😀B", text != "abc")
+    let raw = """\n"""
+    print(raw == "\\n")
+    let data = b"\x00\xFF\x80"
+    let alias_data = data
+    let incoming = 42
+    alias_data[1] = incoming
+    append(data, byte(7))
+    for value in data
+        print(value)
+        alias_data[0] = 3
+    next
+    print(len(data), data[0], len(slice(data, 1, 2)))
+    print(decode(encode(text)))
+    print(pick(7), pick(byte(7)))
+    let messages = ["OK"]
+    messages[0] += "!"
+    print(messages[0])
+    select case text
+        case "x", EXPECTED
+            print("match")
+        case else
+            print("bad")
+    endselect
+endfunc
+
+
+func pick(value: int) -> int
+    return 1
+endfunc
+
+func pick(value: byte) -> int
+    return 2
+endfunc

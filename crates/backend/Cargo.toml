@@ -1,0 +1,16 @@
+[package]
+name = "xb-backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+xb-middle = { path = "../middle" }
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+
+[dev-dependencies]
+xb-syntax = { path = "../syntax" }
+xb-semantic = { path = "../semantic" }

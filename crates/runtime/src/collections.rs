@@ -1,0 +1,671 @@
+mod associative;
+mod exceptions;
+mod ownership;
+mod standard;
+
+use associative::{Dict, Set};
+use ownership::{Handle, object_at};
+use std::{
+    cell::RefCell,
+    io::{self, Write},
+};
+
+use xb_abi::{
+    INDEX_ERROR, Operation, PRINT_BOOL, PRINT_INT, PRINT_NULL, PRINT_OPTIONAL, PRINT_TEXT,
+    SIZE_OVERFLOW, VALUE_ERROR,
+};
+
+type Word = i64;
+
+enum Object {
+    Array(Array),
+    Text(String),
+    Bytes(Vec<u8>),
+    Dict(Dict),
+    Set(Set),
+    Record(Vec<Value>),
+    Optional(Value),
+    Exception(exceptions::Exception),
+    Exit(u8),
+    File(Option<standard::OpenFile>),
+    Json(standard::Json),
+    DateTime(chrono::DateTime<chrono::Utc>),
+    Duration(chrono::TimeDelta),
+    TcpStream(Option<std::net::TcpStream>),
+    TcpListener(Option<std::net::TcpListener>),
+    UdpSocket(Option<std::net::UdpSocket>),
+}
+
+fn object(value: Object) -> Word {
+    Handle::new(value).into_word()
+}
+
+impl Object {
+    // Published containers change their owned slots through this boundary. Literal
+    // builders fill their slots before creating the object.
+    fn edit_container(
+        cell: &RefCell<Self>,
+        edit: impl FnOnce(&mut Self) -> Result<(), i32>,
+    ) -> Result<Word, i32> {
+        edit(&mut cell.borrow_mut())?;
+        Ok(0)
+    }
+
+    // Positional access permits traversing a large container from a saved index.
+    // This borrows each physical slot, without copying values or retaining handles.
+    fn value_at(&self, index: usize) -> Option<&Value> {
+        match self {
+            Self::Array(array) => array.elements.get(index),
+            Self::Dict(dict) => dict
+                .entries
+                .get(index / 2)
+                .map(|(key, value)| if index % 2 == 0 { key } else { value }),
+            Self::Set(set) => set.items.get(index),
+            Self::Record(fields) => fields.get(index),
+            Self::Optional(value) if index == 0 => Some(value),
+            _ => None,
+        }
+    }
+}
+
+struct Array {
+    elements: Vec<Value>,
+    shape: Vec<usize>,
+    managed_elements: Word,
+}
+
+enum Value {
+    Word(Word),
+    Ref(Handle),
+    Record(Handle),
+    Nullable(Option<Handle>),
+}
+
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Word(value) => Self::Word(*value),
+            Self::Ref(value) => Self::Ref(value.clone()),
+            Self::Record(value) => Self::Record(copy_record(value)),
+            Self::Nullable(value) => Self::Nullable(value.clone()),
+        }
+    }
+}
+
+fn copy_record(value: &RefCell<Object>) -> Handle {
+    let record = value.borrow();
+    let Object::Record(fields) = &*record else {
+        unreachable!("the compiler supplies a record pointer")
+    };
+    Handle::new(Object::Record(fields.clone()))
+}
+
+impl Value {
+    // The compiler supplies the storage kind of the element.
+    unsafe fn copy_from(value: Word, kind: Word) -> Self {
+        match kind {
+            0 => Self::Word(value),
+            1 => Self::Ref(unsafe { Handle::acquire(value) }.expect("a reference is nonnull")),
+            2 => Self::Record(copy_record(unsafe { object_at(&value) })),
+            3 => Self::Nullable(unsafe { Handle::acquire(value) }),
+            _ => unreachable!("invalid storage kind"),
+        }
+    }
+
+    fn kind(&self) -> Word {
+        match self {
+            Self::Word(_) => 0,
+            Self::Ref(_) => 1,
+            Self::Record(_) => 2,
+            Self::Nullable(_) => 3,
+        }
+    }
+
+    fn alias(&self) -> Self {
+        match self {
+            Self::Record(value) => Self::Record(value.clone()),
+            _ => self.clone(),
+        }
+    }
+
+    fn owned_handle(&self) -> Option<&Handle> {
+        match self {
+            Self::Ref(handle) | Self::Record(handle) | Self::Nullable(Some(handle)) => Some(handle),
+            Self::Word(_) | Self::Nullable(None) => None,
+        }
+    }
+
+    fn borrowed_word(&self) -> Word {
+        match self {
+            Self::Word(word) => *word,
+            value => value.owned_handle().map_or(0, Handle::borrowed_word),
+        }
+    }
+
+    fn into_word(self) -> Word {
+        match self {
+            Self::Word(value) => value,
+            Self::Ref(value) | Self::Record(value) | Self::Nullable(Some(value)) => {
+                value.into_word()
+            }
+            Self::Nullable(None) => 0,
+        }
+    }
+}
+
+impl Array {
+    fn from_elements(elements: Vec<Value>, shape: Vec<usize>, managed_elements: Word) -> Word {
+        object(Object::Array(Self {
+            elements,
+            shape,
+            managed_elements,
+        }))
+    }
+
+    fn index(&self, indices: &[Word]) -> Result<usize, i32> {
+        if self.shape.len() == 1 {
+            let [index] = indices else {
+                return Err(INDEX_ERROR);
+            };
+            return checked_index(*index, self.elements.len());
+        }
+        if indices.len() != self.shape.len() || self.elements.is_empty() {
+            return Err(INDEX_ERROR);
+        }
+        let mut offset = 0;
+        for (&index, &length) in indices.iter().zip(&self.shape) {
+            offset = offset * length + checked_index(index, length)?;
+        }
+        Ok(offset)
+    }
+}
+
+fn checked_index(index: Word, length: usize) -> Result<usize, i32> {
+    usize::try_from(index)
+        .ok()
+        .filter(|&index| index < length)
+        .ok_or(INDEX_ERROR)
+}
+
+/// The pointer must be null or an already owned live reference of the generated program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_retain(value: Word) {
+    unsafe { ownership::retain(value) };
+}
+
+/// The pointer must be null or an owned live reference. Consumes one ownership share.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_release(value: Word) {
+    unsafe { ownership::release(value) };
+}
+
+/// Called only by compiled code with type-checked argument words and a result slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_collection_op(
+    operation: Word,
+    args: *const Word,
+    len: usize,
+    result: *mut Word,
+    pending: *mut Word,
+) -> i32 {
+    let args = unsafe { std::slice::from_raw_parts(args, len) };
+    let Some(operation) = Operation::from_word(operation) else {
+        return VALUE_ERROR;
+    };
+    match unsafe { execute(operation, args, pending) } {
+        Ok(value) => {
+            unsafe { result.write(value) };
+            0
+        }
+        Err(status) => status,
+    }
+}
+
+unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Result<Word, i32> {
+    if operation == Operation::ArrayLiteral {
+        let managed = args[0];
+        let elements = args[1..]
+            .iter()
+            .map(|&v| unsafe { Value::copy_from(v, managed) })
+            .collect();
+        return Ok(Array::from_elements(
+            elements,
+            vec![args.len() - 1],
+            managed,
+        ));
+    }
+    if operation == Operation::ArrayFill {
+        let managed = args[0];
+        let shape = args[2..]
+            .iter()
+            .map(|&v| usize::try_from(v).map_err(|_| VALUE_ERROR))
+            .collect::<Result<Vec<_>, _>>()?;
+        let count = if shape.contains(&0) {
+            0
+        } else {
+            shape.iter().try_fold(1usize, |product, &n| {
+                product.checked_mul(n).ok_or(SIZE_OVERFLOW)
+            })?
+        };
+        i64::try_from(count).map_err(|_| SIZE_OVERFLOW)?;
+        let mut elements = Vec::new();
+        elements
+            .try_reserve_exact(count)
+            .map_err(|_| SIZE_OVERFLOW)?;
+        elements.resize(count, unsafe { Value::copy_from(args[1], managed) });
+        return Ok(Array::from_elements(elements, shape, managed));
+    }
+
+    match operation {
+        Operation::TextLiteral | Operation::BytesLiteral => {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(args[0] as *const u8, args[1] as usize) }
+                    .to_vec();
+            return if operation == Operation::BytesLiteral {
+                Ok(object(Object::Bytes(bytes)))
+            } else {
+                let text = String::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
+                Ok(object(Object::Text(text)))
+            };
+        }
+        Operation::DictLiteral => return unsafe { Dict::create(args) },
+        Operation::SetLiteral => return unsafe { Set::create(args) },
+        Operation::StructLiteral => {
+            let fields = args
+                .chunks_exact(2)
+                .map(|pair| unsafe { Value::copy_from(pair[1], pair[0]) })
+                .collect();
+            return Ok(object(Object::Record(fields)));
+        }
+        Operation::CopyStruct => {
+            return Ok(copy_record(unsafe { object_at(&args[0]) }).into_word());
+        }
+        Operation::OptionalSome => {
+            let value = unsafe { Value::copy_from(args[1], args[0]) };
+            return Ok(object(Object::Optional(value)));
+        }
+        Operation::OptionalEqual | Operation::OptionalNotEqual => {
+            let equal = if args[0] == 0 || args[1] == 0 {
+                args[0] == args[1]
+            } else {
+                let a = unsafe { object_at(&args[0]) }.borrow();
+                let b = unsafe { object_at(&args[1]) }.borrow();
+                let (Object::Optional(a), Object::Optional(b)) = (&*a, &*b) else {
+                    return Err(VALUE_ERROR);
+                };
+                if args.get(2) == Some(&1) {
+                    let (Value::Word(a), Value::Word(b)) = (a, b) else {
+                        return Err(VALUE_ERROR);
+                    };
+                    f64::from_bits(*a as u64) == f64::from_bits(*b as u64)
+                } else {
+                    associative::equal(a, b)
+                }
+            };
+            return Ok(Word::from(equal == (operation == Operation::OptionalEqual)));
+        }
+        Operation::ExceptionNew => return unsafe { exceptions::construct(args) },
+        Operation::SystemExit => return unsafe { exceptions::request_exit(args[0], pending) },
+        Operation::ByteCast => return byte(args[0]).map(Word::from),
+        Operation::PrintValues => return unsafe { print_values(args) },
+        _ => {}
+    }
+
+    if args[0] == 0 {
+        return Err(VALUE_ERROR);
+    }
+    let receiver = unsafe { object_at(&args[0]) };
+    match operation {
+        Operation::OptionalValue => {
+            let receiver = receiver.borrow();
+            if !matches!(*receiver, Object::Optional(_)) {
+                return Err(VALUE_ERROR);
+            }
+            Ok(receiver.value_at(0).unwrap().clone().into_word())
+        }
+        Operation::DictGet => {
+            let receiver = receiver.borrow();
+            let Object::Dict(dict) = &*receiver else {
+                return Err(VALUE_ERROR);
+            };
+            Ok(unsafe { dict.get_optional(args[1]) })
+        }
+        Operation::Get | Operation::BorrowElement => {
+            let receiver = receiver.borrow();
+            match &*receiver {
+                Object::Dict(dict) => unsafe {
+                    dict.get(args[1], operation == Operation::BorrowElement)
+                },
+                Object::Array(array) => {
+                    let element = receiver
+                        .value_at(array.index(&args[1..])?)
+                        .ok_or(INDEX_ERROR)?;
+                    Ok(if operation == Operation::BorrowElement {
+                        element.alias()
+                    } else {
+                        element.clone()
+                    }
+                    .into_word())
+                }
+                Object::Bytes(bytes) => Ok(Word::from(bytes[checked_index(args[1], bytes.len())?])),
+                _ => Err(VALUE_ERROR),
+            }
+        }
+        Operation::GetField | Operation::BorrowField => {
+            let record = receiver.borrow();
+            let Object::Record(fields) = &*record else {
+                return Err(VALUE_ERROR);
+            };
+            let field = record
+                .value_at(checked_index(args[1], fields.len())?)
+                .ok_or(INDEX_ERROR)?;
+            Ok(if operation == Operation::BorrowField {
+                field.alias()
+            } else {
+                field.clone()
+            }
+            .into_word())
+        }
+        Operation::SetField => Object::edit_container(receiver, |record| {
+            let Object::Record(fields) = record else {
+                return Err(VALUE_ERROR);
+            };
+            let index = checked_index(args[1], fields.len())?;
+            let kind = fields[index].kind();
+            fields[index] = unsafe { Value::copy_from(args[2], kind) };
+            Ok(())
+        }),
+        Operation::CheckIndex => match &*receiver.borrow() {
+            Object::Array(array) => array.index(&args[1..]).map(|_| 0),
+            Object::Bytes(bytes) => checked_index(args[1], bytes.len()).map(|_| 0),
+            _ => Err(VALUE_ERROR),
+        },
+        Operation::Set => Object::edit_container(receiver, |object| {
+            match object {
+                Object::Dict(dict) => unsafe { dict.set(args[2], args[1]) }?,
+                Object::Array(array) => {
+                    let index = array.index(&args[2..])?;
+                    array.elements[index] =
+                        unsafe { Value::copy_from(args[1], array.managed_elements) };
+                }
+                Object::Bytes(bytes) => {
+                    let index = checked_index(args[2], bytes.len())?;
+                    bytes[index] = byte(args[1])?;
+                }
+                _ => return Err(VALUE_ERROR),
+            }
+            Ok(())
+        }),
+        Operation::Append => Object::edit_container(receiver, |object| {
+            match object {
+                Object::Array(array) => {
+                    array.elements.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+                    array
+                        .elements
+                        .push(unsafe { Value::copy_from(args[1], array.managed_elements) });
+                }
+                Object::Bytes(bytes) => {
+                    let value = byte(args[1])?;
+                    bytes.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+                    bytes.push(value);
+                }
+                _ => return Err(VALUE_ERROR),
+            }
+            Ok(())
+        }),
+        Operation::Remove => Object::edit_container(receiver, |object| {
+            let Object::Array(array) = object else {
+                return Err(VALUE_ERROR);
+            };
+            let index = checked_index(args[1], array.elements.len())?;
+            array.elements.remove(index);
+            Ok(())
+        }),
+        Operation::Len => Ok(match &*receiver.borrow() {
+            Object::Array(array) => array.elements.len(),
+            Object::Bytes(bytes) => bytes.len(),
+            Object::Text(text) => text.len(),
+            Object::Dict(dict) => dict.entries.len(),
+            Object::Set(set) => set.items.len(),
+            _ => {
+                return Err(VALUE_ERROR);
+            }
+        } as Word),
+        Operation::Dimension => {
+            if let Object::Array(array) = &*receiver.borrow() {
+                let dim = checked_index(args[1], array.shape.len())?;
+                Ok(if array.shape.len() == 1 {
+                    array.elements.len()
+                } else {
+                    array.shape[dim]
+                } as Word)
+            } else {
+                Err(VALUE_ERROR)
+            }
+        }
+        Operation::Snapshot => match &*receiver.borrow() {
+            Object::Set(set) => Ok(set.snapshot()),
+            Object::Array(array) => Ok(Array::from_elements(
+                array.elements.clone(),
+                vec![array.elements.len()],
+                array.managed_elements,
+            )),
+            Object::Bytes(bytes) => Ok(object(Object::Bytes(bytes.clone()))),
+            _ => Err(VALUE_ERROR),
+        },
+        Operation::Contains => match &*receiver.borrow() {
+            Object::Dict(dict) => Ok(unsafe { dict.contains(args[1]) }),
+            Object::Set(set) => Ok(unsafe { set.contains(args[1]) }),
+            _ => Err(VALUE_ERROR),
+        },
+        Operation::DictRemove => Object::edit_container(receiver, |object| {
+            let Object::Dict(dict) = object else {
+                return Err(VALUE_ERROR);
+            };
+            unsafe { dict.remove(args[1]) };
+            Ok(())
+        }),
+        Operation::Keys | Operation::Values => {
+            let receiver = receiver.borrow();
+            let Object::Dict(dict) = &*receiver else {
+                return Err(VALUE_ERROR);
+            };
+            Ok(dict.snapshot(operation == Operation::Keys))
+        }
+        Operation::SetAdd => Object::edit_container(receiver, |object| {
+            let Object::Set(set) = object else {
+                return Err(VALUE_ERROR);
+            };
+            unsafe { set.add(args[1]) }
+        }),
+        Operation::Union | Operation::Intersection => {
+            let receiver = receiver.borrow();
+            let other = unsafe { object_at(&args[1]) }.borrow();
+            let (Object::Set(receiver), Object::Set(other)) = (&*receiver, &*other) else {
+                return Err(VALUE_ERROR);
+            };
+            receiver.combine(other, operation == Operation::Union)
+        }
+        Operation::Concat | Operation::TextEqual | Operation::TextNotEqual => {
+            let right = unsafe { object_at(&args[1]) }.borrow();
+            let left = receiver.borrow();
+            let (Object::Text(left), Object::Text(right)) = (&*left, &*right) else {
+                return Err(VALUE_ERROR);
+            };
+            match operation {
+                Operation::Concat => {
+                    let mut text = String::new();
+                    let size = left.len().checked_add(right.len()).ok_or(SIZE_OVERFLOW)?;
+                    text.try_reserve_exact(size).map_err(|_| SIZE_OVERFLOW)?;
+                    text.push_str(left);
+                    text.push_str(right);
+                    Ok(object(Object::Text(text)))
+                }
+                Operation::TextEqual => Ok(Word::from(left == right)),
+                Operation::TextNotEqual => Ok(Word::from(left != right)),
+                _ => unreachable!(),
+            }
+        }
+        Operation::TextLen | Operation::CharAt | Operation::Substr | Operation::Encode => {
+            let data = receiver.borrow();
+            let Object::Text(text) = &*data else {
+                return Err(VALUE_ERROR);
+            };
+            match operation {
+                Operation::TextLen => Ok(text.chars().count() as Word),
+                Operation::CharAt | Operation::Substr => {
+                    let start = args[1];
+                    let count = if operation == Operation::CharAt {
+                        1
+                    } else {
+                        args[2]
+                    };
+                    let characters = text.chars().count();
+                    let range = range(start, count, characters)?;
+                    let start = text
+                        .char_indices()
+                        .nth(range.start)
+                        .map_or(text.len(), |(at, _)| at);
+                    let end = text
+                        .char_indices()
+                        .nth(range.end)
+                        .map_or(text.len(), |(at, _)| at);
+                    Ok(object(Object::Text(text[start..end].to_owned())))
+                }
+                Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
+                _ => unreachable!(),
+            }
+        }
+        Operation::Decode | Operation::Slice => {
+            let data = receiver.borrow();
+            let Object::Bytes(bytes) = &*data else {
+                return Err(VALUE_ERROR);
+            };
+            if operation == Operation::Decode {
+                let text = std::str::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
+                Ok(object(Object::Text(text.to_owned())))
+            } else {
+                let range = range(args[1], args[2], bytes.len())?;
+                Ok(object(Object::Bytes(bytes[range].to_vec())))
+            }
+        }
+        _ => Err(VALUE_ERROR),
+    }
+}
+
+fn range(start: Word, count: Word, len: usize) -> Result<std::ops::Range<usize>, i32> {
+    let start = usize::try_from(start).map_err(|_| INDEX_ERROR)?;
+    let count = usize::try_from(count).map_err(|_| INDEX_ERROR)?;
+    let end = start
+        .checked_add(count)
+        .filter(|&end| end <= len)
+        .ok_or(INDEX_ERROR)?;
+    Ok(start..end)
+}
+
+fn byte(value: Word) -> Result<u8, i32> {
+    u8::try_from(value).map_err(|_| VALUE_ERROR)
+}
+
+unsafe fn print_values(args: &[Word]) -> Result<Word, i32> {
+    let mut out = io::stdout().lock();
+    for (index, pair) in args.chunks_exact(2).enumerate() {
+        if index != 0 {
+            out.write_all(b" ").map_err(|_| VALUE_ERROR)?;
+        }
+        unsafe { print_value(&mut out, pair[0], pair[1]) }?;
+    }
+    out.write_all(b"\n").map_err(|_| VALUE_ERROR)?;
+    Ok(0)
+}
+
+unsafe fn print_value(out: &mut impl Write, tag: Word, word: Word) -> Result<(), i32> {
+    let result = match tag {
+        PRINT_INT => write!(out, "{word}"),
+        PRINT_BOOL => write!(out, "{}", word != 0),
+        PRINT_TEXT => {
+            let data = unsafe { object_at(&word) }.borrow();
+            let Object::Text(text) = &*data else {
+                return Err(VALUE_ERROR);
+            };
+            out.write_all(text.as_bytes())
+        }
+        xb_abi::PRINT_FLOAT => {
+            out.write_all(standard::display_float(f64::from_bits(word as u64)).as_bytes())
+        }
+        PRINT_NULL => out.write_all(b"null"),
+        tag if tag >= PRINT_OPTIONAL => {
+            if word == 0 {
+                out.write_all(b"null")
+            } else {
+                let data = unsafe { object_at(&word) }.borrow();
+                let Object::Optional(value) = &*data else {
+                    return Err(VALUE_ERROR);
+                };
+                if !matches!(value, Value::Word(_) | Value::Ref(_)) {
+                    return Err(VALUE_ERROR);
+                }
+                return unsafe { print_value(out, tag - PRINT_OPTIONAL, value.borrowed_word()) };
+            }
+        }
+        _ => return Err(VALUE_ERROR),
+    };
+    result.map_err(|_| VALUE_ERROR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn references(object: &Object) -> Vec<Word> {
+        std::iter::from_fn({
+            let mut index = 0;
+            move || {
+                let value = object.value_at(index)?;
+                index += 1;
+                Some(value)
+            }
+        })
+        .filter_map(Value::owned_handle)
+        .map(Handle::borrowed_word)
+        .collect()
+    }
+
+    #[test]
+    fn physical_slots_expose_every_owned_share_without_copying() {
+        let text = Handle::new(Object::Text("value".into()));
+        let text_word = text.borrowed_word();
+        let record = Handle::new(Object::Record(vec![
+            Value::Word(text_word),
+            Value::Ref(text.clone()),
+            Value::Nullable(None),
+            Value::Nullable(Some(text.clone())),
+        ]));
+        assert_eq!(references(&record.borrow()), [text_word, text_word]);
+
+        let dict = Handle::new(Object::Dict(Dict::strings(vec![
+            (Value::Ref(text.clone()), Value::Ref(text.clone())),
+            (Value::Word(7), Value::Ref(text.clone())),
+        ])));
+        assert_eq!(
+            references(&dict.borrow()),
+            [text_word, text_word, text_word]
+        );
+
+        let stored_record = Handle::new(Object::Record(vec![Value::Ref(text.clone())]));
+        let record_word = stored_record.borrowed_word();
+        let array = Handle::new(Object::Array(Array {
+            elements: vec![Value::Record(stored_record)],
+            shape: vec![1],
+            managed_elements: 2,
+        }));
+        assert_eq!(references(&array.borrow()), [record_word]);
+        let optional = Handle::new(Object::Optional(Value::Ref(text.clone())));
+        assert_eq!(references(&optional.borrow()), [text_word]);
+
+        let set = unsafe { Set::create(&[1, text_word]) }.unwrap();
+        let set = unsafe { Handle::from_owned_word(set) }.unwrap();
+        assert_eq!(references(&set.borrow()), [text_word]);
+        assert!(references(&text.borrow()).is_empty());
+    }
+}

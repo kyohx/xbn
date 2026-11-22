@@ -1,0 +1,18 @@
+' 夏時間で欠ける時刻と重複する時刻に ValueError を返し、days(1) が24時間になることを検証する。
+import datetime
+
+func main()
+    try
+        datetime.datetime(2026, 3, 8, 2, 30, 0)
+    catch error: ValueError
+        print("missing local time")
+    endtry
+    try
+        datetime.datetime(2026, 11, 1, 1, 30, 0)
+    catch error: ValueError
+        print("ambiguous local time")
+    endtry
+    let before = datetime.datetime(2026, 3, 7, 12, 0, 0)
+    let after = before + datetime.days(1)
+    print(datetime.format(after, "%Y-%m-%d %H:%M"), datetime.total_seconds(after - before))
+endfunc

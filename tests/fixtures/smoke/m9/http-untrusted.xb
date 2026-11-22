@@ -1,0 +1,11 @@
+' 信頼していないローカル CA で署名した HTTPS 証明書が拒否されることを検証する。
+import env
+import http
+
+func main()
+    try
+        http.get(env.args()[0])
+    catch error: NetworkError
+        print("untrusted")
+    endtry
+endfunc

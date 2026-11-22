@@ -1,0 +1,1303 @@
+mod exceptions;
+mod testing;
+
+use exceptions::{Destination, FinallyFrame, Transfer};
+use xb_semantic::NumericBinary;
+use xb_semantic::{
+    BinaryOp, Callee, ConstantValue, GlobalId, HirCase, HirCatch, HirExpr, HirExprKind,
+    HirFunction, HirProgram, HirStmt, LocalId, Type, UnaryOp,
+};
+pub use xb_semantic::{
+    Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation, Span,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot(pub usize);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Instruction {
+    /// A statement or loop edge where live managed values have owners.
+    Safepoint,
+    RecordFailure {
+        code: FailureCode,
+        span: Span,
+        caller: bool,
+    },
+    Raise {
+        value: ValueId,
+        span: Span,
+    },
+    PendingKind {
+        dst: ValueId,
+    },
+    TakePending {
+        dst: ValueId,
+    },
+    RestorePending {
+        value: ValueId,
+    },
+    LiteralAddress {
+        dst: ValueId,
+        bytes: Vec<u8>,
+    },
+    ConstInt {
+        dst: ValueId,
+        value: i64,
+    },
+    Load {
+        dst: ValueId,
+        slot: Slot,
+    },
+    Store {
+        slot: Slot,
+        value: ValueId,
+    },
+    Compare {
+        dst: ValueId,
+        op: Comparison,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    Select {
+        dst: ValueId,
+        condition: ValueId,
+        when_true: ValueId,
+        when_false: ValueId,
+    },
+    FunctionAddress {
+        dst: ValueId,
+        function: FunctionId,
+    },
+    LoadGlobal {
+        dst: ValueId,
+        global: GlobalId,
+    },
+    StoreGlobal {
+        global: GlobalId,
+        value: ValueId,
+        initialize: bool,
+    },
+    Retain {
+        value: ValueId,
+    },
+    ClearSlot {
+        slot: Slot,
+    },
+    ReleaseGlobal {
+        global: GlobalId,
+    },
+    PrintInt {
+        value: ValueId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureCode {
+    Immediate(RuntimeError),
+    Status(ValueId),
+}
+
+/// Status codes passed from xb_user_main to the runtime diagnostic function.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeError {
+    AddOverflow = 1,
+    NegateOverflow = 2,
+    ZeroStep = 3,
+    UninitializedGlobal = 4,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Terminator {
+    Jump(BlockId),
+    Branch {
+        condition: ValueId,
+        when_true: BlockId,
+        when_false: BlockId,
+    },
+    CheckedAdd {
+        dst: ValueId,
+        lhs: ValueId,
+        rhs: ValueId,
+        next: BlockId,
+        overflow: BlockId,
+    },
+    CheckedNegate {
+        dst: ValueId,
+        operand: ValueId,
+        next: BlockId,
+        overflow: BlockId,
+    },
+    CheckGlobal {
+        global: GlobalId,
+        next: BlockId,
+        failure: BlockId,
+    },
+    Call {
+        target: CallTarget,
+        args: Vec<ValueId>,
+        result: Option<ValueId>,
+        status: ValueId,
+        returns_value: bool,
+        next: BlockId,
+        failure: BlockId,
+    },
+    Return(Option<ValueId>),
+    Signal,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallTarget {
+    Direct(FunctionId),
+    Indirect(ValueId),
+    Runtime(Operation),
+}
+
+impl Terminator {
+    fn successors(&self) -> [Option<BlockId>; 2] {
+        match self {
+            Self::Jump(next) => [Some(*next), None],
+            Self::Branch {
+                when_true,
+                when_false,
+                ..
+            } => [Some(*when_true), Some(*when_false)],
+            Self::CheckedAdd { next, overflow, .. }
+            | Self::CheckedNegate { next, overflow, .. } => [Some(*next), Some(*overflow)],
+            Self::Call { next, failure, .. } | Self::CheckGlobal { next, failure, .. } => {
+                [Some(*next), Some(*failure)]
+            }
+            Self::Return(_) | Self::Signal | Self::Unreachable => [None, None],
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct BasicBlock {
+    pub instructions: Vec<Instruction>,
+    pub terminator: Option<Terminator>,
+}
+
+#[derive(Debug)]
+pub struct MirProgram {
+    pub functions: Vec<MirFunction>,
+    pub entry: FunctionId,
+    pub global_count: usize,
+    pub sources: Vec<SourceFile>,
+}
+
+#[derive(Debug)]
+pub struct SourceFile {
+    pub path: String,
+    pub line_starts: Vec<usize>,
+    pub source: String,
+}
+
+impl SourceFile {
+    pub fn location(&self, offset: usize) -> String {
+        let line = self
+            .line_starts
+            .partition_point(|&start| start <= offset)
+            .max(1);
+        let column = self.source[self.line_starts[line - 1]..offset]
+            .chars()
+            .count()
+            + 1;
+        format!("{}:{line}:{column}", self.path)
+    }
+}
+
+#[derive(Debug)]
+pub struct MirFunction {
+    pub blocks: Vec<BasicBlock>,
+    pub value_count: usize,
+    pub slot_count: usize,
+    pub parameter_count: usize,
+    pub managed_slots: Vec<Slot>,
+    pub returns_value: bool,
+    pub module: usize,
+}
+
+impl MirFunction {
+    /// Orders reachable blocks so that definitions in dominating blocks precede uses.
+    pub fn reverse_postorder(&self) -> Vec<BlockId> {
+        let mut order = Vec::new();
+        let mut visited = vec![false; self.blocks.len()];
+        let mut stack = vec![(BlockId(0), false)];
+        while let Some((id, expanded)) = stack.pop() {
+            if expanded {
+                order.push(id);
+            } else if !visited[id.0] {
+                visited[id.0] = true;
+                stack.push((id, true));
+                let terminator = self.blocks[id.0]
+                    .terminator
+                    .as_ref()
+                    .expect("MIR block must be terminated");
+                stack.extend(
+                    terminator
+                        .successors()
+                        .into_iter()
+                        .flatten()
+                        .map(|id| (id, false)),
+                );
+            }
+        }
+        order.reverse();
+        order
+    }
+}
+
+pub fn lower(program: &HirProgram) -> MirProgram {
+    MirProgram {
+        functions: program
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(id, function)| {
+                let globals = if id == program.entry.0 {
+                    &program.managed_globals[..]
+                } else {
+                    &[]
+                };
+                lower_function(function, globals)
+            })
+            .collect(),
+        entry: program.entry,
+        global_count: program.global_count,
+        sources: Vec::new(),
+    }
+}
+
+fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
+    let mut builder = Builder {
+        program: MirFunction {
+            blocks: vec![BasicBlock::default()],
+            value_count: 0,
+            slot_count: function.local_count as usize,
+            parameter_count: function.parameter_count,
+            managed_slots: function
+                .managed_parameters
+                .iter()
+                .copied()
+                .map(local_slot)
+                .collect(),
+            returns_value: function.returns_value,
+            module: function.module.0,
+        },
+        current: Some(BlockId(0)),
+        break_targets: Vec::new(),
+        span: Span { start: 0, end: 0 },
+        handlers: Vec::new(),
+        finally_stack: Vec::new(),
+        finally_frames: Vec::new(),
+        return_slot: None,
+        locals: Vec::new(),
+        temporaries: Vec::new(),
+    };
+    builder.statements(&function.statements);
+    builder.finish(if function.returns_value {
+        Terminator::Unreachable
+    } else {
+        Terminator::Return(None)
+    });
+    builder.program.managed_slots.dedup();
+    for block in &mut builder.program.blocks {
+        if matches!(
+            block.terminator,
+            Some(Terminator::Return(_) | Terminator::Signal)
+        ) {
+            block.instructions.extend(
+                builder
+                    .program
+                    .managed_slots
+                    .iter()
+                    .rev()
+                    .map(|&slot| Instruction::ClearSlot { slot }),
+            );
+            block.instructions.extend(
+                globals
+                    .iter()
+                    .rev()
+                    .map(|&global| Instruction::ReleaseGlobal { global }),
+            );
+        }
+    }
+    builder.program
+}
+
+struct Builder {
+    program: MirFunction,
+    current: Option<BlockId>,
+    break_targets: Vec<(BlockId, usize, usize, usize)>,
+    locals: Vec<Slot>,
+    temporaries: Vec<Slot>,
+    span: Span,
+    handlers: Vec<Destination>,
+    finally_stack: Vec<usize>,
+    finally_frames: Vec<FinallyFrame>,
+    return_slot: Option<Slot>,
+}
+
+impl Builder {
+    fn statements(&mut self, statements: &[HirStmt]) {
+        let scope = self.locals.len();
+        for stmt in statements {
+            if self.current.is_none() {
+                break;
+            }
+            let temps = self.temporaries.len();
+            let old_span = self.span;
+            self.span = match stmt {
+                HirStmt::StoreGlobal { value, .. } => value.span,
+                HirStmt::SetField { target, .. } | HirStmt::SetIndex { target, .. } => target.span,
+                HirStmt::For { step, .. } => step.span,
+                HirStmt::ForIn { iterable, .. } => iterable.span,
+                _ => old_span,
+            };
+            match stmt {
+                HirStmt::Store {
+                    local,
+                    value,
+                    initialize,
+                } => {
+                    let managed = value.ty.is_managed();
+                    let value = self.assignment_value(value);
+                    let slot = local_slot(*local);
+                    if managed {
+                        if *initialize {
+                            self.program.managed_slots.push(slot);
+                            self.locals.push(slot);
+                        }
+                        self.copy_to_slot(slot, value);
+                    } else {
+                        self.store(slot, value);
+                    }
+                }
+                HirStmt::StoreGlobal {
+                    global,
+                    value,
+                    initialize,
+                } => {
+                    if !initialize {
+                        self.check_global(*global);
+                    }
+                    let managed = value.ty.is_managed();
+                    let value = self.assignment_value(value);
+                    if managed {
+                        self.emit(Instruction::Retain { value });
+                        self.emit(Instruction::ReleaseGlobal { global: *global });
+                    }
+                    self.emit(Instruction::StoreGlobal {
+                        global: *global,
+                        value,
+                        initialize: *initialize,
+                    });
+                }
+                HirStmt::Call(expr) => {
+                    if expr.ty.is_managed() {
+                        self.expression(expr);
+                    } else {
+                        self.call(expr, false);
+                    }
+                }
+                HirStmt::Return(expr) => self.return_value(expr.as_ref()),
+                HirStmt::Throw(expr) => {
+                    let value = self.expression(expr);
+                    self.emit(Instruction::Raise {
+                        value,
+                        span: expr.span,
+                    });
+                    self.forward(self.handlers.last().copied());
+                }
+                HirStmt::Try {
+                    body,
+                    catches,
+                    finally,
+                } => self.try_stmt(body, catches, finally.as_deref()),
+                HirStmt::Print(expr) => {
+                    let value = self.expression(expr);
+                    self.emit(Instruction::PrintInt { value });
+                }
+                HirStmt::SetField {
+                    target,
+                    field,
+                    value,
+                    operator,
+                } => {
+                    let base = self.expression(target);
+                    let field = self.integer(*field as i64);
+                    let arguments = vec![base, field];
+                    let value = if let Some(operator) = operator {
+                        self.compound_value(Operation::GetField, arguments, value, *operator)
+                    } else {
+                        self.expression(value)
+                    };
+                    self.runtime(Operation::SetField, vec![base, field, value], false);
+                }
+                HirStmt::SetIndex {
+                    target,
+                    indices,
+                    value,
+                    operator,
+                } => {
+                    let dictionary = matches!(target.ty, Type::Dict(..));
+                    let target = self.expression(target);
+                    let mut args = vec![target];
+                    args.extend(indices.iter().map(|index| self.expression(index)));
+                    let replacement = if let Some(operator) = operator {
+                        self.compound_value(Operation::Get, args.clone(), value, *operator)
+                    } else {
+                        if !dictionary {
+                            self.runtime(Operation::CheckIndex, args.clone(), false);
+                        }
+                        self.expression(value)
+                    };
+                    args.insert(1, replacement);
+                    self.runtime(Operation::Set, args, false);
+                }
+                HirStmt::ForIn {
+                    local,
+                    element_type,
+                    iterable,
+                    body,
+                } => {
+                    self.for_in(local_slot(*local), element_type, iterable, body);
+                }
+                HirStmt::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    self.if_statement(condition, then_body, else_body);
+                }
+                HirStmt::While { condition, body } => self.while_loop(condition, body),
+                HirStmt::For {
+                    local,
+                    start,
+                    end,
+                    step,
+                    body,
+                } => {
+                    self.for_loop(local_slot(*local), start, end, step, body);
+                }
+                HirStmt::Break => {
+                    let &(block, locals, temporaries, depth) = self.break_targets.last().unwrap();
+                    self.transfer(
+                        Transfer::Jump(Destination {
+                            block,
+                            locals,
+                            temporaries,
+                        }),
+                        depth,
+                    );
+                }
+                HirStmt::Select {
+                    target,
+                    cases,
+                    fallback,
+                } => self.select_statement(target, cases, fallback),
+            }
+            self.clear_temporaries(temps);
+            self.mark_safepoint();
+            self.span = old_span;
+        }
+        self.clear_locals(scope);
+        self.locals.truncate(scope);
+    }
+
+    fn compound_value(
+        &mut self,
+        read: Operation,
+        args: Vec<ValueId>,
+        rhs: &HirExpr,
+        operator: NumericBinary,
+    ) -> ValueId {
+        let lhs = self.runtime(read, args, true).unwrap();
+        if rhs.ty == Type::String {
+            self.own_temporary(lhs);
+            let rhs = self.expression(rhs);
+            let result = self
+                .runtime(Operation::Concat, vec![lhs, rhs], true)
+                .unwrap();
+            self.own_temporary(result);
+            result
+        } else {
+            let float = rhs.ty == Type::Float;
+            let rhs = self.expression(rhs);
+            if operator == NumericBinary::Add && !float {
+                let failure = self.error_block(RuntimeError::AddOverflow);
+                return self.checked_add(lhs, rhs, failure);
+            }
+            let operator = self.integer(operator as i64);
+            let float = self.integer(float.into());
+            self.runtime(Operation::Numeric, vec![operator, float, lhs, rhs], true)
+                .unwrap()
+        }
+    }
+
+    fn clear_locals(&mut self, from: usize) {
+        if let Some(current) = self.current {
+            self.program.blocks[current.0].instructions.extend(
+                self.locals[from..]
+                    .iter()
+                    .rev()
+                    .map(|&slot| Instruction::ClearSlot { slot }),
+            );
+        }
+    }
+
+    fn emit_clear_temporaries(&mut self, from: usize) {
+        if let Some(current) = self.current {
+            self.program.blocks[current.0].instructions.extend(
+                self.temporaries[from..]
+                    .iter()
+                    .rev()
+                    .map(|&slot| Instruction::ClearSlot { slot }),
+            );
+        }
+    }
+
+    fn clear_temporaries(&mut self, from: usize) {
+        self.emit_clear_temporaries(from);
+        self.temporaries.truncate(from);
+    }
+
+    fn scalar_expression(&mut self, expr: &HirExpr) -> ValueId {
+        let from = self.temporaries.len();
+        let value = self.expression(expr);
+        self.clear_temporaries(from);
+        value
+    }
+
+    fn copy_to_slot(&mut self, slot: Slot, value: ValueId) {
+        self.emit(Instruction::Retain { value });
+        self.emit(Instruction::ClearSlot { slot });
+        self.store(slot, value);
+    }
+
+    fn own_temporary(&mut self, value: ValueId) {
+        let slot = self.new_slot();
+        self.program.managed_slots.push(slot);
+        self.temporaries.push(slot);
+        self.store(slot, value);
+    }
+
+    fn if_statement(&mut self, condition: &HirExpr, then_body: &[HirStmt], else_body: &[HirStmt]) {
+        let condition = self.scalar_expression(condition);
+        let then_block = self.new_block();
+        let else_block = self.new_block();
+        let join = self.new_block();
+        self.branch(condition, then_block, else_block);
+
+        self.start(then_block);
+        self.statements(then_body);
+        self.finish(Terminator::Jump(join));
+
+        self.start(else_block);
+        self.statements(else_body);
+        self.finish(Terminator::Jump(join));
+
+        self.start(join);
+    }
+
+    fn while_loop(&mut self, condition: &HirExpr, body: &[HirStmt]) {
+        let header = self.new_block();
+        let body_block = self.new_block();
+        let exit = self.new_block();
+        self.finish(Terminator::Jump(header));
+
+        self.start(header);
+        let condition = self.scalar_expression(condition);
+        self.branch(condition, body_block, exit);
+
+        self.start(body_block);
+        self.break_targets.push((
+            exit,
+            self.locals.len(),
+            self.temporaries.len(),
+            self.finally_stack.len(),
+        ));
+        self.statements(body);
+        self.break_targets.pop();
+        self.mark_safepoint();
+        self.finish(Terminator::Jump(header));
+
+        self.start(exit);
+    }
+
+    fn for_loop(
+        &mut self,
+        slot: Slot,
+        start: &HirExpr,
+        end: &HirExpr,
+        step: &HirExpr,
+        body: &[HirStmt],
+    ) {
+        let start = self.expression(start);
+        let end = self.expression(end);
+        let step = self.expression(step);
+        let zero = self.integer(0);
+        let zero_step = self.compare(Comparison::Equal, step, zero);
+        let setup = self.new_block();
+        let failure = self.error_block(RuntimeError::ZeroStep);
+        self.branch(zero_step, failure, setup);
+
+        self.start(setup);
+        let ascending = self.compare(Comparison::Greater, step, zero);
+        let bind = self.new_block();
+        let exit = self.new_block();
+        let candidate = self.new_slot();
+        self.store(candidate, start);
+        self.finish(Terminator::Jump(bind));
+
+        self.start(bind);
+        let value = self.load(candidate);
+        let le = self.compare(Comparison::LessEqual, value, end);
+        let ge = self.compare(Comparison::GreaterEqual, value, end);
+        let in_range = self.fresh_value();
+        self.emit(Instruction::Select {
+            dst: in_range,
+            condition: ascending,
+            when_true: le,
+            when_false: ge,
+        });
+        let body_block = self.new_block();
+        self.branch(in_range, body_block, exit);
+
+        self.start(body_block);
+        self.store(slot, value);
+        self.break_targets.push((
+            exit,
+            self.locals.len(),
+            self.temporaries.len(),
+            self.finally_stack.len(),
+        ));
+        self.statements(body);
+        self.break_targets.pop();
+
+        if self.current.is_some() {
+            let current = self.load(slot);
+            // Signed overflow in the step means the mathematical value already passed the bound.
+            let next = self.checked_add(current, step, exit);
+            self.store(candidate, next);
+            self.mark_safepoint();
+            self.finish(Terminator::Jump(bind));
+        }
+
+        self.start(exit);
+    }
+
+    fn for_in(&mut self, slot: Slot, element: &Type, iterable: &HirExpr, body: &[HirStmt]) {
+        let source = self.expression(iterable);
+        let snapshot = self
+            .runtime(Operation::Snapshot, vec![source], true)
+            .unwrap();
+        self.own_temporary(snapshot);
+        let len = self.runtime(Operation::Len, vec![snapshot], true).unwrap();
+        let index_slot = self.new_slot();
+        let zero = self.integer(0);
+        let one = self.integer(1);
+        self.store(index_slot, zero);
+        let header = self.new_block();
+        let body_block = self.new_block();
+        let exit = self.new_block();
+        self.finish(Terminator::Jump(header));
+        self.start(header);
+        let index = self.load(index_slot);
+        let in_range = self.compare(Comparison::Less, index, len);
+        self.branch(in_range, body_block, exit);
+
+        self.start(body_block);
+        let scope = self.locals.len();
+        if element.is_managed() {
+            self.program.managed_slots.push(slot);
+            self.locals.push(slot);
+        }
+        let value = self
+            .runtime(Operation::Get, vec![snapshot, index], true)
+            .unwrap();
+        self.store(slot, value);
+        self.break_targets.push((
+            exit,
+            scope,
+            self.temporaries.len(),
+            self.finally_stack.len(),
+        ));
+        self.statements(body);
+        self.break_targets.pop();
+        self.clear_locals(scope);
+        self.locals.truncate(scope);
+        if self.current.is_some() {
+            let next = self.checked_add(index, one, exit);
+            self.store(index_slot, next);
+            self.mark_safepoint();
+            self.finish(Terminator::Jump(header));
+        }
+        self.start(exit);
+    }
+
+    fn select_statement(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
+        let float = target.ty == Type::Float;
+        let target = self.expression(target);
+        let join = self.new_block();
+        for case in cases {
+            let body = self.new_block();
+            let next_case = self.new_block();
+            let (last, rest) = case.candidates.split_last().expect("a case has candidates");
+            for candidate in rest {
+                let matches = self.case_matches(target, candidate, float);
+                let next = self.new_block();
+                self.branch(matches, body, next);
+                self.start(next);
+            }
+            let matches = self.case_matches(target, last, float);
+            self.branch(matches, body, next_case);
+
+            self.start(body);
+            self.statements(&case.body);
+            self.finish(Terminator::Jump(join));
+            self.start(next_case);
+        }
+        self.statements(fallback);
+        self.finish(Terminator::Jump(join));
+        self.start(join);
+    }
+
+    fn case_matches(&mut self, target: ValueId, candidate: &ConstantValue, float: bool) -> ValueId {
+        match candidate {
+            ConstantValue::Word(word) => {
+                let candidate = self.integer(*word);
+                if float {
+                    let operator = self.integer(NumericBinary::Equal as i64);
+                    let float = self.integer(1);
+                    self.runtime(
+                        Operation::Numeric,
+                        vec![operator, float, target, candidate],
+                        true,
+                    )
+                    .unwrap()
+                } else {
+                    self.compare(Comparison::Equal, target, candidate)
+                }
+            }
+            ConstantValue::Text(text) => {
+                let from = self.temporaries.len();
+                let candidate = self.data_value(text, &Type::String);
+                self.own_temporary(candidate);
+                let matches = self
+                    .runtime(Operation::TextEqual, vec![target, candidate], true)
+                    .unwrap();
+                self.clear_temporaries(from);
+                matches
+            }
+        }
+    }
+
+    fn data_value(&mut self, data: &[u8], ty: &Type) -> ValueId {
+        let addr = self.fresh_value();
+        self.emit(Instruction::LiteralAddress {
+            dst: addr,
+            bytes: data.to_vec(),
+        });
+        let len = self.integer(data.len() as i64);
+        let op = if *ty == Type::String {
+            Operation::TextLiteral
+        } else {
+            Operation::BytesLiteral
+        };
+        self.runtime(op, vec![addr, len], true).unwrap()
+    }
+
+    fn assignment_value(&mut self, expr: &HirExpr) -> ValueId {
+        let value = self.expression(expr);
+        if expr.ty.storage_kind() == 2 {
+            let value = self
+                .runtime(Operation::CopyStruct, vec![value], true)
+                .unwrap();
+            self.own_temporary(value);
+            value
+        } else {
+            value
+        }
+    }
+
+    fn expression(&mut self, expr: &HirExpr) -> ValueId {
+        let previous_span = self.span;
+        self.span = expr.span;
+        let value = self.expression_value(expr);
+        if expr.ty.is_managed() {
+            if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+                self.emit(Instruction::Retain { value });
+            }
+            self.own_temporary(value);
+        }
+        self.span = previous_span;
+        value
+    }
+
+    fn expression_value(&mut self, expr: &HirExpr) -> ValueId {
+        match &expr.kind {
+            HirExprKind::Int(value) => self.integer(*value),
+            HirExprKind::Bool(value) => self.integer(i64::from(*value)),
+            HirExprKind::Data(data) => self.data_value(data, &expr.ty),
+            HirExprKind::Local(id) => self.load(local_slot(*id)),
+            HirExprKind::Global(id) => {
+                self.check_global(*id);
+                let dst = self.fresh_value();
+                self.emit(Instruction::LoadGlobal { dst, global: *id });
+                dst
+            }
+            HirExprKind::Function(id) => {
+                let dst = self.fresh_value();
+                self.emit(Instruction::FunctionAddress { dst, function: *id });
+                dst
+            }
+            HirExprKind::Call { .. } => self
+                .call(expr, true)
+                .expect("call expression returns a value"),
+            HirExprKind::Unary(op, operand) => {
+                let operand = self.expression(operand);
+                match op {
+                    UnaryOp::Negate => {
+                        let dst = self.fresh_value();
+                        let next = self.new_block();
+                        let overflow = self.error_block(RuntimeError::NegateOverflow);
+                        self.finish(Terminator::CheckedNegate {
+                            dst,
+                            operand,
+                            next,
+                            overflow,
+                        });
+                        self.start(next);
+                        dst
+                    }
+                    UnaryOp::Positive | UnaryOp::BitNot => {
+                        unreachable!("operator lowered before MIR")
+                    }
+                    UnaryOp::Not => {
+                        let zero = self.integer(0);
+                        self.compare(Comparison::Equal, operand, zero)
+                    }
+                }
+            }
+            HirExprKind::Binary(op, lhs, rhs) => {
+                if *op == BinaryOp::Coalesce {
+                    return self.coalesce(lhs, rhs);
+                }
+                let lhs = self.expression(lhs);
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    return self.short_circuit(*op, lhs, rhs);
+                }
+                let rhs = self.expression(rhs);
+                match op {
+                    BinaryOp::Add => {
+                        let overflow = self.error_block(RuntimeError::AddOverflow);
+                        self.checked_add(lhs, rhs, overflow)
+                    }
+                    BinaryOp::Compare(op) => self.compare(*op, lhs, rhs),
+                    _ => unreachable!("operator lowered before MIR"),
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, expr: &HirExpr, use_result: bool) -> Option<ValueId> {
+        let HirExprKind::Call { callee, args } = &expr.kind else {
+            unreachable!("call statement must contain a call");
+        };
+        let target = match callee {
+            Callee::Assert(assertion) => {
+                self.assertion(*assertion, args, expr.span);
+                return None;
+            }
+            Callee::Direct(id) => CallTarget::Direct(*id),
+            Callee::Builtin(op) => CallTarget::Runtime(*op),
+            Callee::Indirect(expr) => CallTarget::Indirect(self.expression(expr)),
+        };
+        let args = args
+            .iter()
+            .map(|arg| match target {
+                CallTarget::Runtime(
+                    Operation::ArrayLiteral
+                    | Operation::ArrayFill
+                    | Operation::DictLiteral
+                    | Operation::StructLiteral,
+                )
+                | CallTarget::Direct(_)
+                | CallTarget::Indirect(_) => self.assignment_value(arg),
+                _ => self.expression(arg),
+            })
+            .collect();
+        let returns_value = expr.ty != Type::Void;
+        let previous_span = self.span;
+        self.span = expr.span;
+        let result = self.lower_call(target, args, returns_value, use_result);
+        self.span = previous_span;
+        result
+    }
+
+    fn runtime(
+        &mut self,
+        op: Operation,
+        args: Vec<ValueId>,
+        returns_value: bool,
+    ) -> Option<ValueId> {
+        self.lower_call(CallTarget::Runtime(op), args, returns_value, returns_value)
+    }
+
+    fn lower_call(
+        &mut self,
+        target: CallTarget,
+        args: Vec<ValueId>,
+        returns_value: bool,
+        use_result: bool,
+    ) -> Option<ValueId> {
+        let result = (returns_value && use_result).then(|| self.fresh_value());
+        let status = self.fresh_value();
+        let failure = self.new_block();
+        let next = self.new_block();
+        self.finish(Terminator::Call {
+            target,
+            args,
+            result,
+            status,
+            next,
+            failure,
+            returns_value,
+        });
+        self.start(failure);
+        self.emit(Instruction::RecordFailure {
+            code: FailureCode::Status(status),
+            span: self.span,
+            caller: !matches!(target, CallTarget::Runtime(_)),
+        });
+        self.forward(self.handlers.last().copied());
+        self.start(next);
+        result
+    }
+
+    fn check_global(&mut self, global: GlobalId) {
+        let next = self.new_block();
+        let failure = self.error_block(RuntimeError::UninitializedGlobal);
+        self.finish(Terminator::CheckGlobal {
+            global,
+            next,
+            failure,
+        });
+        self.start(next);
+    }
+
+    fn coalesce(&mut self, lhs: &HirExpr, rhs: &HirExpr) -> ValueId {
+        let left = self.expression(lhs);
+        let present = self.new_block();
+        let fallback = self.new_block();
+        let join = self.new_block();
+        let slot = self.new_slot();
+        self.branch(left, present, fallback);
+
+        self.start(present);
+        let value = self
+            .runtime(Operation::OptionalValue, vec![left], true)
+            .unwrap();
+        self.store(slot, value);
+        self.finish(Terminator::Jump(join));
+
+        self.start(fallback);
+        let value = self.expression(rhs);
+        if rhs.ty.is_managed() {
+            self.emit(Instruction::Retain { value });
+        }
+        self.store(slot, value);
+        self.finish(Terminator::Jump(join));
+
+        self.start(join);
+        self.load(slot)
+    }
+
+    fn short_circuit(&mut self, op: BinaryOp, lhs: ValueId, rhs: &HirExpr) -> ValueId {
+        let result = self.new_slot();
+        let evaluate = self.new_block();
+        let join = self.new_block();
+        self.store(result, lhs);
+        if op == BinaryOp::And {
+            self.branch(lhs, evaluate, join);
+        } else {
+            self.branch(lhs, join, evaluate);
+        }
+
+        self.start(evaluate);
+        let rhs = self.scalar_expression(rhs);
+        self.store(result, rhs);
+        self.finish(Terminator::Jump(join));
+
+        self.start(join);
+        self.load(result)
+    }
+
+    fn integer(&mut self, value: i64) -> ValueId {
+        let dst = self.fresh_value();
+        self.emit(Instruction::ConstInt { dst, value });
+        dst
+    }
+
+    fn load(&mut self, slot: Slot) -> ValueId {
+        let dst = self.fresh_value();
+        self.emit(Instruction::Load { dst, slot });
+        dst
+    }
+
+    fn store(&mut self, slot: Slot, value: ValueId) {
+        self.emit(Instruction::Store { slot, value });
+    }
+
+    fn compare(&mut self, op: Comparison, lhs: ValueId, rhs: ValueId) -> ValueId {
+        let dst = self.fresh_value();
+        self.emit(Instruction::Compare { dst, op, lhs, rhs });
+        dst
+    }
+
+    fn checked_add(&mut self, lhs: ValueId, rhs: ValueId, overflow: BlockId) -> ValueId {
+        let dst = self.fresh_value();
+        let next = self.new_block();
+        self.finish(Terminator::CheckedAdd {
+            dst,
+            lhs,
+            rhs,
+            next,
+            overflow,
+        });
+        self.start(next);
+        dst
+    }
+
+    fn new_slot(&mut self) -> Slot {
+        let slot = Slot(self.program.slot_count);
+        self.program.slot_count += 1;
+        slot
+    }
+
+    fn fresh_value(&mut self) -> ValueId {
+        let id = ValueId(self.program.value_count);
+        self.program.value_count += 1;
+        id
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        let id = BlockId(self.program.blocks.len());
+        self.program.blocks.push(BasicBlock::default());
+        id
+    }
+
+    fn error_block(&mut self, error: RuntimeError) -> BlockId {
+        let current = self.current.take();
+        let id = self.new_block();
+        self.start(id);
+        self.emit(Instruction::RecordFailure {
+            code: FailureCode::Immediate(error),
+            span: self.span,
+            caller: false,
+        });
+        self.forward(self.handlers.last().copied());
+        self.current = current;
+        id
+    }
+
+    fn start(&mut self, block: BlockId) {
+        debug_assert!(self.current.is_none());
+        self.current = Some(block);
+    }
+
+    fn emit(&mut self, instruction: Instruction) {
+        self.program.blocks[self.current.unwrap().0]
+            .instructions
+            .push(instruction);
+    }
+
+    fn mark_safepoint(&mut self) {
+        if let Some(current) = self.current {
+            let instructions = &mut self.program.blocks[current.0].instructions;
+            if !matches!(instructions.last(), Some(Instruction::Safepoint)) {
+                instructions.push(Instruction::Safepoint);
+            }
+        }
+    }
+
+    fn branch(&mut self, condition: ValueId, when_true: BlockId, when_false: BlockId) {
+        self.finish(Terminator::Branch {
+            condition,
+            when_true,
+            when_false,
+        });
+    }
+
+    fn finish(&mut self, terminator: Terminator) {
+        if let Some(id) = self.current.take() {
+            self.program.blocks[id.0].terminator = Some(terminator);
+        }
+    }
+}
+
+fn local_slot(id: LocalId) -> Slot {
+    Slot(id.0 as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xb_semantic::analyze;
+    use xb_syntax::parse;
+
+    #[test]
+    fn owned_slots_are_released_when_a_call_fails() {
+        let source = "func main()\nlet values = [1]\nrun(values)\nendfunc\n\
+                      func run(values: int[])\nendfunc";
+        let ast = parse(source).unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let caller = &mir.functions[0];
+        let failure = caller
+            .blocks
+            .iter()
+            .find_map(|block| match block.terminator.as_ref() {
+                Some(Terminator::Call {
+                    target: CallTarget::Direct(FunctionId(1)),
+                    failure,
+                    ..
+                }) => Some(*failure),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            caller.blocks[failure.0].terminator,
+            Some(Terminator::Signal)
+        ));
+        assert!(
+            caller.blocks[failure.0]
+                .instructions
+                .contains(&Instruction::ClearSlot { slot: Slot(0) })
+        );
+
+        let callee = &mir.functions[1];
+        assert_eq!(callee.managed_slots, [Slot(0)]);
+        assert!(
+            callee.blocks[0]
+                .instructions
+                .contains(&Instruction::ClearSlot { slot: Slot(0) })
+        );
+    }
+
+    #[test]
+    fn records_safepoints_after_temporaries_and_on_an_empty_loop_back_edge() {
+        let ast =
+            parse("func main()\nlet values = [1]\nlet keep = false\nwhile keep\nendwhile\nendfunc")
+                .unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let blocks = &mir.functions[0].blocks;
+
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.instructions.windows(2).any(|pair| {
+                    matches!(
+                        pair,
+                        [Instruction::ClearSlot { .. }, Instruction::Safepoint]
+                    )
+                }))
+        );
+        let (header, body) = blocks
+            .iter()
+            .enumerate()
+            .find_map(|(header, block)| {
+                let Some(Terminator::Branch { when_true, .. }) = block.terminator.as_ref() else {
+                    return None;
+                };
+                let body = &blocks[when_true.0];
+                matches!(body.terminator, Some(Terminator::Jump(target)) if target.0 == header)
+                    .then_some((header, body))
+            })
+            .unwrap();
+        assert_eq!(body.instructions, [Instruction::Safepoint]);
+        assert_eq!(body.terminator, Some(Terminator::Jump(BlockId(header))));
+    }
+
+    #[test]
+    fn checked_adds_preserve_evaluation_order_and_failure_edges() {
+        let ast = parse("func main()\nlet a: int = 1\nprint(a + 2 + 3)\nendfunc").unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let mir = &mir.functions[0];
+        let entry = &mir.blocks[0];
+        assert_eq!(
+            entry.instructions,
+            [
+                Instruction::ConstInt {
+                    dst: ValueId(0),
+                    value: 1
+                },
+                Instruction::Store {
+                    slot: Slot(0),
+                    value: ValueId(0)
+                },
+                Instruction::Safepoint,
+                Instruction::Load {
+                    dst: ValueId(1),
+                    slot: Slot(0)
+                },
+                Instruction::ConstInt {
+                    dst: ValueId(2),
+                    value: 2
+                },
+            ],
+        );
+        let Terminator::CheckedAdd {
+            dst,
+            lhs,
+            rhs,
+            next,
+            overflow,
+        } = entry.terminator.clone().unwrap()
+        else {
+            panic!("expected checked add")
+        };
+        assert_eq!((dst, lhs, rhs), (ValueId(3), ValueId(1), ValueId(2)));
+        let Terminator::CheckedAdd {
+            dst,
+            lhs,
+            rhs,
+            next,
+            overflow: second_overflow,
+        } = mir.blocks[next.0].terminator.clone().unwrap()
+        else {
+            panic!("expected checked add")
+        };
+        assert_eq!((dst, lhs, rhs), (ValueId(5), ValueId(3), ValueId(4)));
+        for block in [overflow, second_overflow] {
+            let failure = &mir.blocks[block.0];
+            assert_eq!(failure.terminator, Some(Terminator::Signal));
+            assert!(matches!(
+                failure.instructions.first(),
+                Some(Instruction::RecordFailure {
+                    code: FailureCode::Immediate(RuntimeError::AddOverflow),
+                    ..
+                })
+            ));
+        }
+        assert_eq!(
+            mir.blocks[next.0].instructions,
+            [
+                Instruction::PrintInt { value: ValueId(5) },
+                Instruction::Safepoint
+            ]
+        );
+        assert_eq!(
+            mir.blocks[next.0].terminator,
+            Some(Terminator::Return(None))
+        );
+    }
+}

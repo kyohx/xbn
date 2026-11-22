@@ -1,0 +1,10 @@
+' finally の外へ出る break がコンパイルエラーになることを検証する。
+func main()
+    while true
+        try
+            print(1)
+        finally
+            break
+        endtry
+    endwhile
+endfunc

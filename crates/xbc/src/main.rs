@@ -1,0 +1,89 @@
+mod project;
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use xb_syntax::Diagnostic;
+
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+const USAGE: &str = "使い方: xbc build --emit=obj <入力.xb> [-o <出力.o>]\n        xbc --version";
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
+        println!("XBN コンパイラ {VERSION}\n{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.as_slice() == ["--version"] {
+        println!("XBN {VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    match build(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build(args: &[OsString]) -> Result<(), String> {
+    let (input, output) = match args {
+        [command, emit, input] if command == "build" && emit == "--emit=obj" => {
+            let input = Path::new(input);
+            (input, input.with_extension("o"))
+        }
+        [command, emit, input, option, output]
+            if command == "build" && emit == "--emit=obj" && option == "-o" =>
+        {
+            (Path::new(input), PathBuf::from(output))
+        }
+        _ => return Err(USAGE.into()),
+    };
+
+    if input == output || same_file(input, &output) {
+        return Err("入力と出力には異なるファイルを指定してください".into());
+    }
+
+    let project = project::Project::load(input)?;
+    if project
+        .paths()
+        .any(|path| path == output || same_file(path, &output))
+    {
+        return Err("入力と出力には異なるファイルを指定してください".into());
+    }
+    let hir = project.analyze()?;
+    let mut mir = xb_middle::lower(&hir);
+    mir.sources = project.source_files();
+    let object = xb_backend::emit_object(&mir)
+        .map_err(|error| format!("オブジェクトの生成に失敗しました: {error}"))?;
+    fs::write(&output, object)
+        .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
+}
+
+#[cfg(unix)]
+fn same_file(input: &Path, output: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (fs::metadata(input), fs::metadata(output)) {
+        (Ok(input), Ok(output)) => input.dev() == output.dev() && input.ino() == output.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(input: &Path, output: &Path) -> bool {
+    match (input.canonicalize(), output.canonicalize()) {
+        (Ok(input), Ok(output)) => input == output,
+        _ => false,
+    }
+}
+
+fn render(path: &Path, source: &str, error: &Diagnostic) -> String {
+    let prefix = &source[..error.span.start];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    format!("{}:{line}:{column}: {}", path.display(), error.message)
+}

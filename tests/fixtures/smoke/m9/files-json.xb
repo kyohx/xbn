@@ -1,0 +1,9 @@
+' ファイルから読み取った JSON の整数を精度を失わずに取得できることを検証する。
+import env
+import files
+import json
+
+func main()
+    let data = json.parse(files.read_text(env.args()[0]))
+    print(json.as_int(data["value"]))
+endfunc

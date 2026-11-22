@@ -1,0 +1,6 @@
+' 整数を加算する最小例。スモークテストでは標準出力が 30 と改行になることを確認する。
+func main()
+    let a: int = 10
+    let b: int = 20
+    print(a + b)
+endfunc

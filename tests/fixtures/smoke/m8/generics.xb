@@ -1,0 +1,49 @@
+' 型の推論、明示型引数、再帰する具体化、構造体と添字経由の呼び出しを検証する。
+import test
+
+struct Box[T]
+    value: T
+endstruct
+
+func identity[T](value: T) -> T
+    let copy: T = value
+    return copy
+endfunc
+
+func first[T](one: T, two: T) -> T
+    return one
+endfunc
+
+func recursive[T](value: T, depth: int) -> T
+    if depth == 0 then
+        return value
+    endif
+    return recursive[T](value, depth + (-1))
+endfunc
+
+func unbox[T](value: Box[T]) -> T
+    return value.value
+endfunc
+
+func add(a: int, b: int) -> int
+    return a + b
+endfunc
+
+func main()
+    test.assert_equal(identity(42), 42, "型引数の推論")
+    test.assert_equal(identity[string]("text"), "text", "明示型引数")
+    test.assert_equal(first[int](byte(7), 8), 7, "型引数確定後の変換")
+    let box: Box[int[]] = Box[int[]]([10])
+    let other = recursive(box, 3)
+    other.value[0] = 12
+    test.assert_equal(box.value[0], 12, "再帰の具体化と共有参照")
+    test.assert_equal(len(unbox(other)), 1)
+    let a: Box[int] = Box[int](4)
+    let b = a
+    b.value = 9
+    test.assert_equal(a.value, 4, "ジェネリック構造体の値コピー")
+    test.assert_equal(b.value, 9)
+    let handlers: dict[string, func(int, int) -> int] = {"add": add}
+    let key = "add"
+    test.assert_equal(handlers[key](10, 20), 30, "添字経由の関数呼び出し")
+endfunc

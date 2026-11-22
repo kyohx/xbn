@@ -1,0 +1,8 @@
+' int の最小値への単項マイナスでオーバーフローを診断し、終了コード 1 を返すことを確認する。
+func main()
+    let minimum = -9223372036854775808
+    if true and (-minimum == 0) then
+        print(99)
+    endif
+    print(99)
+endfunc

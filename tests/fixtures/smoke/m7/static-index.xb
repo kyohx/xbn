@@ -1,0 +1,5 @@
+' 配列の既知長を超える添字をコンパイル時に診断する。
+func main()
+    let values = [1, 2]
+    print(values[2])
+endfunc

@@ -1,0 +1,9 @@
+[package]
+name = "xb-semantic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+xb-abi = { path = "../abi" }
+xb-syntax = { path = "../syntax" }

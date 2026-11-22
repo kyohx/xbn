@@ -1,0 +1,75 @@
+' float の演算・変換・型推論、書式、数学、シード付き乱数を検証する。
+import math
+import random
+import test
+
+struct Point
+    x: float
+    labels: string[]
+endstruct
+
+func probe(n: int) -> int
+    print(n)
+    return n
+endfunc
+
+func scale(value: float) -> float
+    return value * 2
+endfunc
+
+func main()
+    const TEMPLATE = "{{{:.2f}}} {:04d} {:X} {:b} {:,} {:>5} {:.3e}"
+    const POWER = 2 ** 3 ** 2
+    const SHORT = false and (1 // 0 == 0)
+    let arr = [1, 2.5, 3]
+    let x: int = 4
+    let opt: float? = null
+    print(arr[0], arr[1], scale(x), opt ?? x)
+    arr[0] *= 3
+    arr[0] -= 1
+    arr[0] /= 2
+    arr[0] += 0.5
+    let negative_zero: float? = -0.0
+    let positive_zero: float? = 0.0
+    print(arr[0], negative_zero == positive_zero)
+    print(-7 // 3, -7 % 3, 7 % -3, -2 ** 2, POWER, SHORT)
+    print(1 << 2 + 1, -8 >> 1, ~0, 13 & 9, 4 | 1, 7 ^ 2)
+    try
+        print(1 << 64)
+    catch error: ValueError
+        print("bad shift")
+    endtry
+    select case -0.0
+        case 0
+            print("float case")
+    endselect
+    print(math.round(-2.5), math.floor(3.5), math.abs(-5), math.sqrt(16), math.PI > 3)
+    print(format(TEMPLATE, math.PI, 7, 255, 10, 12345, "あ", 0.125))
+    print(f"{{{probe(1)}}} {probe(2):04d} {str(3)} {charat("あい", 1)} \u{1F600}")
+    print(f"{arr} {Point(1.5, ["a", "b"])}")
+    print(int(" -42 "), int(-3.9), float("1.25e-3"), bool(-0.0), bool("false"), bool(arr))
+    let nan = 0 / 0
+    print(nan == nan, nan != nan, nan < 0, bool(nan))
+    try
+        print(int(1.0 / 0.0))
+    catch error: ValueError
+        print("nonfinite")
+    endtry
+    try
+        print(int(9223372036854775808.0))
+    catch error: OverflowError
+        print("overflow")
+    endtry
+    try
+        print(5 // 0)
+    catch error: ZeroDivisionError
+        print("zero")
+    endtry
+    random.seed(42)
+    let i = random.int(-9223372036854775808, 9223372036854775807)
+    let f = random.float()
+    random.seed(42)
+    test.assert_equal(i, random.int(-9223372036854775808, 9223372036854775807), "乱数の整数列")
+    test.assert_equal(f, random.float(), "乱数の浮動小数点数列")
+    test.assert(f >= 0 and f < 1, "乱数の範囲")
+endfunc

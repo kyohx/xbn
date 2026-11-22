@@ -1,0 +1,13 @@
+[package]
+name = "xbc"
+description = "XBN compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+xb-abi = { path = "../abi" }
+xb-syntax = { path = "../syntax" }
+xb-semantic = { path = "../semantic" }
+xb-middle = { path = "../middle" }
+xb-backend = { path = "../backend" }

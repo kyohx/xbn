@@ -1,0 +1,5 @@
+' test.assert の条件に bool が必要であることを検証する。
+import test
+func main()
+    test.assert(1)
+endfunc

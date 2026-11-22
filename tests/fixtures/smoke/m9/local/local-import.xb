@@ -1,0 +1,7 @@
+' ローカルの path と標準の system を同じプログラムから使えることを検証する。
+import path
+import system
+
+func main()
+    print(path.local_marker(), system.os())
+endfunc

@@ -1,0 +1,357 @@
+pub use xb_abi::ExceptionKind;
+
+mod lexer;
+mod parser;
+
+pub use parser::parse;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    fn through(self, end: Self) -> Self {
+        Self {
+            start: self.start,
+            end: end.end,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub span: Span,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub span: Span,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Import(Name),
+    Function(Function),
+    Declaration(Declaration),
+    Alias {
+        name: Name,
+        public: bool,
+        ty: Type,
+    },
+    Struct {
+        name: Name,
+        type_params: Vec<Name>,
+        public: bool,
+        fields: Vec<(Name, Type)>,
+    },
+    Enum {
+        name: Name,
+        members: Vec<(Name, Option<Expr>)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    pub name: Name,
+    pub type_params: Vec<Name>,
+    pub public: bool,
+    pub params: Vec<Parameter>,
+    pub result: Option<Type>,
+    pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parameter {
+    pub name: Name,
+    pub ty: Type,
+    pub default: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub name: Name,
+    pub annotation: Option<Type>,
+    pub value: Expr,
+    pub constant: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stmt {
+    pub span: Span,
+    pub kind: StmtKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StmtKind {
+    Declare(Declaration),
+    Call(Expr),
+    Return(Option<Expr>),
+    Throw(Expr),
+    Try {
+        body: Vec<Stmt>,
+        catches: Vec<Catch>,
+        finally: Option<Vec<Stmt>>,
+    },
+    Assign {
+        target: Expr,
+        value: Expr,
+        operator: Option<BinaryOp>,
+    },
+    Print(Vec<Expr>),
+    If {
+        condition: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
+    For {
+        name: Name,
+        start: Expr,
+        end: Expr,
+        step: Option<Expr>,
+        body: Vec<Stmt>,
+    },
+    ForIn {
+        name: Name,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    Break,
+    Select {
+        target: Expr,
+        cases: Vec<Case>,
+        fallback: Vec<Stmt>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Catch {
+    pub name: Name,
+    pub ty: Option<Type>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Case {
+    pub candidates: Vec<Expr>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Type {
+    Int,
+    Float,
+    Standard(xb_abi::standard::PublicType),
+    Bool,
+    Void,
+    Null,
+    Exception(ExceptionKind),
+    Optional(Box<Type>),
+    String,
+    Byte,
+    Bytes,
+    Named {
+        module: Option<Name>,
+        name: Name,
+        arguments: Vec<Type>,
+    },
+    Param(usize),
+    Struct(Nominal),
+    Enum(Nominal),
+    Array(Box<Type>, usize),
+    Dict(Box<Type>, Box<Type>),
+    Set(Box<Type>),
+    Function(Vec<Type>, Option<Box<Type>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nominal {
+    pub module: usize,
+    pub item: usize,
+    pub arguments: Vec<Type>,
+    pub name: String,
+}
+
+impl Type {
+    pub fn is_managed(&self) -> bool {
+        self.storage_kind() != 0
+    }
+
+    pub fn storage_kind(&self) -> i64 {
+        match self {
+            Self::Array(..)
+            | Self::Dict(..)
+            | Self::Set(..)
+            | Self::String
+            | Self::Bytes
+            | Self::Exception(_) => 1,
+            Self::Struct(..) => 2,
+            Self::Standard(ty) => {
+                if ty.fields().is_empty() {
+                    1
+                } else {
+                    2
+                }
+            }
+            Self::Optional(_) => 3,
+            _ => 0,
+        }
+    }
+}
+
+impl std::fmt::Display for Type {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Int => f.write_str("int"),
+            Self::Float => f.write_str("float"),
+            Self::Standard(ty) => write!(f, "{}.{}", ty.module().name(), ty.name()),
+            Self::Bool => f.write_str("bool"),
+            Self::Void => f.write_str("void"),
+            Self::Null => f.write_str("null"),
+            Self::Exception(kind) => f.write_str(kind.name()),
+            Self::Optional(ty) => write!(f, "{ty}?"),
+            Self::Struct(id) | Self::Enum(id) => {
+                f.write_str(&id.name)?;
+                fmt_arguments(f, &id.arguments)
+            }
+            Self::Param(index) => write!(f, "T{index}"),
+            Self::Named {
+                module,
+                name,
+                arguments,
+            } => {
+                if let Some(module) = module {
+                    write!(f, "{}.", module.text)?;
+                }
+                f.write_str(&name.text)?;
+                fmt_arguments(f, arguments)
+            }
+            Self::String => f.write_str("string"),
+            Self::Bytes => f.write_str("bytes"),
+            Self::Byte => f.write_str("byte"),
+            Self::Dict(key, value) => write!(f, "dict[{key}, {value}]"),
+            Self::Set(ty) => write!(f, "set[{ty}]"),
+            Self::Array(element, rank) => write!(f, "{element}[{}]", ",".repeat(rank - 1)),
+            Self::Function(params, result) => {
+                f.write_str("func(")?;
+                for (index, ty) in params.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{ty}")?;
+                }
+                f.write_str(")")?;
+                if let Some(result) = result {
+                    write!(f, " -> {result}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn fmt_arguments(f: &mut std::fmt::Formatter<'_>, arguments: &[Type]) -> std::fmt::Result {
+    if arguments.is_empty() {
+        return Ok(());
+    }
+    f.write_str("[")?;
+    for (index, ty) in arguments.iter().enumerate() {
+        if index != 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "{ty}")?;
+    }
+    f.write_str("]")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    pub span: Span,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expr {
+    pub span: Span,
+    pub kind: ExprKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExprKind {
+    Int(i64),
+    Float(u64),
+    Bool(bool),
+    Null,
+    String(String),
+    Interpolated(Vec<InterpolationPart>),
+    Bytes(Vec<u8>),
+    Array(Vec<Expr>),
+    Braces(Vec<(Expr, Option<Expr>)>),
+    Index {
+        target: Box<Expr>,
+        indices: Vec<Expr>,
+        type_args: Option<Vec<Type>>,
+    },
+    Name(Name),
+    Member {
+        target: Box<Expr>,
+        name: Name,
+    },
+    Call {
+        target: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpolationPart {
+    Text(String),
+    Value { expr: Expr, format: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Positive,
+    BitNot,
+    Negate,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    IntegerDivide,
+    Remainder,
+    Power,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    Compare(Comparison),
+    And,
+    Or,
+    Coalesce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}

@@ -1,0 +1,4 @@
+' byte への明示的な変換で 255 を超える値に ValueError を報告する。
+func main()
+    print(byte(256))
+endfunc

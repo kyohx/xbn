@@ -1,0 +1,47 @@
+' TCP の EOF と共有クローズ、UDP の空データグラム、OS によるポート割り当てを検証する。
+import net
+import test
+
+func main()
+    let listener: net.TcpListener = net.tcp_listen("127.0.0.1", 0)
+    let client: net.TcpStream = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let server = net.tcp_accept(listener)
+    net.tcp_close(listener)
+    net.tcp_close(listener)
+    test.assert_equal(len(net.tcp_read(server, 0)), 0, "0バイトの読み取り")
+    net.tcp_write(client, b"hello")
+    net.tcp_close(client)
+    let message = net.tcp_read(server, 5)
+    let received = decode(message)
+    while len(message) > 0
+        message = net.tcp_read(server, 5)
+        received += decode(message)
+    endwhile
+    test.assert_equal(received, "hello", "TCP データ")
+    test.assert_equal(len(message), 0, "TCP の EOF")
+    let borrowed = server
+    net.tcp_close(server)
+    try
+        net.tcp_read(borrowed, 1)
+    catch error: NetworkError
+        print("closed TCP")
+    endtry
+    let socket: net.UdpSocket = net.udp_bind("127.0.0.1", 0)
+    let port = net.udp_local_port(socket)
+    net.udp_send(socket, "127.0.0.1", port, b"")
+    let packet: net.Datagram = net.udp_recv(socket)
+    test.assert_equal(len(packet.data), 0, "UDP の空データグラム")
+    test.assert_equal(packet.sender_host, "127.0.0.1", "UDP 送信元")
+    test.assert_equal(packet.sender_port, port, "UDP 送信ポート")
+    net.udp_close(socket)
+    try
+        net.udp_recv(socket)
+    catch error: NetworkError
+        print("closed UDP")
+    endtry
+    try
+        net.tcp_connect("127.0.0.1", 0)
+    catch error: ValueError
+        print("invalid port")
+    endtry
+endfunc

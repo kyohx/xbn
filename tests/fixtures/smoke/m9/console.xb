@@ -1,0 +1,12 @@
+' 空行・CRLF・改行なしの最終行・2種類の EOF の扱いを検証する。
+func main()
+    print(input("prompt>"))
+    print(read_line())
+    print(input())
+    print(read_line())
+    try
+        print(input())
+    catch error: EOFError
+        print("EOF")
+    endtry
+endfunc

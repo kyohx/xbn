@@ -1,0 +1,281 @@
+//! Private interface between the code generator and the generated program's runtime.
+
+pub mod format;
+pub mod numeric;
+pub mod standard;
+
+macro_rules! operations {
+    ($($op:ident),+ $(,)?) => {
+        #[repr(i64)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Operation { $($op),+ }
+
+        impl Operation {
+            pub fn from_word(value: i64) -> Option<Self> {
+                const ALL: &[Operation] = &[ $(Operation::$op),+ ];
+                ALL.get(usize::try_from(value).ok()?).copied()
+            }
+        }
+    }
+}
+
+operations! {
+    ArrayLiteral,
+    ArrayFill,
+    Get,
+    CheckIndex,
+    Set,
+    Append,
+    Remove,
+    Len,
+    Dimension,
+    Snapshot,
+    TextLiteral,
+    BytesLiteral,
+    Concat,
+    TextEqual,
+    TextNotEqual,
+    TextLen,
+    CharAt,
+    Substr,
+    Encode,
+    Decode,
+    Slice,
+    ByteCast,
+    PrintValues,
+    DictLiteral,
+    SetLiteral,
+    Contains,
+    DictRemove,
+    Keys,
+    Values,
+    SetAdd,
+    Union,
+    Intersection,
+    StructLiteral,
+    CopyStruct,
+    GetField,
+    BorrowField,
+    SetField,
+    BorrowElement,
+    OptionalSome,
+    OptionalValue,
+    OptionalEqual,
+    OptionalNotEqual,
+    DictGet,
+    ExceptionNew,
+    SystemExit,
+    SystemOs,
+    SystemMonotonic,
+    SystemRun,
+    EnvGet,
+    EnvSet,
+    EnvUnset,
+    EnvArgs,
+    PathJoin,
+    PathBasename,
+    PathDirname,
+    PathExtension,
+    PathIsAbsolute,
+    FilesReadText,
+    FilesWriteText,
+    FilesReadBytes,
+    FilesWriteBytes,
+    FilesOpen,
+    FilesClose,
+    FilesRead,
+    FilesWrite,
+    FilesExists,
+    FilesIsDir,
+    FilesListDir,
+    FilesCreateDir,
+    TcpConnect,
+    TcpRead,
+    TcpWrite,
+    TcpClose,
+    TcpListen,
+    TcpAccept,
+    TcpLocalPort,
+    UdpBind,
+    UdpLocalPort,
+    UdpSend,
+    UdpRecv,
+    UdpClose,
+    Input,
+    ReadLine,
+    IntToFloat,
+    Numeric,
+    FloatNegate,
+    BitNot,
+    IntCast,
+    FloatCast,
+    BoolCast,
+    StrCast,
+    MathFloor,
+    MathCeil,
+    MathRound,
+    MathAbsInt,
+    MathAbsFloat,
+    MathSqrt,
+    MathSin,
+    MathCos,
+    MathTan,
+    RandomSeed,
+    RandomInt,
+    RandomFloat,
+    RegexIsMatch,
+    RegexFind,
+    JsonParse,
+    JsonStringify,
+    JsonNull,
+    JsonBool,
+    JsonInt,
+    JsonFloat,
+    JsonString,
+    JsonArray,
+    JsonObject,
+    JsonAsInt,
+    JsonAsFloat,
+    JsonAsString,
+    JsonAsBool,
+    JsonGetIndex,
+    JsonGetKey,
+    JsonSetIndex,
+    JsonSetKey,
+    JsonAppend,
+    DateToday,
+    DateNow,
+    DateConstruct,
+    TimeConstruct,
+    DateTimeLocal,
+    DateTimeUtc,
+    DateFormat,
+    DateFormatUtc,
+    DurationDays,
+    DurationHours,
+    DurationSeconds,
+    DurationTotal,
+    DateAddDuration,
+    DateSubtractDuration,
+    DateDifference,
+    DurationAdd,
+    DurationSubtract,
+    HttpOptions,
+    HttpGet,
+    HttpDelete,
+    HttpPost,
+    HttpPut,
+    HttpPatch,
+    Format,
+    AssertFailure,
+    AssertEqualFailure,
+    AssertThrowsFailure,
+}
+
+pub const PRINT_INT: i64 = 0;
+pub const PRINT_BOOL: i64 = 1;
+pub const PRINT_TEXT: i64 = 2;
+pub const PRINT_NULL: i64 = 3;
+pub const PRINT_FLOAT: i64 = 4;
+pub const PRINT_ARRAY: i64 = 5;
+pub const PRINT_DEBUG: i64 = 6;
+pub const PRINT_OPTIONAL: i64 = 8;
+
+pub const INDEX_ERROR: i32 = 5;
+pub const VALUE_ERROR: i32 = 6;
+pub const SIZE_OVERFLOW: i32 = 7;
+pub const KEY_ERROR: i32 = 8;
+
+pub const EXCEPTION_SIGNAL: i32 = 9;
+pub const EXIT_SIGNAL: i32 = 10;
+pub const FILE_ERROR: i32 = 11;
+pub const PROCESS_ERROR: i32 = 12;
+pub const NETWORK_ERROR: i32 = 13;
+pub const EOF_ERROR: i32 = 14;
+pub const ZERO_DIVISION: i32 = 15;
+pub const INTEGER_OVERFLOW: i32 = 16;
+
+#[repr(i64)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionKind {
+    Error = 1,
+    FileError,
+    NetworkError,
+    ProcessError,
+    ValueError,
+    IndexError,
+    KeyError,
+    ZeroDivisionError,
+    OverflowError,
+    EOFError,
+    AssertionError,
+}
+
+impl ExceptionKind {
+    pub const ALL: [Self; 11] = [
+        Self::Error,
+        Self::FileError,
+        Self::NetworkError,
+        Self::ProcessError,
+        Self::ValueError,
+        Self::IndexError,
+        Self::KeyError,
+        Self::ZeroDivisionError,
+        Self::OverflowError,
+        Self::EOFError,
+        Self::AssertionError,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::FileError => "FileError",
+            Self::NetworkError => "NetworkError",
+            Self::ProcessError => "ProcessError",
+            Self::ValueError => "ValueError",
+            Self::IndexError => "IndexError",
+            Self::KeyError => "KeyError",
+            Self::ZeroDivisionError => "ZeroDivisionError",
+            Self::OverflowError => "OverflowError",
+            Self::EOFError => "EOFError",
+            Self::AssertionError => "AssertionError",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+impl Operation {
+    pub fn runtime_symbol(self) -> &'static str {
+        use Operation::*;
+        match self {
+            EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
+            SystemOs | SystemMonotonic | SystemRun => "xb_system_op",
+            PathJoin | PathBasename | PathDirname | PathExtension | PathIsAbsolute => "xb_path_op",
+            FilesOpen | FilesClose | FilesRead | FilesWrite | FilesReadText | FilesWriteText
+            | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir
+            | FilesCreateDir => "xb_files_op",
+            TcpConnect | TcpRead | TcpWrite | TcpClose | TcpListen | TcpAccept | TcpLocalPort
+            | UdpBind | UdpLocalPort | UdpSend | UdpRecv | UdpClose => "xb_net_op",
+            Input | ReadLine => "xb_console_op",
+            IntToFloat | Numeric | FloatNegate | BitNot | IntCast | FloatCast | BoolCast
+            | StrCast | MathFloor | MathCeil | MathRound | MathAbsInt | MathAbsFloat | MathSqrt
+            | MathSin | MathCos | MathTan => "xb_numeric_op",
+            RandomSeed | RandomInt | RandomFloat => "xb_random_op",
+            RegexIsMatch | RegexFind => "xb_regex_op",
+            JsonParse | JsonStringify | JsonNull | JsonBool | JsonInt | JsonFloat | JsonString
+            | JsonArray | JsonObject | JsonAsInt | JsonAsFloat | JsonAsString | JsonAsBool
+            | JsonGetIndex | JsonGetKey | JsonSetIndex | JsonSetKey | JsonAppend => "xb_json_op",
+            DateToday | DateNow | DateConstruct | TimeConstruct | DateTimeLocal | DateTimeUtc
+            | DateFormat | DateFormatUtc | DurationDays | DurationHours | DurationSeconds
+            | DurationTotal | DateAddDuration | DateSubtractDuration | DateDifference
+            | DurationAdd | DurationSubtract => "xb_datetime_op",
+            HttpOptions | HttpGet | HttpDelete | HttpPost | HttpPut | HttpPatch => "xb_http_op",
+            Format => "xb_format_op",
+            AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
+            _ => "xb_collection_op",
+        }
+    }
+}

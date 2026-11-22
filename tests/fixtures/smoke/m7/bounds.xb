@@ -1,0 +1,6 @@
+' すべての添字が評価された後で、矩形配列の各次元を検査する。
+func main()
+    let matrix = array(0, 2, 3)
+    let row = len(matrix, 0)
+    print(matrix[row, 0])
+endfunc

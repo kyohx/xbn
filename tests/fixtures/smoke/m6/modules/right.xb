@@ -1,0 +1,7 @@
+' 2番目に import したモジュールが、共通の依存先の初期化済み状態を共有することを確認する。
+import shared
+let started = shared.next_number()
+
+pub func value() -> int
+    return started
+endfunc

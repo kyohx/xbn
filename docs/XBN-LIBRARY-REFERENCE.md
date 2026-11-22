@@ -1,0 +1,4394 @@
+# XBN 組み込み関数・標準ライブラリリファレンス v0.1.2（ベータ）
+
+XBN の組み込み関数と標準モジュールの公開関数をまとめた。動作規則は [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) と [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。
+
+- 書式の `T`、`K`、`V` は型の位置を示す。`T 配列` は任意の階数の配列、`|` は型の選択肢、`...` は可変個の引数、`void` は戻り値がないことを示す。
+- 各サンプルは独立した `.xb` ファイルとして実行できる。ファイル例は空の作業ディレクトリで1例ずつ実行する。OS や標準入力、起動引数、ローカルサーバーに依存する例には条件を付記した。
+- ローカルの同名モジュールが見つかる場合はそれが優先される。標準モジュールを使うサンプルは、たとえば `sample.xb` のようにモジュール名と異なるファイル名で保存する。
+
+## 目次
+
+- [組み込み](#組み込み)
+- [標準例外リファレンス](XBN-EXCEPTION-REFERENCE.md)
+- [math](#math)
+- [datetime](#datetime)
+- [random](#random)
+- [files](#files)
+- [path](#path)
+- [env](#env)
+- [json](#json)
+- [regex](#regex)
+- [system](#system)
+- [http](#http)
+- [net](#net)
+- [test](#test)
+
+## 組み込み
+
+### `print`
+
+**関数名**　`print`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+print(value, ...) -> void
+```
+
+**引数**
+
+- `value, ...` — 表示する値を0個以上指定する。int、byte、float、bool、string、null、および対応する Optional を渡せる。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　値を左から順に表示する。値の間には半角スペース1つを入れ、最後に改行する。引数を省略すると改行だけを出力する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print("合計", 42, true)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+合計 42 true
+```
+
+### `input`
+
+**関数名**　`input`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+input() -> string
+input(prompt: string) -> string
+```
+
+**引数**
+
+- `prompt` — 省略可能。標準出力に改行なしで表示し、入力待ちの前にフラッシュするメッセージ。
+
+**戻り値**　行末を除いた文字列。空行は空文字列。
+
+**機能説明**　標準入力を1行読む。LF と CRLF を取り除く。改行のない最終行も返す。入力が尽きた場合は EOFError、不正な UTF-8 には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let name = input("名前> ")
+    print("こんにちは、" + name)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+標準入力に `Aya` と改行を渡した場合の標準出力。
+
+```text
+名前> こんにちは、Aya
+```
+
+### `read_line`
+
+**関数名**　`read_line`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+read_line() -> string?
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　行末を除いた文字列。空行は空文字列、読み切った後の EOF は null。
+
+**機能説明**　標準入力を1行読む。改行のない最終行も返す。不正な UTF-8 には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(read_line())
+    print(read_line())
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+標準入力に改行を含まない `hello` の5バイトを渡す。
+
+```text
+hello
+null
+```
+
+### `int`
+
+**関数名**　`int`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+int(value: int | byte | float | string) -> int
+```
+
+**引数**
+
+- `value` — 整数、バイト値、有限の浮動小数点数、または符号付き十進整数の文字列。
+
+**戻り値**　変換した64ビット符号付き整数。
+
+**機能説明**　float の端数はゼロ方向へ切り捨てる。float が非有限なら ValueError、切り捨て後の範囲外は OverflowError。文字列は前後の ASCII 空白を除いて全体を読み、不正または範囲外なら ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(int("  -42 "), int(-3.9))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+-42 -3
+```
+
+### `float`
+
+**関数名**　`float`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+float(value: float | int | byte | string) -> float
+```
+
+**引数**
+
+- `value` — 数値または十進数表記の文字列。文字列では小数点や指数を使える。
+
+**戻り値**　binary64 の浮動小数点数。
+
+**機能説明**　整数の変換では丸めが生じる場合がある。文字列は前後の ASCII 空白を除いて全体を読み、不正または有限にならない場合に ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(float("1.25e-3"), float(3))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0.00125 3.0
+```
+
+### `bool`
+
+**関数名**　`bool`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+bool(value: bool | int | byte | float | string | T 配列) -> bool
+```
+
+**引数**
+
+- `value` — 真偽値、数値、文字列または任意の階数の配列。空配列には要素型を指定する。
+
+**戻り値**　変換した真偽値。
+
+**機能説明**　数値のゼロ、空文字列、要素数0の配列は false。それ以外の数値・文字列・配列は true。NaN は true。bool は値を保つ。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(bool(0), bool(-0.0), bool("false"), bool([1]))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+false false true true
+```
+
+### `str`
+
+**関数名**　`str`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+str(value) -> string
+```
+
+**引数**
+
+- `value` — int、byte、float、bool、string、null、またはこれらの型に対応する Optional。
+
+**戻り値**　値を表示用に変換した文字列。
+
+**機能説明**　数値や真偽値を表示形式に変換する。null は文字列 `null` になる。文字列はそのまま返す。
+
+**サンプルコード**
+
+```basic
+func main()
+    print("値=" + str(42), str(true), str(null))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+値=42 true null
+```
+
+### `byte`
+
+**関数名**　`byte`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+byte(value: int) -> byte
+```
+
+**引数**
+
+- `value` — 0〜255の整数。
+
+**戻り値**　変換した1バイトの値。
+
+**機能説明**　整数を byte に変換する。範囲外の値には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let value: byte = byte(65)
+    print(value)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+65
+```
+
+### `len`
+
+**関数名**　`len`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+len(value: string | bytes | T 配列 | dict[K, V] | set[T]) -> int
+len(value: T 配列, dimension: int) -> int
+```
+
+**引数**
+
+- `value` — 長さを調べる値。文字列は Unicode コードポイント、bytes はバイト、辞書は項目、集合は要素を数える。
+- `dimension` — 配列だけに指定できる0始まりの次元番号。
+
+**戻り値**　全体の要素数、または指定した次元の長さ。
+
+**機能説明**　配列の次元を省略すると総要素数を返す。次元番号が範囲外なら IndexError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let matrix = array(0, 3, 4)
+    print(len("A😀"), len(b"AB"), len(matrix), len(matrix, 1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2 2 12 4
+```
+
+### `bytelen`
+
+**関数名**　`bytelen`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+bytelen(text: string) -> int
+```
+
+**引数**
+
+- `text` — UTF-8 でのバイト数を調べる文字列。
+
+**戻り値**　UTF-8 のバイト数。
+
+**機能説明**　複数バイトで表現される文字も符号化後のバイト数で数える。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(bytelen("A😀"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+5
+```
+
+### `charat`
+
+**関数名**　`charat`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+charat(text: string, index: int) -> string
+```
+
+**引数**
+
+- `text` — 取り出し元の文字列。
+- `index` — 0始まりの Unicode コードポイント位置。
+
+**戻り値**　1コードポイントを含む文字列。
+
+**機能説明**　指定位置を取り出す。負の位置や文字列の末尾以降には IndexError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(charat("A😀B", 1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+😀
+```
+
+### `substr`
+
+**関数名**　`substr`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+substr(text: string, start: int, count: int) -> string
+```
+
+**引数**
+
+- `text` — 切り出し元の文字列。
+- `start` — 0始まりの開始位置。
+- `count` — 切り出す Unicode コードポイント数。0も指定できる。
+
+**戻り値**　指定範囲の部分文字列。
+
+**機能説明**　開始位置と個数が文字列内に収まる必要がある。範囲外には IndexError を送出する。末尾の位置から0個を切り出せる。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(substr("A😀B", 1, 2))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+😀B
+```
+
+### `format`
+
+**関数名**　`format`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+format(pattern: string, value, ...) -> string
+```
+
+**引数**
+
+- `pattern` — コンパイル時定数の書式文字列。挿入箇所は `{}` または `{:書式}`、波括弧の文字は `{{` と `}}` を使う。
+- `value, ...` — 置換箇所と同じ個数の値を指定する。
+
+**戻り値**　すべての箇所を置換した文字列。
+
+**機能説明**　f文字列と同じ書式を使う。`.2f` は小数点以下2桁、`04d` は十進のゼロ埋め、`X` は大文字の十六進で表示する。値と書式の不一致はコンパイルエラー。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(format("円周率 {:.2f} / 番号 {:04d}", 3.14159, 7))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+円周率 3.14 / 番号 0007
+```
+
+### `array`
+
+**関数名**　`array`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+array(initial: T, first: int, ...) -> T 配列
+```
+
+**引数**
+
+- `initial` — 全要素に使う初期値。次元の式より先に一度だけ評価する。
+- `first` — 第1次元の長さ。0も指定できる。
+- `...` — 第2次元以降の長さ。必要な数だけ順に指定し、各次元に0も指定できる。
+
+**戻り値**　初期値で埋めた配列。長さの指定数が配列の階数になる。
+
+**機能説明**　矩形配列を作る。参照型の初期値は全要素で参照先を共有する。負の長さには ValueError、総要素数のオーバーフローには OverflowError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let matrix = array(7, 2, 3)
+    print(len(matrix), matrix[1, 2])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+6 7
+```
+
+### `append`
+
+**関数名**　`append`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+append(target: T[], value: T) -> void
+append(target: bytes, value: byte | int) -> void
+```
+
+**引数**
+
+- `target` — 追記先の一次元配列またはバイト列。
+- `value` — 追加する要素。bytes には0〜255の値を指定する。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　末尾に1要素追加し、元の配列またはバイト列を更新する。バイト列の整数値が静的に範囲外と分かる場合はコンパイルエラー、実行時に判明した場合は ValueError。
+
+**サンプルコード**
+
+```basic
+func main()
+    let numbers = [1, 2]
+    append(numbers, 3)
+    let data = b"A"
+    append(data, 66)
+    print(numbers[2], decode(data))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3 AB
+```
+
+### `remove_at`
+
+**関数名**　`remove_at`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+remove_at(target: T[], index: int) -> void
+```
+
+**引数**
+
+- `target` — 削除対象の一次元配列。
+- `index` — 削除する要素の0始まりの位置。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　指定要素を元の配列から削除し、後続を1つずつ詰める。範囲外には IndexError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let numbers = [10, 20, 30]
+    remove_at(numbers, 1)
+    print(len(numbers), numbers[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2 30
+```
+
+### `encode`
+
+**関数名**　`encode`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+encode(text: string) -> bytes
+```
+
+**引数**
+
+- `text` — UTF-8 に符号化する文字列。
+
+**戻り値**　UTF-8 バイト列。
+
+**機能説明**　文字列をバイナリ入出力に渡せるバイト列へ変換する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let data = encode("あ")
+    print(len(data), decode(data))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3 あ
+```
+
+### `decode`
+
+**関数名**　`decode`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+decode(data: bytes) -> string
+```
+
+**引数**
+
+- `data` — UTF-8 として読み取るバイト列。
+
+**戻り値**　復号した文字列。
+
+**機能説明**　バイト列を UTF-8 として復号する。不正な UTF-8 には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(decode(b"ABC"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ABC
+```
+
+### `slice`
+
+**関数名**　`slice`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+slice(data: bytes, start: int, count: int) -> bytes
+```
+
+**引数**
+
+- `data` — 切り出し元のバイト列。
+- `start` — 0始まりのバイト位置。
+- `count` — 切り出すバイト数。0も指定できる。
+
+**戻り値**　指定範囲の新しいバイト列。
+
+**機能説明**　範囲が元の長さに収まる必要がある。範囲外には IndexError を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    print(decode(slice(b"ABCDE", 1, 3)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+BCD
+```
+
+### `get`
+
+**関数名**　`get`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+get(target: dict[K, V], key: K) -> V?
+get(target: dict[K, V?], key: K) -> V?
+```
+
+**引数**
+
+- `target` — 検索する辞書。
+- `key` — 検索キー。
+
+**戻り値**　見つかった値、または欠損時の null。値の型が Optional なら同じ Optional 型。
+
+**機能説明**　キーがなくても例外を送出しない。欠損キーと格納済みの null は contains() で区別できる。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = {"Aya": 90}
+    print(get(scores, "Aya"), get(scores, "Ken"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+90 null
+```
+
+### `contains`
+
+**関数名**　`contains`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+contains(target: dict[K, V], key: K) -> bool
+contains(target: set[T], value: T) -> bool
+```
+
+**引数**
+
+- `target` — 辞書または集合。
+- `key` — 辞書で探すキー。
+- `value` — 集合で探す要素。
+
+**戻り値**　存在する場合は true、なければ false。
+
+**機能説明**　辞書ではキーだけを調べる。値に null が入っているキーも存在すると判定する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = {"Aya": 90}
+    let codes: set[int] = {1, 2}
+    print(contains(scores, "Aya"), contains(codes, 3))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true false
+```
+
+### `remove`
+
+**関数名**　`remove`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+remove(target: dict[K, V], key: K) -> void
+```
+
+**引数**
+
+- `target` — 更新する辞書。
+- `key` — 削除するキー。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　キーと対応する値を辞書から取り除く。キーがない場合も正常終了する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = {"Aya": 90}
+    remove(scores, "Aya")
+    print(len(scores))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0
+```
+
+### `keys`
+
+**関数名**　`keys`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+keys(target: dict[K, V]) -> K[]
+```
+
+**引数**
+
+- `target` — キーを取り出す辞書。
+
+**戻り値**　キーを挿入順に並べた新しい配列。
+
+**機能説明**　values() と同じ順番で取得するため、同じ添字のキーと値を対応づけられる。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = {"Aya": 90, "Ken": 80}
+    let names = keys(scores)
+    print(names[0], names[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+Aya Ken
+```
+
+### `values`
+
+**関数名**　`values`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+values(target: dict[K, V]) -> V[]
+```
+
+**引数**
+
+- `target` — 値を取り出す辞書。
+
+**戻り値**　値を挿入順に並べた新しい配列。
+
+**機能説明**　keys() と同じ順番で値を取得する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = {"Aya": 90, "Ken": 80}
+    let points = values(scores)
+    print(points[0], points[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+90 80
+```
+
+### `add`
+
+**関数名**　`add`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+add(target: set[T], value: T) -> void
+```
+
+**引数**
+
+- `target` — 更新する集合。
+- `value` — 追加する要素。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　要素を集合に挿入する。既存の要素をもう一度追加しても要素数は変わらない。
+
+**サンプルコード**
+
+```basic
+func main()
+    let items: set[int] = {1}
+    add(items, 2)
+    add(items, 2)
+    print(len(items))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2
+```
+
+### `union`
+
+**関数名**　`union`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+union(left: set[T], right: set[T]) -> set[T]
+```
+
+**引数**
+
+- `left` — 左の集合。
+- `right` — 要素型が left と同じ右の集合。
+
+**戻り値**　演算結果を格納した新しい集合。
+
+**機能説明**　両方の集合の和集合を作る。入力の集合はそのまま使える。
+
+**サンプルコード**
+
+```basic
+func main()
+    let a: set[int] = {1, 2}
+    let b: set[int] = {2, 3}
+    let result = union(a, b)
+    print(len(result), contains(result, 2))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3 true
+```
+
+### `intersection`
+
+**関数名**　`intersection`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+intersection(left: set[T], right: set[T]) -> set[T]
+```
+
+**引数**
+
+- `left` — 左の集合。
+- `right` — 要素型が left と同じ右の集合。
+
+**戻り値**　演算結果を格納した新しい集合。
+
+**機能説明**　両方に含まれる要素の積集合を作る。入力の集合はそのまま使える。
+
+**サンプルコード**
+
+```basic
+func main()
+    let a: set[int] = {1, 2}
+    let b: set[int] = {2, 3}
+    let result = intersection(a, b)
+    print(len(result), contains(result, 2))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+1 true
+```
+
+## `math`
+
+`math.PI` は円周率、`math.E` は自然対数の底を表す `float` 定数。
+
+### `math.floor`
+
+**関数名**　`floor`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.floor(x: float) -> float
+```
+
+**引数**
+
+- `x` — 計算対象の数値。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　負の無限大の方向へ丸める。NaN と符号付きの無限大はそのまま返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.floor(-2.3))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+-3.0
+```
+
+### `math.ceil`
+
+**関数名**　`ceil`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.ceil(x: float) -> float
+```
+
+**引数**
+
+- `x` — 計算対象の数値。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　正の無限大の方向へ丸める。NaN と符号付きの無限大はそのまま返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.ceil(-2.3))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+-2.0
+```
+
+### `math.round`
+
+**関数名**　`round`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.round(x: float) -> float
+```
+
+**引数**
+
+- `x` — 計算対象の数値。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　最も近い整数値へ丸める。ちょうど中間ならゼロから遠い方を選ぶ。NaN と符号付きの無限大はそのまま返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.round(2.5), math.round(-2.5))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3.0 -3.0
+```
+
+### `math.sqrt`
+
+**関数名**　`sqrt`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.sqrt(x: float) -> float
+```
+
+**引数**
+
+- `x` — 計算対象の数値。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　平方根を求める。負の値のうち負のゼロを除いた値には NaN を返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.sqrt(9), math.sqrt(-1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3.0 NaN
+```
+
+### `math.sin`
+
+**関数名**　`sin`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.sin(x: float) -> float
+```
+
+**引数**
+
+- `x` — ラジアン単位の角度。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　正弦を求める。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.sin(0.0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0.0
+```
+
+### `math.cos`
+
+**関数名**　`cos`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.cos(x: float) -> float
+```
+
+**引数**
+
+- `x` — ラジアン単位の角度。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　余弦を求める。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.cos(0.0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+1.0
+```
+
+### `math.tan`
+
+**関数名**　`tan`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.tan(x: float) -> float
+```
+
+**引数**
+
+- `x` — ラジアン単位の角度。
+
+**戻り値**　計算結果を表す浮動小数点数。
+
+**機能説明**　正接を求める。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.tan(0.0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0.0
+```
+
+### `math.abs`
+
+**関数名**　`abs`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.abs(x: int) -> int
+math.abs(x: float) -> float
+```
+
+**引数**
+
+- `x` — 絶対値を求める数値。
+
+**戻り値**　入力と同じ型の絶対値。
+
+**機能説明**　int の最小値は絶対値を表せないため OverflowError を送出する。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.abs(-5), math.abs(-2.5))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+5 2.5
+```
+
+## `datetime`
+
+### `datetime.today`
+
+**関数名**　`today`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.today() -> datetime.Date
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　OS のローカル日付。year、month、day を持つ。
+
+**機能説明**　実行時点のローカル日付を取得する。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let day = datetime.today()
+    print(day.month >= 1 and day.month <= 12)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `datetime.now`
+
+**関数名**　`now`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.now() -> datetime.DateTime
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　現在の時点。内部表現は UTC。
+
+**機能説明**　システム時計から現在の時点を取得する。既定の表示には OS のローカル時刻を使う。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.now()
+    print(len(datetime.format(stamp, "%Y-%m-%d")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+日付文字列そのものは実行時点で変わる。
+
+```text
+10
+```
+
+### `datetime.now_utc`
+
+**関数名**　`now_utc`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.now_utc() -> datetime.DateTime
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　現在の時点。内部表現は UTC。
+
+**機能説明**　システム時計から現在の時点を取得する。UTC で表示するには datetime.format_utc() を使う。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.now_utc()
+    print(len(datetime.format_utc(stamp, "%Y-%m-%d")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+日付文字列そのものは実行時点で変わる。
+
+```text
+10
+```
+
+### `datetime.date`
+
+**関数名**　`date`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.date(year: int, month: int, day: int) -> datetime.Date
+```
+
+**引数**
+
+- `year` — グレゴリオ暦の年。1〜9999。
+- `month` — 月。1〜12。
+- `day` — 日。指定した年と月に存在する日を指定する。
+
+**戻り値**　year、month、day を持つ日付の値。
+
+**機能説明**　うるう年を考慮して日付を構成する。存在しない日付は ValueError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let day = datetime.date(2000, 2, 29)
+    print(day.year, day.month, day.day)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2000 2 29
+```
+
+### `datetime.time`
+
+**関数名**　`time`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.time(hour: int, minute: int, second: int) -> datetime.Time
+```
+
+**引数**
+
+- `hour` — 時。0〜23。
+- `minute` — 分。0〜59。
+- `second` — 秒。0〜59。
+
+**戻り値**　hour、minute、second を持つ時刻の値。
+
+**機能説明**　日付やタイムゾーンを持たない時刻を作る。範囲外は ValueError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let clock = datetime.time(23, 5, 9)
+    print(clock.hour, clock.minute, clock.second)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+23 5 9
+```
+
+### `datetime.datetime`
+
+**関数名**　`datetime`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.datetime(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime.DateTime
+```
+
+**引数**
+
+- `year` — グレゴリオ暦の年。1〜9999。
+- `month` — 月。1〜12。
+- `day` — 日。指定した年と月に存在する日を指定する。
+- `hour` — 時。0〜23。
+- `minute` — 分。0〜59。
+- `second` — 秒。0〜59。
+
+**戻り値**　UTC で保持する時点。
+
+**機能説明**　年月日と時分秒を OS のローカル時刻 として解釈する。夏時間の切り替えなどで存在しない現地時刻や複数の時点に対応する現地時刻には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.datetime(2026, 12, 1, 10, 30, 0)
+    print(datetime.format(stamp, "%Y-%m-%d %H:%M:%S"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2026-12-01 10:30:00
+```
+
+### `datetime.datetime_utc`
+
+**関数名**　`datetime_utc`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.datetime_utc(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime.DateTime
+```
+
+**引数**
+
+- `year` — グレゴリオ暦の年。1〜9999。
+- `month` — 月。1〜12。
+- `day` — 日。指定した年と月に存在する日を指定する。
+- `hour` — 時。0〜23。
+- `minute` — 分。0〜59。
+- `second` — 秒。0〜59。
+
+**戻り値**　UTC で保持する時点。
+
+**機能説明**　年月日と時分秒を UTC として解釈する。存在しない日付や範囲外の時刻には ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
+    print(datetime.format_utc(stamp, "%Y-%m-%d %H:%M:%S"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2026-12-01 10:30:00
+```
+
+### `datetime.format`
+
+**関数名**　`format`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.format(value: datetime.DateTime, pattern: string) -> string
+```
+
+**引数**
+
+- `value` — 表示する時点。
+- `pattern` — `%Y` は年、`%m` は月、`%d` は日、`%H` は時、`%M` は分、`%S` は秒、`%%` はパーセント記号。
+
+**戻り値**　指定した書式の日時文字列。
+
+**機能説明**　OS のローカル時刻 で時点を表示する。書式は実行時にも指定できる。未対応の指定子や末尾の単独の % には ValueError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
+    print(datetime.format(stamp, "%H:%M %%"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+ローカルタイムゾーンを UTC に設定して実行した例。Linux では `TZ=UTC` を指定する。
+
+```text
+10:30 %
+```
+
+### `datetime.format_utc`
+
+**関数名**　`format_utc`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.format_utc(value: datetime.DateTime, pattern: string) -> string
+```
+
+**引数**
+
+- `value` — 表示する時点。
+- `pattern` — `%Y` は年、`%m` は月、`%d` は日、`%H` は時、`%M` は分、`%S` は秒、`%%` はパーセント記号。
+
+**戻り値**　指定した書式の日時文字列。
+
+**機能説明**　UTC で時点を表示する。書式は実行時にも指定できる。未対応の指定子や末尾の単独の % には ValueError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
+    print(datetime.format_utc(stamp, "%H:%M %%"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+10:30 %
+```
+
+### `datetime.days`
+
+**関数名**　`days`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.days(count: int) -> datetime.Duration
+```
+
+**引数**
+
+- `count` — 期間を 日 単位で指定する。負の値も使える。
+
+**戻り値**　秒とナノ秒で表す期間。
+
+**機能説明**　日 単位の値から期間を作る。1日は常に86,400秒。夏時間の切り替えをまたいでも同じ長さ。 格納範囲を超えると OverflowError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    print(datetime.total_seconds(datetime.days(1)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+86400.0
+```
+
+### `datetime.hours`
+
+**関数名**　`hours`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.hours(count: int) -> datetime.Duration
+```
+
+**引数**
+
+- `count` — 期間を 時間 単位で指定する。負の値も使える。
+
+**戻り値**　秒とナノ秒で表す期間。
+
+**機能説明**　時間 単位の値から期間を作る。1時間を3,600秒として扱う。 格納範囲を超えると OverflowError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    print(datetime.total_seconds(datetime.hours(3)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+10800.0
+```
+
+### `datetime.seconds`
+
+**関数名**　`seconds`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.seconds(count: float) -> datetime.Duration
+```
+
+**引数**
+
+- `count` — 期間を 秒 単位で指定する。負の値も使える。
+
+**戻り値**　秒とナノ秒で表す期間。
+
+**機能説明**　秒 単位の値から期間を作る。小数部をナノ秒精度に丸める。NaN と無限大には ValueError。 格納範囲を超えると OverflowError。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    print(datetime.total_seconds(datetime.seconds(1.25)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+1.25
+```
+
+### `datetime.total_seconds`
+
+**関数名**　`total_seconds`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.total_seconds(value: datetime.Duration) -> float
+```
+
+**引数**
+
+- `value` — 秒に換算する期間。
+
+**戻り値**　端数を含む総秒数。
+
+**機能説明**　期間の符号とナノ秒部分を含めて秒へ換算する。浮動小数点数への丸めが生じる場合がある。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let elapsed = datetime.hours(1) - datetime.seconds(0.25)
+    print(datetime.total_seconds(elapsed))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3599.75
+```
+
+## `random`
+
+### `random.seed`
+
+**関数名**　`seed`
+
+**モジュール名**　`random`
+
+**関数の書式**
+
+```text
+random.seed(seed: int) -> void
+```
+
+**引数**
+
+- `seed` — 乱数列の初期値。負の整数も使える。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　乱数列を初期化し直す。同じ xbc バージョンでは同じシードと呼び出し順から同じ列を得られる。省略時の乱数列は自動初期化される。
+
+**サンプルコード**
+
+```basic
+import random
+
+func main()
+    random.seed(42)
+    let first = random.int(1, 6)
+    random.seed(42)
+    print(first == random.int(1, 6))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `random.int`
+
+**関数名**　`int`
+
+**モジュール名**　`random`
+
+**関数の書式**
+
+```text
+random.int(min: int, max: int) -> int
+```
+
+**引数**
+
+- `min` — 範囲の下限。
+- `max` — 範囲の上限。
+
+**戻り値**　両端を含む範囲から選んだ整数。
+
+**機能説明**　各整数を一様に選ぶ。min が max より大きい場合は ValueError を送出する。
+
+**サンプルコード**
+
+```basic
+import random
+
+func main()
+    let die = random.int(1, 6)
+    print(die >= 1 and die <= 6)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `random.float`
+
+**関数名**　`float`
+
+**モジュール名**　`random`
+
+**関数の書式**
+
+```text
+random.float() -> float
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　0.0 以上 1.0 未満の値。
+
+**機能説明**　この範囲の擬似乱数を生成する。
+
+**サンプルコード**
+
+```basic
+import random
+
+func main()
+    let n = random.float()
+    print(n >= 0.0 and n < 1.0)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+## `files`
+
+### `files.read_text`
+
+**関数名**　`read_text`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.read_text(path: string) -> string
+```
+
+**引数**
+
+- `path` — 読み取るファイルへのパス。
+
+**戻り値**　ファイル全体を UTF-8 として復号した文字列。
+
+**機能説明**　BOM と改行をそのまま保持する。不正な UTF-8 には ValueError、OS による読み取り失敗には FileError を送出する。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("example.txt", "こんにちは")
+    print(files.read_text("example.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+こんにちは
+```
+
+### `files.write_text`
+
+**関数名**　`write_text`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.write_text(path: string, text: string) -> void
+```
+
+**引数**
+
+- `path` — 書き込み先のパス。
+- `text` — UTF-8 として書き込む文字列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　ファイルを作成するか、既存の内容を置き換える。改行を変換せず BOM を自動追加しない。失敗時は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("example.txt", "Hello")
+    print(files.read_text("example.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+Hello
+```
+
+### `files.read_bytes`
+
+**関数名**　`read_bytes`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.read_bytes(path: string) -> bytes
+```
+
+**引数**
+
+- `path` — 読み取るファイルへのパス。
+
+**戻り値**　ファイル全体のバイト列。
+
+**機能説明**　文字コードの解釈をせず全体を読み込む。失敗時は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_bytes("example.bin", b"ABC")
+    print(len(files.read_bytes("example.bin")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3
+```
+
+### `files.write_bytes`
+
+**関数名**　`write_bytes`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.write_bytes(path: string, data: bytes) -> void
+```
+
+**引数**
+
+- `path` — 書き込み先のパス。
+- `data` — 書き込むバイト列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　指定バイト列でファイルを新規作成または上書きする。失敗時は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_bytes("example.bin", b"A\x00B")
+    print(files.read_bytes("example.bin")[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0
+```
+
+### `files.open`
+
+**関数名**　`open`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.open(path: string, mode: string) -> files.File
+```
+
+**引数**
+
+- `path` — 開くファイルへのパス。
+- `mode` — `rb` は既存ファイルを読み取り、`wb` は作成または切り詰めて書き込み、`ab` は作成または追記。
+
+**戻り値**　ファイル位置と開閉状態を共有するファイルハンドル。
+
+**機能説明**　バイナリモードで開く。不正なモードには ValueError、OS エラーには FileError。最後の参照がなくなると閉じる。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_bytes("example.bin", b"ABC")
+    let handle: files.File = files.open("example.bin", "rb")
+    print(decode(files.read(handle, 1)))
+    files.close(handle)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+### `files.close`
+
+**関数名**　`close`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.close(handle: files.File) -> void
+```
+
+**引数**
+
+- `handle` — 閉じるファイルハンドル。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　同じハンドルを共有する全変数で閉じた状態になる。再度閉じても正常終了する。閉じたハンドルの読み書きには FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    let handle = files.open("example.bin", "wb")
+    files.close(handle)
+    files.close(handle)
+    try
+        files.write(handle, b"A")
+    catch err: FileError
+        print("closed")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+closed
+```
+
+### `files.read`
+
+**関数名**　`read`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.read(handle: files.File, count: int) -> bytes
+```
+
+**引数**
+
+- `handle` — 読み取り用に開いたハンドル。
+- `count` — 読み取る最大バイト数。0は位置を進めず、負の値には ValueError。
+
+**戻り値**　読み取ったバイト列。EOF では空。
+
+**機能説明**　現在位置から指定した最大数まで読み、読んだ分だけ位置を進める。モード不一致、閉鎖済み、I/O 失敗には FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_bytes("example.bin", b"ABC")
+    let handle = files.open("example.bin", "rb")
+    print(decode(files.read(handle, 2)), decode(files.read(handle, 2)), len(files.read(handle, 2)))
+    files.close(handle)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+AB C 0
+```
+
+### `files.write`
+
+**関数名**　`write`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.write(handle: files.File, data: bytes) -> void
+```
+
+**引数**
+
+- `handle` — 書き込みまたは追記用に開いたハンドル。
+- `data` — 書き込むバイト列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　全バイトを書き込む。閉鎖済み、モード不一致、I/O 失敗時は FileError。途中まで書いた内容が残る場合がある。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    let handle = files.open("example.bin", "wb")
+    files.write(handle, b"AB")
+    files.write(handle, b"C")
+    files.close(handle)
+    print(decode(files.read_bytes("example.bin")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ABC
+```
+
+### `files.exists`
+
+**関数名**　`exists`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.exists(path: string) -> bool
+```
+
+**引数**
+
+- `path` — 存在を確認するパス。
+
+**戻り値**　パスが存在すれば true、なければ false。
+
+**機能説明**　シンボリックリンクは参照先を調べ、リンク切れには false を返す。権限不足などで確認できない場合は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("example.txt", "")
+    print(files.exists("example.txt"), files.exists("missing.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true false
+```
+
+### `files.is_dir`
+
+**関数名**　`is_dir`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.is_dir(path: string) -> bool
+```
+
+**引数**
+
+- `path` — ディレクトリかどうか確認するパス。
+
+**戻り値**　参照先がディレクトリなら true。それ以外や存在しない場合は false。
+
+**機能説明**　シンボリックリンクは参照先を調べる。権限不足などで確認できない場合は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.create_dir("example-dir")
+    print(files.is_dir("example-dir"), files.is_dir("missing-dir"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true false
+```
+
+### `files.list_dir`
+
+**関数名**　`list_dir`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.list_dir(path: string) -> string[]
+```
+
+**引数**
+
+- `path` — 列挙するディレクトリのパス。
+
+**戻り値**　直下の項目名を Unicode コードポイント順に並べた配列。
+
+**機能説明**　ファイルとサブディレクトリの名前を返す。`.` と `..` は含まない。パスが存在しないかディレクトリ以外の場合は FileError。UTF-8 に変換できない名前には ValueError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.create_dir("example-dir")
+    files.write_text("example-dir/z.txt", "")
+    files.write_text("example-dir/a.txt", "")
+    let names = files.list_dir("example-dir")
+    print(names[0], names[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+a.txt z.txt
+```
+
+### `files.create_dir`
+
+**関数名**　`create_dir`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.create_dir(path: string) -> void
+```
+
+**引数**
+
+- `path` — 新しく作成するディレクトリのパス。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　ディレクトリを1つ作成する。親が存在しない場合や同名の項目が存在する場合は FileError。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.create_dir("example-dir")
+    print(files.is_dir("example-dir"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+## `path`
+
+### `path.join`
+
+**関数名**　`join`
+
+**モジュール名**　`path`
+
+**関数の書式**
+
+```text
+path.join(base: string, part: string) -> string
+```
+
+**引数**
+
+- `base` — 基準になるパス。
+- `part` — 後ろに結合するパス。絶対パスならこの値が結果になる。
+
+**戻り値**　OS のパス規則に従って結合した文字列。
+
+**機能説明**　ファイルの存在を確認せず、相対パス中の `..` は保持する。
+
+**サンプルコード**
+
+```basic
+import path
+
+func main()
+    print(path.join("data", "report.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+Linux での出力。区切り文字は OS によって変わる。
+
+```text
+data/report.txt
+```
+
+### `path.basename`
+
+**関数名**　`basename`
+
+**モジュール名**　`path`
+
+**関数の書式**
+
+```text
+path.basename(value: string) -> string
+```
+
+**引数**
+
+- `value` — 最後の要素を調べるパス。
+
+**戻り値**　最後のファイル名またはディレクトリ名。該当する要素がない場合は空文字列。
+
+**機能説明**　実行先 OS の規則に従ってパスを分解する。
+
+**サンプルコード**
+
+```basic
+import path
+
+func main()
+    print(path.basename("data/report.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+report.txt
+```
+
+### `path.dirname`
+
+**関数名**　`dirname`
+
+**モジュール名**　`path`
+
+**関数の書式**
+
+```text
+path.dirname(value: string) -> string
+```
+
+**引数**
+
+- `value` — 親を調べるパス。
+
+**戻り値**　親ディレクトリ部分。ファイル名だけなら `.`。ルートならルート自身。
+
+**機能説明**　実行先 OS の規則に従って親部分を返す。
+
+**サンプルコード**
+
+```basic
+import path
+
+func main()
+    print(path.dirname("data/report.txt"), path.dirname("report.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+data .
+```
+
+### `path.extension`
+
+**関数名**　`extension`
+
+**モジュール名**　`path`
+
+**関数の書式**
+
+```text
+path.extension(value: string) -> string?
+```
+
+**引数**
+
+- `value` — 拡張子を調べるパス。
+
+**戻り値**　最後の拡張子からドットを除いた文字列。拡張子がなければ null。
+
+**機能説明**　複数のドットがある名前では最後の拡張子を返す。`.gitignore` や末尾がドットだけの名前には null を返す。
+
+**サンプルコード**
+
+```basic
+import path
+
+func main()
+    print(path.extension("archive.tar.gz"), path.extension(".gitignore"), path.extension("report."))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+gz null null
+```
+
+### `path.is_absolute`
+
+**関数名**　`is_absolute`
+
+**モジュール名**　`path`
+
+**関数の書式**
+
+```text
+path.is_absolute(value: string) -> bool
+```
+
+**引数**
+
+- `value` — 絶対パスか判定するパス。
+
+**戻り値**　絶対パスなら true、それ以外は false。
+
+**機能説明**　ファイルシステムを照会せず、実行先 OS の規則で判定する。
+
+**サンプルコード**
+
+```basic
+import path
+
+func main()
+    print(path.is_absolute("/tmp"), path.is_absolute("report.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+Linux での出力。絶対パスの規則は OS によって変わる。
+
+```text
+true false
+```
+
+## `env`
+
+### `env.get`
+
+**関数名**　`get`
+
+**モジュール名**　`env`
+
+**関数の書式**
+
+```text
+env.get(name: string) -> string?
+```
+
+**引数**
+
+- `name` — 取得する環境変数名。
+
+**戻り値**　設定済みの文字列。未設定は null、空の設定値は空文字列。
+
+**機能説明**　実行時の環境変数を調べる。
+
+**サンプルコード**
+
+```basic
+import env
+
+func main()
+    env.unset("XBN_REF_EXAMPLE")
+    print(env.get("XBN_REF_EXAMPLE"))
+    env.set("XBN_REF_EXAMPLE", "")
+    print(len(env.get("XBN_REF_EXAMPLE") ?? "missing"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+null
+0
+```
+
+### `env.set`
+
+**関数名**　`set`
+
+**モジュール名**　`env`
+
+**関数の書式**
+
+```text
+env.set(name: string, value: string) -> void
+```
+
+**引数**
+
+- `name` — 設定する環境変数名。空や `=`、NUL を含む名前は不可。
+- `value` — 設定する値。空文字列は可、NUL を含む値は不可。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　XBN から見える値を設定し、system.run() で起動する子プロセスに引き継ぐ。不正な名前や値には ValueError。
+
+**サンプルコード**
+
+```basic
+import env
+
+func main()
+    env.set("XBN_REF_EXAMPLE", "demo")
+    print(env.get("XBN_REF_EXAMPLE"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+demo
+```
+
+### `env.unset`
+
+**関数名**　`unset`
+
+**モジュール名**　`env`
+
+**関数の書式**
+
+```text
+env.unset(name: string) -> void
+```
+
+**引数**
+
+- `name` — 削除する環境変数名。空や `=`、NUL を含む名前は不可。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　変数の設定を取り除く。未設定の場合も正常終了し、以降の子プロセスにも設定を渡さない。
+
+**サンプルコード**
+
+```basic
+import env
+
+func main()
+    env.set("XBN_REF_EXAMPLE", "demo")
+    env.unset("XBN_REF_EXAMPLE")
+    print(env.get("XBN_REF_EXAMPLE"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+null
+```
+
+### `env.args`
+
+**関数名**　`args`
+
+**モジュール名**　`env`
+
+**関数の書式**
+
+```text
+env.args() -> string[]
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　実行ファイル名を除いたコマンドライン引数の配列。引数がなければ空配列。
+
+**機能説明**　引数を渡された順に返す。呼び出しごとに新しい配列を作る。
+
+**サンプルコード**
+
+```basic
+import env
+
+func main()
+    let values = env.args()
+    print(len(values), values[0], values[1])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+実行ファイルに `one` と `two words` の2引数を渡す。
+
+```text
+2 one two words
+```
+
+## `json`
+
+### `json.parse`
+
+**関数名**　`parse`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.parse(text: string) -> json.Json
+```
+
+**引数**
+
+- `text` — JSON 文書を含む文字列。
+
+**戻り値**　解析済みの JSON 値。
+
+**機能説明**　小数点と指数のない数値は int、それ以外は float として保持する。不正な構文、重複キー、範囲外の整数、非有限になる数値には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    let value = json.parse("""{"id":9007199254740993}""")
+    print(json.as_int(value["id"]))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+9007199254740993
+```
+
+### `json.stringify`
+
+**関数名**　`stringify`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.stringify(value: json.Json) -> string
+```
+
+**引数**
+
+- `value` — JSON テキストに変換する値。
+
+**戻り値**　JSON として読み直せる文字列。
+
+**機能説明**　値を余分な空白のない JSON に変換する。オブジェクトのキーは辞書順に出力する。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    let value = json.parse("""{ "z": 2, "a": 1 }""")
+    print(json.stringify(value))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+{"a":1,"z":2}
+```
+
+### `json.null`
+
+**関数名**　`null`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.null() -> json.Json
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　JSON の null を生成する。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.null()))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+null
+```
+
+### `json.bool`
+
+**関数名**　`bool`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.bool(value: bool) -> json.Json
+```
+
+**引数**
+
+- `value` — 変換する bool の値。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　XBN の真偽値から JSON の真偽値を作る。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.bool(true)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `json.number`
+
+**関数名**　`number`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.number(value: int) -> json.Json
+json.number(value: float) -> json.Json
+```
+
+**引数**
+
+- `value` — 変換する int | float の値。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　int と float を区別して保持する。NaN や無限大には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.number(12)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+12
+```
+
+### `json.string`
+
+**関数名**　`string`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.string(value: string) -> json.Json
+```
+
+**引数**
+
+- `value` — 変換する string の値。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　XBN の文字列から JSON 文字列を作る。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.string("日本語")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+"日本語"
+```
+
+### `json.array`
+
+**関数名**　`array`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.array() -> json.Json
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　新しい空配列を作る。json.append() で要素を追加できる。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.array()))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+[]
+```
+
+### `json.object`
+
+**関数名**　`object`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.object() -> json.Json
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　指定した種類の JSON 値。
+
+**機能説明**　新しい空オブジェクトを作る。json.set() でキーと値を設定できる。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.stringify(json.object()))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+{}
+```
+
+### `json.as_int`
+
+**関数名**　`as_int`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.as_int(value: json.Json) -> int
+```
+
+**引数**
+
+- `value` — 中身を取得する JSON 値。
+
+**戻り値**　取り出した int の値。
+
+**機能説明**　int として保持された数値を取り出す。float として保持されている数値を含め、他の種類には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.as_int(json.parse("9007199254740993")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+9007199254740993
+```
+
+### `json.as_float`
+
+**関数名**　`as_float`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.as_float(value: json.Json) -> float
+```
+
+**引数**
+
+- `value` — 中身を取得する JSON 値。
+
+**戻り値**　取り出した float の値。
+
+**機能説明**　int と float の両方を受け付ける。int は float へ変換され、丸めが生じる場合がある。数値以外には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.as_float(json.parse("3e0")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3.0
+```
+
+### `json.as_string`
+
+**関数名**　`as_string`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.as_string(value: json.Json) -> string
+```
+
+**引数**
+
+- `value` — 中身を取得する JSON 値。
+
+**戻り値**　取り出した string の値。
+
+**機能説明**　JSON の文字列を取り出す。文字列以外には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.as_string(json.string("Aya")))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+Aya
+```
+
+### `json.as_bool`
+
+**関数名**　`as_bool`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.as_bool(value: json.Json) -> bool
+```
+
+**引数**
+
+- `value` — 中身を取得する JSON 値。
+
+**戻り値**　取り出した bool の値。
+
+**機能説明**　JSON の真偽値を取り出す。真偽値以外には ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    print(json.as_bool(json.bool(true)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `json.set`
+
+**関数名**　`set`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.set(target: json.Json, key: string, value: json.Json) -> void
+json.set(target: json.Json, index: int, value: json.Json) -> void
+```
+
+**引数**
+
+- `target` — 更新するオブジェクトまたは配列。
+- `key` — オブジェクトで追加・置換するキー。
+- `index` — 配列で置換する既存要素の0始まりの位置。
+- `value` — 保存する JSON 値。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　値のスナップショットを保存する。オブジェクトは既存キーを置換する。配列の範囲外は IndexError、対象の種類と添字の不一致は ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    let value = json.object()
+    json.set(value, "name", json.string("Aya"))
+    print(json.stringify(value))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+{"name":"Aya"}
+```
+
+### `json.append`
+
+**関数名**　`append`
+
+**モジュール名**　`json`
+
+**関数の書式**
+
+```text
+json.append(target: json.Json, value: json.Json) -> void
+```
+
+**引数**
+
+- `target` — 追記先の JSON 配列。
+- `value` — 追加する JSON 値。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　値のスナップショットを配列の末尾に追加する。対象が配列でなければ ValueError。
+
+**サンプルコード**
+
+```basic
+import json
+
+func main()
+    let list = json.array()
+    json.append(list, json.number(7))
+    json.append(list, json.null())
+    print(json.stringify(list))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+[7,null]
+```
+
+## `regex`
+
+### `regex.is_match`
+
+**関数名**　`is_match`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.is_match(pattern: string, text: string) -> bool
+```
+
+**引数**
+
+- `pattern` — 検索に使う正規表現。
+- `text` — 検索対象の文字列。
+
+**戻り値**　一致があれば true、なければ false。
+
+**機能説明**　文字列のどこかにパターンが一致するか調べる。不正なパターンには ValueError。
+
+**サンプルコード**
+
+```basic
+import regex
+
+func main()
+    print(regex.is_match("[0-9]+", "id=42"), regex.is_match("^[0-9]+$", "id=42"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true false
+```
+
+### `regex.find`
+
+**関数名**　`find`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.find(pattern: string, text: string) -> string?
+```
+
+**引数**
+
+- `pattern` — 検索に使う正規表現。
+- `text` — 検索対象の文字列。
+
+**戻り値**　最初のマッチ部分。一致なしは null、長さゼロの一致は空文字列。
+
+**機能説明**　先頭に近い位置を優先し、同じ位置では選択肢 `|` の左側を優先する。不正なパターンには ValueError。
+
+**サンプルコード**
+
+```basic
+import regex
+
+func main()
+    print(regex.find("[0-9]+", "id=42"), regex.find("z", "abc"))
+    print(len(regex.find("a*", "x") ?? "none"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+42 null
+0
+```
+
+## `system`
+
+### `system.os`
+
+**関数名**　`os`
+
+**モジュール名**　`system`
+
+**関数の書式**
+
+```text
+system.os() -> string
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　実行中の OS を示す `linux`、`windows`、`macos` のいずれか。
+
+**機能説明**　実行先 OS を調べる。
+
+**サンプルコード**
+
+```basic
+import system
+
+func main()
+    print(system.os())
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+Linux での出力。
+
+```text
+linux
+```
+
+### `system.monotonic_ns`
+
+**関数名**　`monotonic_ns`
+
+**モジュール名**　`system`
+
+**関数の書式**
+
+```text
+system.monotonic_ns() -> int
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　プログラム起動を基準にしたナノ秒単位の経過時間。
+
+**機能説明**　時刻調整の影響で逆戻りしない単調時計を読み取る。前後の差で経過時間を計測できる。
+
+**サンプルコード**
+
+```basic
+import system
+
+func main()
+    let start = system.monotonic_ns()
+    let finish = system.monotonic_ns()
+    print(finish >= start)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `system.exit`
+
+**関数名**　`exit`
+
+**モジュール名**　`system`
+
+**関数の書式**
+
+```text
+system.exit(code: int) -> void
+```
+
+**引数**
+
+- `code` — 0〜255のプロセス終了コード。
+
+**戻り値**　戻り値はなく、呼び出し元に戻らない。
+
+**機能説明**　終了要求を伝播し、実行中の finally を内側から実行する。catch で終了要求を捕捉することはできない。finally から伝播する例外があれば優先する。範囲外のコードには ValueError。
+
+**サンプルコード**
+
+```basic
+import system
+
+func main()
+    try
+        system.exit(7)
+    finally
+        print("cleanup")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+終了コードは `7`。
+
+```text
+cleanup
+```
+
+### `system.run`
+
+**関数名**　`run`
+
+**モジュール名**　`system`
+
+**関数の書式**
+
+```text
+system.run(program: string, args: string[]) -> system.ProcessResult
+system.run(program: string, args: string[], input: bytes) -> system.ProcessResult
+```
+
+**引数**
+
+- `program` — 起動する実行ファイル名またはパス。
+- `args` — 実行ファイル名を含まない引数配列。空でもよい。
+- `input` — 省略可能。子プロセスの標準入力に送るバイト列。省略するとすぐに EOF を渡す。
+
+**戻り値**　`exit_code: int?`、`stdout: bytes`、`stderr: bytes` を持つ結果。取得不能な終了コードは null。
+
+**機能説明**　シェルを介さず引数を渡し、子プロセスの終了を待つ。非ゼロ終了も結果として返り、起動や入出力に失敗すると ProcessError を送出する。
+
+**サンプルコード**
+
+```basic
+import system
+
+func main()
+    let result = system.run("cat", [], b"hello")
+    print(result.exit_code, decode(result.stdout), len(result.stderr))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+`cat` が利用できる Linux での出力。
+
+```text
+0 hello 0
+```
+
+## `http`
+
+### HTTP の設定・応答とサンプルの準備
+
+`http.Options` の `timeout` は秒単位の正の有限値で、接続からリダイレクト・本文受信までの全体に適用する。不正な設定には `ValueError`。HTTPS では TLS 証明書を検証する。GET のリダイレクトでスキーム、ホスト、ポートのどれかが変わると指定ヘッダーを外し、後続で元の接続先へ戻っても復元しない。
+
+`http.Response` のフィールドは次のとおり。
+
+| フィールド | 内容 |
+| --- | --- |
+| `status: int` | HTTP ステータスコード |
+| `headers: dict[string, string[]]` | 小文字のヘッダー名と、受信順の値の配列 |
+| `body: string?` | UTF-8 の本文。本文が空なら空文字列、不正な UTF-8 なら `null` |
+| `body_bytes: bytes` | 本文の生バイト列 |
+
+通信例を試すときは、先に次の Python 3 コードを `server.py` に保存して `python3 server.py` で起動する。例はループバックのポート8000を使う。
+
+```python
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        request = self.rfile.read(size)
+        response = self.command.encode()
+        if self.command in {"POST", "PUT", "PATCH"}:
+            response += b":" + request
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = reply
+
+
+with HTTPServer(("127.0.0.1", 8000), Handler) as server:
+    server.serve_forever()
+```
+
+
+### `http.default_options`
+
+**関数名**　`default_options`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.default_options() -> http.Options
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　`timeout: float` と `headers: dict[string, string]` を持つ新しい設定値。
+
+**機能説明**　タイムアウトの既定値は30.0秒。ヘッダーは空。設定フィールドを変更して HTTP 関数へ渡せる。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let options = http.default_options()
+    print(options.timeout, len(options.headers))
+    options.headers["X-Example"] = "value"
+    options.timeout = 5.0
+    print(options.timeout, len(options.headers))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+30.0 0
+5.0 1
+```
+
+### `http.get`
+
+**関数名**　`get`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.get(url: string) -> http.Response
+http.get(url: string, options: http.Options) -> http.Response
+```
+
+**引数**
+
+- `url` — 送信先の HTTP または HTTPS URL。
+- `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
+
+**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+
+**機能説明**　GET を同期で送信する。対象のリダイレクトを最大10回追跡する。HTTPS から HTTP へのリダイレクトや上限超過には NetworkError。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let response = http.get("http://127.0.0.1:8000/")
+    print(response.status, response.body)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+このモジュール冒頭のローカルサーバーを起動して実行する。
+
+```text
+200 GET
+```
+
+### `http.post`
+
+**関数名**　`post`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.post(url: string, body: string) -> http.Response
+http.post(url: string, body: string, options: http.Options) -> http.Response
+http.post(url: string, body: bytes) -> http.Response
+http.post(url: string, body: bytes, options: http.Options) -> http.Response
+```
+
+**引数**
+
+- `url` — 送信先の HTTP または HTTPS URL。
+- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
+
+**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+
+**機能説明**　POST を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let response = http.post("http://127.0.0.1:8000/", "hello")
+    print(response.status, response.body)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+このモジュール冒頭のローカルサーバーを起動して実行する。
+
+```text
+200 POST:hello
+```
+
+### `http.put`
+
+**関数名**　`put`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.put(url: string, body: string) -> http.Response
+http.put(url: string, body: string, options: http.Options) -> http.Response
+http.put(url: string, body: bytes) -> http.Response
+http.put(url: string, body: bytes, options: http.Options) -> http.Response
+```
+
+**引数**
+
+- `url` — 送信先の HTTP または HTTPS URL。
+- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
+
+**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+
+**機能説明**　PUT を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let response = http.put("http://127.0.0.1:8000/", b"hello")
+    print(response.status, response.body)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+このモジュール冒頭のローカルサーバーを起動して実行する。
+
+```text
+200 PUT:hello
+```
+
+### `http.patch`
+
+**関数名**　`patch`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.patch(url: string, body: string) -> http.Response
+http.patch(url: string, body: string, options: http.Options) -> http.Response
+http.patch(url: string, body: bytes) -> http.Response
+http.patch(url: string, body: bytes, options: http.Options) -> http.Response
+```
+
+**引数**
+
+- `url` — 送信先の HTTP または HTTPS URL。
+- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
+
+**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+
+**機能説明**　PATCH を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let response = http.patch("http://127.0.0.1:8000/", "hello")
+    print(response.status, response.body)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+このモジュール冒頭のローカルサーバーを起動して実行する。
+
+```text
+200 PATCH:hello
+```
+
+### `http.delete`
+
+**関数名**　`delete`
+
+**モジュール名**　`http`
+
+**関数の書式**
+
+```text
+http.delete(url: string) -> http.Response
+http.delete(url: string, options: http.Options) -> http.Response
+```
+
+**引数**
+
+- `url` — 送信先の HTTP または HTTPS URL。
+- `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
+
+**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+
+**機能説明**　DELETE を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
+
+**サンプルコード**
+
+```basic
+import http
+
+func main()
+    let response = http.delete("http://127.0.0.1:8000/")
+    print(response.status, response.body)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+このモジュール冒頭のローカルサーバーを起動して実行する。
+
+```text
+200 DELETE
+```
+
+## `net`
+
+### `net.tcp_connect`
+
+**関数名**　`tcp_connect`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_connect(host: string, port: int) -> net.TcpStream
+```
+
+**引数**
+
+- `host` — ホスト名または IP アドレス。
+- `port` — 接続先のポート。1〜65535。範囲外は ValueError。
+
+**戻り値**　接続済み TCP ストリーム。
+
+**機能説明**　指定先へ同期接続する。接続に失敗すると NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let peer = net.tcp_accept(listener)
+    net.tcp_write(client, b"A")
+    print(decode(net.tcp_read(peer, 1)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+### `net.tcp_listen`
+
+**関数名**　`tcp_listen`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_listen(host: string, port: int) -> net.TcpListener
+```
+
+**引数**
+
+- `host` — 待ち受けるローカルアドレス。
+- `port` — ローカルポート。0〜65535。0なら OS が空きポートを割り当てる。
+
+**戻り値**　TCP 待ち受けハンドル。
+
+**機能説明**　指定アドレスで待ち受けを開始する。失敗時は NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    print(net.tcp_local_port(listener) > 0)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `net.tcp_accept`
+
+**関数名**　`tcp_accept`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_accept(listener: net.TcpListener) -> net.TcpStream
+```
+
+**引数**
+
+- `listener` — 接続の受け付けを行う待ち受けハンドル。
+
+**戻り値**　受け付けた接続のストリーム。
+
+**機能説明**　接続が来るまで待つ。閉鎖済みのハンドルや受け付けの失敗には NetworkError。受け付けた接続は待ち受けを閉じた後も使える。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let peer = net.tcp_accept(listener)
+    net.tcp_close(listener)
+    net.tcp_write(peer, b"A")
+    print(decode(net.tcp_read(client, 1)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+### `net.tcp_local_port`
+
+**関数名**　`tcp_local_port`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_local_port(listener: net.TcpListener) -> int
+```
+
+**引数**
+
+- `listener` — ローカルポートを調べる待ち受けハンドル。
+
+**戻り値**　OS が実際に割り当てたローカルポート。
+
+**機能説明**　ポート0で待ち受けを開始した場合などに使う。閉鎖済みのハンドルや取得の失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let port = net.tcp_local_port(listener)
+    print(port >= 1 and port <= 65535)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `net.tcp_read`
+
+**関数名**　`tcp_read`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_read(stream: net.TcpStream, count: int) -> bytes
+```
+
+**引数**
+
+- `stream` — 読み取り元の接続。
+- `count` — 最大読み取りバイト数。0なら通信を待たない。負の値は ValueError。
+
+**戻り値**　読み取ったバイト列。0バイト要求時と受信データを読み切った後の EOF は空。
+
+**機能説明**　最大 count バイトを同期で受信する。要求より少ないデータが返る場合がある。閉鎖済みの接続や受信失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let peer = net.tcp_accept(listener)
+    net.tcp_write(client, b"A")
+    net.tcp_close(client)
+    print(decode(net.tcp_read(peer, 1)), len(net.tcp_read(peer, 1)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A 0
+```
+
+### `net.tcp_write`
+
+**関数名**　`tcp_write`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_write(stream: net.TcpStream, data: bytes) -> void
+```
+
+**引数**
+
+- `stream` — 送信先の接続。
+- `data` — 送るバイト列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　指定された全バイトを同期で書き込む。閉鎖済みの接続や送信失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let peer = net.tcp_accept(listener)
+    net.tcp_write(client, encode("A"))
+    print(decode(net.tcp_read(peer, 1)))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+### `net.tcp_close`
+
+**関数名**　`tcp_close`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.tcp_close(target: net.TcpStream) -> void
+net.tcp_close(target: net.TcpListener) -> void
+```
+
+**引数**
+
+- `target` — 閉じる接続または待ち受けハンドル。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　全別名で閉じた状態を共有する。再度閉じても正常終了する。待ち受けを閉じても受け付け済みの接続は使える。最後の参照がなくなった場合も自動で閉じる。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let shared = listener
+    net.tcp_close(listener)
+    try
+        net.tcp_local_port(shared)
+    catch err: NetworkError
+        print("closed")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+closed
+```
+
+### `net.udp_bind`
+
+**関数名**　`udp_bind`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.udp_bind(host: string, port: int) -> net.UdpSocket
+```
+
+**引数**
+
+- `host` — 受信するローカルアドレス。
+- `port` — ローカルポート。0〜65535。0なら OS が空きポートを割り当てる。
+
+**戻り値**　バインド済み UDP ソケット。
+
+**機能説明**　指定アドレスで UDP を利用する。失敗時は NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let socket = net.udp_bind("127.0.0.1", 0)
+    print(net.udp_local_port(socket) > 0)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `net.udp_local_port`
+
+**関数名**　`udp_local_port`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.udp_local_port(socket: net.UdpSocket) -> int
+```
+
+**引数**
+
+- `socket` — ローカルポートを調べるソケット。
+
+**戻り値**　OS が割り当てたローカルポート。
+
+**機能説明**　ポート0でバインドした場合などに使う。閉鎖済みや取得の失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let socket = net.udp_bind("127.0.0.1", 0)
+    let port = net.udp_local_port(socket)
+    print(port >= 1 and port <= 65535)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `net.udp_send`
+
+**関数名**　`udp_send`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.udp_send(socket: net.UdpSocket, host: string, port: int, data: bytes) -> void
+```
+
+**引数**
+
+- `socket` — 送信元の UDP ソケット。
+- `host` — ホスト名または IP アドレス。
+- `port` — 接続先のポート。1〜65535。範囲外は ValueError。
+- `data` — 1個のデータグラムとして送信するバイト列。空でもよい。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　指定先へ1個のデータグラムを送信する。閉鎖済みや送信失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let socket = net.udp_bind("127.0.0.1", 0)
+    net.udp_send(socket, "127.0.0.1", net.udp_local_port(socket), b"A")
+    let packet = net.udp_recv(socket)
+    print(decode(packet.data))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+### `net.udp_recv`
+
+**関数名**　`udp_recv`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.udp_recv(socket: net.UdpSocket) -> net.Datagram
+```
+
+**引数**
+
+- `socket` — 受信する UDP ソケット。
+
+**戻り値**　`data: bytes`、`sender_host: string`、`sender_port: int` を持つ受信結果。
+
+**機能説明**　1個のデータグラムを受信するまで待つ。空のデータグラムも有効。閉鎖済みや受信失敗には NetworkError。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let socket = net.udp_bind("127.0.0.1", 0)
+    let port = net.udp_local_port(socket)
+    net.udp_send(socket, "127.0.0.1", port, b"")
+    let packet = net.udp_recv(socket)
+    print(len(packet.data), packet.sender_host, packet.sender_port == port)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0 127.0.0.1 true
+```
+
+### `net.udp_close`
+
+**関数名**　`udp_close`
+
+**モジュール名**　`net`
+
+**関数の書式**
+
+```text
+net.udp_close(socket: net.UdpSocket) -> void
+```
+
+**引数**
+
+- `socket` — 閉じる UDP ソケット。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　全別名で閉じた状態を共有する。再度閉じても正常終了する。最後の参照がなくなった場合も自動で閉じる。
+
+**サンプルコード**
+
+```basic
+import net
+
+func main()
+    let socket = net.udp_bind("127.0.0.1", 0)
+    net.udp_close(socket)
+    try
+        net.udp_local_port(socket)
+    catch err: NetworkError
+        print("closed")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+closed
+```
+
+## `test`
+
+実引数は左から右へ一度ずつ評価される。検証に成功した場合、検証関数自身による出力はない。未捕捉の `AssertionError` は標準エラーに診断を出し、終了コードは `1`。
+
+### `test.assert`
+
+**関数名**　`assert`
+
+**モジュール名**　`test`
+
+**関数の書式**
+
+```text
+test.assert(condition: bool, fail_msg: string? = null) -> void
+```
+
+**引数**
+
+- `condition` — 検証する真偽値。
+- `fail_msg` — 失敗メッセージ。省略または null なら「アサーションに失敗しました」。空文字列も指定できる。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　条件が true であれば正常終了する。false であれば呼び出し位置を持つ AssertionError を送出する。
+
+**サンプルコード**
+
+```basic
+import test
+
+func main()
+    test.assert(2 + 3 == 5)
+    try
+        test.assert(false, "値を確認してください")
+    catch err: AssertionError
+        print("検証失敗を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+検証失敗を捕捉
+```
+
+### `test.assert_equal`
+
+**関数名**　`assert_equal`
+
+**モジュール名**　`test`
+
+**関数の書式**
+
+```text
+test.assert_equal(actual, expected, fail_msg: string? = null) -> void
+```
+
+**引数**
+
+- `actual` — 実際の値。byte、int、float、bool、string、これらの Optional、または Optional と比較する null。
+- `expected` — 期待する値。actual と通常の `==` で比較できる型を使う。
+- `fail_msg` — 失敗メッセージ。省略または null なら「値が一致しません」。空文字列では値の詳細だけを記録する。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　等しくなければ AssertionError を送出する。診断に比較前の実際値と期待値を表示する。文字列は引用符とエスケープで表す。混合数値と NaN の比較は通常の `==` に従う。
+
+**サンプルコード**
+
+```basic
+import test
+
+func main()
+    test.assert_equal(2 + 3, 5.0)
+    print("値が一致しました")
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+値が一致しました
+```
+
+### `test.assert_throws`
+
+**関数名**　`assert_throws`
+
+**モジュール名**　`test`
+
+**関数の書式**
+
+```text
+test.assert_throws[E](action: func(), fail_msg: string? = null) -> void
+```
+
+**引数**
+
+- `E` — 明示する標準例外型。Error を指定するとすべての標準例外型に一致する。
+- `action` — 引数と戻り値のない関数値。1回呼び出す。
+- `fail_msg` — 失敗メッセージ。省略または null なら「期待した例外が送出されませんでした」。空文字列では照合の詳細だけを記録する。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　action から指定型の例外が伝播すれば正常終了する。例外が伝播しない場合や異なる型の場合は AssertionError を送出し、期待した型と実際の結果を記録する。system.exit() の終了要求は通常どおり伝播する。
+
+**サンプルコード**
+
+```basic
+import test
+
+func invalid()
+    throw ValueError("範囲外")
+endfunc
+
+func main()
+    test.assert_throws[ValueError](invalid)
+    print("例外を確認しました")
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+例外を確認しました
+```

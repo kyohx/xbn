@@ -1,0 +1,104 @@
+' 公開関数、初期化順、値渡し、相互再帰、オーバーロード、デフォルト引数、関数値を確認する。
+import left
+import right
+import shared
+let entry_value = shared.next_number()
+
+func main()
+    print(left.value())
+    print(right.value())
+    print(entry_value)
+    print(add(10, 20))
+    let original = 5
+    mutate(original)
+    print(original)
+    if is_even(4) and not is_even(3) then
+        print(44)
+    endif
+
+    ' A default expression resolves BASE in shared.xb and observes earlier parameters.
+    const BASE = 1000
+    print(shared.sum(mark(1)))
+    print(shared.sum(mark(2), mark(3)))
+    print(shared.sum(2, 3, 4))
+    print(pick(7))
+    print(pick(true))
+
+    let op: func(int) -> int = pick
+    print(apply(op))
+    let returned = get_operation()
+    print(returned(8))
+    print(get_operation()(9))
+    let with_defaults: func(int, int, int) -> int = shared.sum
+    print(with_defaults(1, 2, 3))
+    let procedure: func(int) = mutate
+    procedure(10)
+    add(1, 2)
+    print(55)
+    print(first_case(1))
+    print(first_case(2))
+endfunc
+
+func add(a: int, b: int) -> int
+    return a + b
+endfunc
+
+func mutate(a: int)
+    a += 1
+    print(a)
+    return
+endfunc
+
+func is_even(n: int) -> bool
+    if n == 0 then
+        return true
+    endif
+    return is_odd(n + -1)
+endfunc
+
+func is_odd(n: int) -> bool
+    if n == 0 then
+        return false
+    else
+        return is_even(n + -1)
+    endif
+endfunc
+
+func mark(n: int) -> int
+    print(n)
+    return n
+endfunc
+
+func pick(n: int, extra: int = 100) -> int
+    return n + extra
+endfunc
+
+func pick(n: int) -> int
+    return n
+endfunc
+
+func pick(b: bool) -> int
+    if b then
+        return 42
+    endif
+    return 0
+endfunc
+
+func apply(op: func(int) -> int) -> int
+    return op(77)
+endfunc
+
+func get_operation() -> func(int) -> int
+    return pick
+endfunc
+
+func first_case(n: int) -> int
+    select case n
+        case 1
+            return 61
+        case 1
+            print(99)
+        case else
+            return 62
+    endselect
+endfunc

@@ -1,0 +1,11 @@
+' 複合代入中に右辺が配列を縮めた場合の IndexError と途中の参照の解放を確認する。
+func shrink(value: int[]) -> int
+    remove_at(value, 0)
+    return 1
+endfunc
+
+func main()
+    let data = [10]
+    data[0] += shrink(data)
+    print(99)
+endfunc

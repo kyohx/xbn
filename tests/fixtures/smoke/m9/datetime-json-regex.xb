@@ -1,0 +1,70 @@
+' UTC/ローカル時刻、日時の範囲、JSON 数値の精度と例外、正規表現の一致順を検証する。
+import datetime
+import json
+import regex
+
+func main()
+    let leap: datetime.Date = datetime.date(2000, 2, 29)
+    let time = datetime.time(23, 59, 59)
+    let utc = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
+    let local = datetime.datetime(2026, 12, 1, 10, 30, 0)
+    print(leap.year, leap.month, leap.day, time.hour)
+    print(datetime.format_utc(utc, "%Y-%m-%d %H:%M:%S %%"))
+    print(datetime.format(utc, "%H:%M"), datetime.format_utc(local, "%H:%M"))
+    print(datetime.total_seconds(utc + datetime.days(1) - utc), datetime.total_seconds(datetime.hours(1) - datetime.seconds(0.25)))
+    try
+        datetime.date(2100, 2, 29)
+    catch error: ValueError
+        print("invalid date")
+    endtry
+    try
+        datetime.format_utc(utc, "%")
+    catch error: ValueError
+        print("invalid pattern")
+    endtry
+    let data: json.Json = json.parse("""{"n":9007199254740993,"f":3e0,"s":["😀",true,null]}""")
+    print(json.as_int(data["n"]), json.as_float(data["f"]), json.as_string(data["s"][0]), json.as_bool(data["s"][1]))
+    let obj = json.object()
+    json.set(obj, "number", json.number(7))
+    let arr = json.array()
+    json.append(arr, json.null())
+    arr[0] = json.string("ok")
+    obj["array"] = arr
+    print(json.stringify(obj))
+    try
+        print(json.as_int(data["f"]))
+    catch error: ValueError
+        print("typed number")
+    endtry
+    try
+        json.parse("""{"a":0,"\u0061":1}""")
+    catch error: ValueError
+        print("duplicate key")
+    endtry
+    try
+        json.parse("9223372036854775808")
+    catch error: ValueError
+        print("integer range")
+    endtry
+    try
+        json.parse("1e400")
+    catch error: ValueError
+        print("float range")
+    endtry
+    try
+        print(json.as_int(data["missing"]))
+    catch error: KeyError
+        print("missing key")
+    endtry
+    try
+        print(json.as_string(data["s"][9]))
+    catch error: IndexError
+        print("bad index")
+    endtry
+    print(regex.find("a|ab", "ab"), regex.find("a+", "aaa"), (regex.find("a*", "x") ?? "absent") == "", regex.find("z", "aaa"), regex.is_match("^.$", "😀"))
+    try
+        print(regex.is_match("[", "a"))
+    catch error: ValueError
+        print("invalid regex")
+    endtry
+endfunc

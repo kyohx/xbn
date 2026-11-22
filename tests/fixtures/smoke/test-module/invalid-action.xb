@@ -1,0 +1,9 @@
+' 戻り値を持つ関数を assert_throws に渡すと型エラーになることを検証する。
+import test
+func action() -> int
+    return 1
+endfunc
+func main()
+    let run = action
+    test.assert_throws[Error](run)
+endfunc

@@ -1,0 +1,1660 @@
+pub use xb_abi::numeric::Binary as NumericBinary;
+
+mod collections;
+mod flow;
+mod format;
+mod generics;
+mod optional;
+
+pub use xb_abi::{EXCEPTION_SIGNAL, EXIT_SIGNAL, Operation};
+mod project;
+mod standard;
+mod testing;
+pub use testing::{Assertion, AssertionComparison};
+mod types;
+
+use project::World;
+pub use project::{Module, ModuleId, ProjectDiagnostic, analyze_project};
+use std::collections::HashMap;
+pub use xb_syntax::{BinaryOp, Comparison, ExceptionKind, Span, Type, UnaryOp};
+use xb_syntax::{Declaration, Diagnostic, Expr, ExprKind, Name, Program, Stmt, StmtKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug)]
+pub struct HirProgram {
+    pub functions: Vec<HirFunction>,
+    pub entry: FunctionId,
+    pub global_count: usize,
+    pub managed_globals: Vec<GlobalId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunctionId(pub usize);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalId(pub usize);
+
+#[derive(Debug)]
+pub struct HirFunction {
+    pub statements: Vec<HirStmt>,
+    pub local_count: u32,
+    pub parameter_count: usize,
+    pub managed_parameters: Vec<LocalId>,
+    pub returns_value: bool,
+    pub module: ModuleId,
+}
+
+#[derive(Debug)]
+pub enum HirStmt {
+    Store {
+        local: LocalId,
+        value: HirExpr,
+        initialize: bool,
+    },
+    Print(HirExpr),
+    SetField {
+        target: HirExpr,
+        field: usize,
+        value: HirExpr,
+        operator: Option<xb_abi::numeric::Binary>,
+    },
+    SetIndex {
+        target: HirExpr,
+        indices: Vec<HirExpr>,
+        value: HirExpr,
+        operator: Option<xb_abi::numeric::Binary>,
+    },
+    ForIn {
+        local: LocalId,
+        element_type: Type,
+        iterable: HirExpr,
+        body: Vec<HirStmt>,
+    },
+    Call(HirExpr),
+    Return(Option<HirExpr>),
+    Throw(HirExpr),
+    Try {
+        body: Vec<HirStmt>,
+        catches: Vec<HirCatch>,
+        finally: Option<Vec<HirStmt>>,
+    },
+    StoreGlobal {
+        global: GlobalId,
+        value: HirExpr,
+        initialize: bool,
+    },
+    If {
+        condition: HirExpr,
+        then_body: Vec<HirStmt>,
+        else_body: Vec<HirStmt>,
+    },
+    While {
+        condition: HirExpr,
+        body: Vec<HirStmt>,
+    },
+    For {
+        local: LocalId,
+        start: HirExpr,
+        end: HirExpr,
+        step: HirExpr,
+        body: Vec<HirStmt>,
+    },
+    Break,
+    Select {
+        target: HirExpr,
+        cases: Vec<HirCase>,
+        fallback: Vec<HirStmt>,
+    },
+}
+
+#[derive(Debug)]
+pub struct HirCatch {
+    pub kind: ExceptionKind,
+    pub local: LocalId,
+    pub body: Vec<HirStmt>,
+}
+
+#[derive(Debug)]
+pub struct HirCase {
+    pub candidates: Vec<ConstantValue>,
+    pub body: Vec<HirStmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ConstantValue {
+    Word(i64),
+    Text(Vec<u8>),
+}
+
+#[derive(Debug)]
+pub struct HirExpr {
+    pub span: Span,
+    pub ty: Type,
+    pub kind: HirExprKind,
+}
+
+#[derive(Debug)]
+pub enum HirExprKind {
+    Int(i64),
+    Bool(bool),
+    Data(Vec<u8>),
+    Local(LocalId),
+    Global(GlobalId),
+    Function(FunctionId),
+    Call { callee: Callee, args: Vec<HirExpr> },
+    Unary(UnaryOp, Box<HirExpr>),
+    Binary(BinaryOp, Box<HirExpr>, Box<HirExpr>),
+}
+
+#[derive(Debug)]
+pub enum Callee {
+    Direct(FunctionId),
+    Builtin(Operation),
+    Assert(Assertion),
+    Indirect(Box<HirExpr>),
+}
+
+pub fn analyze(program: &Program) -> Result<HirProgram, Diagnostic> {
+    analyze_project(
+        &[Module {
+            program,
+            imports: HashMap::new(),
+        }],
+        &[ModuleId(0)],
+    )
+    .map_err(|error| error.diagnostic)
+}
+
+#[derive(Clone)]
+enum BindingValue {
+    Local { id: LocalId, writable: bool },
+    Global(GlobalId),
+    Constant(ConstantValue),
+}
+
+#[derive(Clone)]
+struct Binding {
+    ty: Type,
+    value: BindingValue,
+}
+
+impl Binding {
+    fn expression(&self) -> HirExprKind {
+        match &self.value {
+            BindingValue::Constant(ConstantValue::Word(value)) => HirExprKind::Int(*value),
+            BindingValue::Constant(ConstantValue::Text(value)) => HirExprKind::Data(value.clone()),
+            BindingValue::Local { id, .. } => HirExprKind::Local(*id),
+            BindingValue::Global(id) => HirExprKind::Global(*id),
+        }
+    }
+}
+
+struct Analyzer<'world, 'source> {
+    world: &'world World<'source>,
+    module: ModuleId,
+    scopes: Vec<HashMap<String, Binding>>,
+    local_count: u32,
+    managed_locals: Vec<LocalId>,
+    known_shapes: HashMap<LocalId, Vec<Option<i64>>>,
+    loop_depth: usize,
+    facts: std::cell::RefCell<optional::Facts>,
+    loop_exits: Vec<Vec<optional::Facts>>,
+    finally_loops: Vec<usize>,
+    type_arguments: HashMap<String, Type>,
+    result: Type,
+}
+
+impl<'world, 'source> Analyzer<'world, 'source> {
+    fn new(world: &'world World<'source>, module: ModuleId, result: Type) -> Self {
+        Self {
+            world,
+            module,
+            result,
+            scopes: vec![HashMap::new()],
+            local_count: 0,
+            managed_locals: Vec::new(),
+            known_shapes: HashMap::new(),
+            loop_depth: 0,
+            facts: Default::default(),
+            loop_exits: Vec::new(),
+            finally_loops: Vec::new(),
+            type_arguments: HashMap::new(),
+        }
+    }
+
+    fn function(self, statements: Vec<HirStmt>, parameter_count: usize) -> HirFunction {
+        HirFunction {
+            statements,
+            local_count: self.local_count,
+            parameter_count,
+            managed_parameters: self
+                .managed_locals
+                .into_iter()
+                .take_while(|id| (id.0 as usize) < parameter_count)
+                .collect(),
+            returns_value: self.result != Type::Void,
+            module: self.module,
+        }
+    }
+
+    fn statements(&mut self, body: &[Stmt]) -> Result<Vec<HirStmt>, Diagnostic> {
+        let mut statements = Vec::with_capacity(body.len());
+        for stmt in body {
+            let straight_line = collections::can_track_shapes(stmt);
+            if !straight_line {
+                self.known_shapes.clear();
+            }
+            let item = self.statement(stmt)?;
+            if !straight_line {
+                self.known_shapes.clear();
+            }
+            if let Some(HirStmt::Store { local, value, .. }) = &item {
+                if let Some(shape) = self.known_shape(value) {
+                    self.known_shapes.insert(*local, shape);
+                } else {
+                    self.known_shapes.remove(local);
+                }
+            }
+            statements.extend(item);
+        }
+        Ok(statements)
+    }
+
+    fn block(&mut self, body: &[Stmt]) -> Result<Vec<HirStmt>, Diagnostic> {
+        self.scopes.push(HashMap::new());
+        let result = self.statements(body);
+        self.scopes.pop();
+        result
+    }
+
+    fn statement(&mut self, stmt: &Stmt) -> Result<Option<HirStmt>, Diagnostic> {
+        let statement = match &stmt.kind {
+            StmtKind::Declare(declaration) => {
+                let value = self.initializer(declaration)?;
+                if declaration.constant {
+                    let constant = evaluate_constant(&value)?;
+                    self.declare(
+                        &declaration.name,
+                        Binding {
+                            ty: value.ty,
+                            value: BindingValue::Constant(constant),
+                        },
+                    )?;
+                    return Ok(None);
+                }
+                let local = self.declare_local(&declaration.name, value.ty.clone(), true)?;
+                if matches!(
+                    value.kind,
+                    HirExprKind::Call {
+                        callee: Callee::Builtin(Operation::OptionalSome),
+                        ..
+                    }
+                ) {
+                    self.facts.get_mut().insert(local);
+                }
+                HirStmt::Store {
+                    local,
+                    value,
+                    initialize: true,
+                }
+            }
+            StmtKind::Assign {
+                target,
+                value,
+                operator,
+            } => {
+                if let ExprKind::Index {
+                    target, indices, ..
+                } = &target.kind
+                {
+                    let (target, indices, ty) = self.index(target, indices)?;
+                    let compound = compound_operator(*operator, &ty, stmt.span)?;
+                    if target.ty == Type::Standard(xb_abi::standard::PublicType::Json) {
+                        let mut args = indices;
+                        let op = if args[0].ty == Type::Int {
+                            Operation::JsonSetIndex
+                        } else {
+                            Operation::JsonSetKey
+                        };
+                        args.insert(0, target);
+                        args.push(self.typed(value, ty)?);
+                        return Ok(Some(HirStmt::Call(collections::builtin(
+                            op,
+                            args,
+                            Type::Void,
+                            stmt.span,
+                        ))));
+                    }
+                    let value = if target.ty == Type::Bytes {
+                        self.byte_value(value)?
+                    } else {
+                        self.typed(value, ty)?
+                    };
+                    return Ok(Some(HirStmt::SetIndex {
+                        target,
+                        indices,
+                        value,
+                        operator: compound,
+                    }));
+                }
+                if let ExprKind::Member { target, name } = &target.kind {
+                    self.require_writable_record(target)?;
+                    let (target, field, ty) = self.field(target, name, true)?;
+                    let compound = compound_operator(*operator, &ty, stmt.span)?;
+                    let value = self.typed(value, ty)?;
+                    return Ok(Some(HirStmt::SetField {
+                        target,
+                        field,
+                        value,
+                        operator: compound,
+                    }));
+                }
+                let ExprKind::Name(name) = &target.kind else {
+                    return Err(Diagnostic {
+                        span: target.span,
+                        message: "代入先が不正です".into(),
+                    });
+                };
+                let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
+                if matches!(
+                    binding.value,
+                    BindingValue::Constant(_)
+                        | BindingValue::Local {
+                            writable: false,
+                            ..
+                        }
+                ) {
+                    return Err(Diagnostic {
+                        span: name.span,
+                        message: format!("読み取り専用の名前には代入できません: {}", name.text),
+                    });
+                }
+                let mut value = self.typed(value, binding.ty.clone())?;
+                if let Some(operator) = *operator {
+                    compound_operator(Some(operator), &binding.ty, stmt.span)?;
+                    let lhs = HirExpr {
+                        span: name.span,
+                        kind: binding.expression(),
+                        ty: binding.ty,
+                    };
+                    value = binary(operator, lhs, value, stmt.span)?;
+                }
+                if let BindingValue::Local { id, .. } = binding.value {
+                    self.facts.get_mut().remove(&id);
+                }
+                match binding.value {
+                    BindingValue::Local {
+                        id: local,
+                        writable: true,
+                    } => HirStmt::Store {
+                        local,
+                        value,
+                        initialize: false,
+                    },
+                    BindingValue::Global(global) => HirStmt::StoreGlobal {
+                        global,
+                        value,
+                        initialize: false,
+                    },
+                    _ => unreachable!(),
+                }
+            }
+            StmtKind::Call(expr) => HirStmt::Call(self.expression(expr, false, None)?),
+            StmtKind::Throw(expr) => {
+                let value = self.expression(expr, false, None)?;
+                if !matches!(value.ty, Type::Exception(_)) {
+                    return Err(Diagnostic {
+                        span: expr.span,
+                        message: "`throw` には例外値が必要です".into(),
+                    });
+                }
+                HirStmt::Throw(value)
+            }
+            StmtKind::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.invalidate_writes(body);
+                for catch in catches {
+                    self.invalidate_writes(&catch.body);
+                }
+                if let Some(finally) = finally {
+                    self.invalidate_writes(finally);
+                }
+                let facts = self.facts.borrow().clone();
+                let body = self.block(body)?;
+                let mut seen = Vec::new();
+                let mut hir_catches = Vec::new();
+                for catch in catches {
+                    let kind = match catch.ty.as_ref() {
+                        None => ExceptionKind::Error,
+                        Some(Type::Exception(kind)) => *kind,
+                        _ => {
+                            return Err(Diagnostic {
+                                span: catch.name.span,
+                                message: "`catch` には標準例外型が必要です".into(),
+                            });
+                        }
+                    };
+                    if seen.contains(&kind) || seen.contains(&ExceptionKind::Error) {
+                        return Err(Diagnostic {
+                            span: catch.name.span,
+                            message:
+                                "重複する catch、またはすべてを捕捉する catch の後に節があります"
+                                    .into(),
+                        });
+                    }
+                    seen.push(kind);
+                    self.facts.replace(facts.clone());
+                    self.scopes.push(HashMap::new());
+                    let local = self.declare_local(&catch.name, Type::Exception(kind), true)?;
+                    let body = self.statements(&catch.body)?;
+                    self.scopes.pop();
+                    hir_catches.push(HirCatch { kind, local, body });
+                }
+                self.facts.replace(facts.clone());
+                let finally = if let Some(body) = finally {
+                    self.finally_loops.push(self.loop_depth);
+                    let body = self.block(body)?;
+                    self.finally_loops.pop();
+                    Some(body)
+                } else {
+                    None
+                };
+                self.facts.replace(facts);
+                HirStmt::Try {
+                    body,
+                    catches: hir_catches,
+                    finally,
+                }
+            }
+            StmtKind::Return(value) => {
+                if !self.finally_loops.is_empty() {
+                    return Err(Diagnostic {
+                        span: stmt.span,
+                        message: "`finally` の中で `return` は使えません".into(),
+                    });
+                }
+                let value = match (value, &self.result) {
+                    (None, Type::Void) => None,
+                    (Some(value), ty) if *ty != Type::Void => Some(self.typed(value, ty.clone())?),
+                    _ => {
+                        return Err(Diagnostic {
+                            span: stmt.span,
+                            message: "`return` の値が関数の戻り値宣言と一致しません".into(),
+                        });
+                    }
+                };
+                HirStmt::Return(value)
+            }
+            StmtKind::Print(args) => self.print(args, stmt.span)?,
+            StmtKind::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let test = self.typed(condition, Type::Bool)?;
+                let (yes, no) = self.condition_facts(condition)?;
+                self.facts.replace(yes);
+                let then_body = self.block(then_body)?;
+                let then_facts = self.facts.replace(no);
+                let else_body = self.block(else_body)?;
+                let else_facts = self.facts.borrow().clone();
+                let result = match (
+                    flow::can_fall_through(&then_body),
+                    flow::can_fall_through(&else_body),
+                ) {
+                    (true, true) => optional::intersect(then_facts, &else_facts),
+                    (true, false) => then_facts,
+                    (false, true) => else_facts,
+                    (false, false) => optional::Facts::new(),
+                };
+                self.facts.replace(result);
+                HirStmt::If {
+                    condition: test,
+                    then_body,
+                    else_body,
+                }
+            }
+            StmtKind::While { condition, body } => {
+                self.invalidate_writes(body);
+                let test = self.typed(condition, Type::Bool)?;
+                let (yes, no) = self.condition_facts(condition)?;
+                self.facts.replace(yes);
+                self.loop_exits.push(Vec::new());
+                self.loop_depth += 1;
+                let body = self.block(body)?;
+                self.loop_depth -= 1;
+                let mut exits = self.loop_exits.pop().unwrap();
+                if !matches!(test.kind, HirExprKind::Bool(true)) {
+                    exits.push(no);
+                }
+                let facts = exits
+                    .into_iter()
+                    .reduce(|a, b| optional::intersect(a, &b))
+                    .unwrap_or_default();
+                self.facts.replace(facts);
+                HirStmt::While {
+                    condition: test,
+                    body,
+                }
+            }
+            StmtKind::For {
+                name,
+                start,
+                end,
+                step,
+                body,
+            } => {
+                let start = self.typed(start, Type::Int)?;
+                let end = self.typed(end, Type::Int)?;
+                let step = step
+                    .as_ref()
+                    .map(|step| self.typed(step, Type::Int))
+                    .transpose()?
+                    .unwrap_or(HirExpr {
+                        span: stmt.span,
+                        ty: Type::Int,
+                        kind: HirExprKind::Int(1),
+                    });
+                self.scopes.push(HashMap::new());
+                let local = self.declare_local(name, Type::Int, false)?;
+                self.invalidate_writes(body);
+                let facts = self.facts.borrow().clone();
+                self.loop_exits.push(Vec::new());
+                self.loop_depth += 1;
+                let body = self.statements(body)?;
+                self.loop_depth -= 1;
+                self.loop_exits.pop();
+                self.facts.replace(facts);
+                self.scopes.pop();
+                HirStmt::For {
+                    local,
+                    start,
+                    end,
+                    step,
+                    body,
+                }
+            }
+            StmtKind::ForIn {
+                name,
+                iterable,
+                body,
+            } => {
+                let iterable = self.expression(iterable, false, None)?;
+                let element_type = match &iterable.ty {
+                    Type::Array(element, _) | Type::Set(element) => element.as_ref().clone(),
+                    Type::Bytes => Type::Byte,
+                    _ => {
+                        return Err(Diagnostic {
+                            span: iterable.span,
+                            message: "反復可能な値が必要です".into(),
+                        });
+                    }
+                };
+                self.scopes.push(HashMap::new());
+                let local = self.declare_local(name, element_type.clone(), false)?;
+                self.invalidate_writes(body);
+                let facts = self.facts.borrow().clone();
+                self.loop_exits.push(Vec::new());
+                self.loop_depth += 1;
+                let body = self.statements(body)?;
+                self.loop_depth -= 1;
+                self.loop_exits.pop();
+                self.facts.replace(facts);
+                self.scopes.pop();
+                HirStmt::ForIn {
+                    local,
+                    element_type,
+                    iterable,
+                    body,
+                }
+            }
+            StmtKind::Break => {
+                if self.loop_depth == 0 {
+                    return Err(Diagnostic {
+                        span: stmt.span,
+                        message: "`break` はループ内でのみ使えます".into(),
+                    });
+                }
+                if self
+                    .finally_loops
+                    .last()
+                    .is_some_and(|&depth| self.loop_depth <= depth)
+                {
+                    return Err(Diagnostic {
+                        span: stmt.span,
+                        message: "`finally` の外へ `break` できません".into(),
+                    });
+                }
+                self.loop_exits
+                    .last_mut()
+                    .unwrap()
+                    .push(self.facts.borrow().clone());
+                HirStmt::Break
+            }
+            StmtKind::Select {
+                target,
+                cases,
+                fallback,
+            } => {
+                let target = self.expression(target, false, None)?;
+                if !matches!(
+                    target.ty,
+                    Type::Int
+                        | Type::Byte
+                        | Type::Enum(_)
+                        | Type::String
+                        | Type::Bool
+                        | Type::Float
+                ) {
+                    return Err(Diagnostic {
+                        span: target.span,
+                        message: "`select case` に対応する型が必要です".into(),
+                    });
+                }
+                for case in cases {
+                    self.invalidate_writes(&case.body);
+                }
+                self.invalidate_writes(fallback);
+                let facts = self.facts.borrow().clone();
+                let mut resolved = Vec::with_capacity(cases.len());
+                for case in cases {
+                    let mut candidates = Vec::with_capacity(case.candidates.len());
+                    for candidate in &case.candidates {
+                        let expr = self.expression(candidate, true, None)?;
+                        let mut expr = expr;
+                        promote(&mut expr, &target.ty);
+                        require_type(&expr, &target.ty)?;
+                        candidates.push(evaluate_constant(&expr)?);
+                    }
+                    resolved.push(HirCase {
+                        candidates,
+                        body: self.block(&case.body)?,
+                    });
+                    self.facts.replace(facts.clone());
+                }
+                let fallback = self.block(fallback)?;
+                self.facts.replace(facts);
+                HirStmt::Select {
+                    target,
+                    cases: resolved,
+                    fallback,
+                }
+            }
+        };
+        Ok(Some(statement))
+    }
+
+    fn declare(&mut self, name: &Name, binding: Binding) -> Result<(), Diagnostic> {
+        match self.scopes.last_mut().unwrap().entry(name.text.clone()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(binding);
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err(Diagnostic {
+                span: name.span,
+                message: format!("名前が重複しています: {}", name.text),
+            }),
+        }
+    }
+
+    fn declare_local(
+        &mut self,
+        name: &Name,
+        ty: Type,
+        writable: bool,
+    ) -> Result<LocalId, Diagnostic> {
+        let id = LocalId(self.local_count);
+        self.local_count = self.local_count.checked_add(1).ok_or_else(|| Diagnostic {
+            span: name.span,
+            message: "変数が多すぎます".into(),
+        })?;
+        let managed = ty.is_managed();
+        self.declare(
+            name,
+            Binding {
+                ty,
+                value: BindingValue::Local { id, writable },
+            },
+        )?;
+        if managed {
+            self.managed_locals.push(id);
+        }
+        Ok(id)
+    }
+
+    fn resolve(&self, name: &Name) -> Result<Option<Binding>, Diagnostic> {
+        if let Some(binding) = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name.text))
+        {
+            return Ok(Some(binding.clone()));
+        }
+        self.world.binding(self.module, name)
+    }
+
+    fn initializer(&self, declaration: &Declaration) -> Result<HirExpr, Diagnostic> {
+        let expected = declaration.annotation.as_ref();
+        if let Some(ty) = expected {
+            generics::validate(ty, declaration.name.span)?;
+        }
+        let mut value = self.expression(&declaration.value, declaration.constant, expected)?;
+        if let Some(ty) = expected {
+            promote(&mut value, ty);
+            require_type(&value, ty)?;
+        }
+        if declaration.constant
+            && !matches!(
+                value.ty,
+                Type::Int | Type::Float | Type::Bool | Type::Byte | Type::String | Type::Enum(_)
+            )
+        {
+            return Err(Diagnostic {
+                span: value.span,
+                message: "定数には数値・真偽値・文字列・列挙型の式が必要です".into(),
+            });
+        }
+        if value.ty == Type::Null {
+            return Err(Diagnostic {
+                span: value.span,
+                message: "`null` の型を推論できません。Optional 型を指定してください".into(),
+            });
+        }
+        if value.ty == Type::Void {
+            return Err(Diagnostic {
+                span: value.span,
+                message: "初期化には値が必要です".into(),
+            });
+        }
+        Ok(value)
+    }
+
+    fn typed(&self, expr: &Expr, ty: Type) -> Result<HirExpr, Diagnostic> {
+        let mut value = self.expression(expr, false, Some(&ty))?;
+        promote(&mut value, &ty);
+        require_type(&value, &ty)?;
+        Ok(value)
+    }
+
+    fn expression(
+        &self,
+        expr: &Expr,
+        constant: bool,
+        expected: Option<&Type>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let (kind, ty) = match &expr.kind {
+            ExprKind::Float(value) => (HirExprKind::Int(*value as i64), Type::Float),
+            ExprKind::Int(value) => (HirExprKind::Int(*value), Type::Int),
+            ExprKind::Bool(value) => (HirExprKind::Bool(*value), Type::Bool),
+            ExprKind::Null => (HirExprKind::Int(0), Type::Null),
+            ExprKind::String(value) => {
+                return Ok(collections::literal(
+                    value.as_bytes(),
+                    Type::String,
+                    expr.span,
+                ));
+            }
+            ExprKind::Interpolated(parts) => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                return self.interpolation(parts, expr.span);
+            }
+            ExprKind::Bytes(value) => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                return Ok(collections::literal(value, Type::Bytes, expr.span));
+            }
+            ExprKind::Braces(elements) => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                return self.braces(elements, expected, expr.span);
+            }
+            ExprKind::Array(elements) => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                return self.array_literal(elements, expected, expr.span);
+            }
+            ExprKind::Index {
+                target, indices, ..
+            } => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                let (target, mut indices, ty) = self.index(target, indices)?;
+                let op = if target.ty == Type::Standard(xb_abi::standard::PublicType::Json) {
+                    if indices[0].ty == Type::Int {
+                        Operation::JsonGetIndex
+                    } else {
+                        Operation::JsonGetKey
+                    }
+                } else {
+                    Operation::Get
+                };
+                indices.insert(0, target);
+                return Ok(collections::builtin(op, indices, ty, expr.span));
+            }
+            ExprKind::Name(name) => {
+                if constant
+                    && (self.world.is_global(self.module, name)
+                        && !self
+                            .scopes
+                            .iter()
+                            .any(|scope| scope.contains_key(&name.text)))
+                {
+                    return Err(non_constant(name.span));
+                }
+                if let Some(binding) = self.resolve(name)? {
+                    if constant && !matches!(binding.value, BindingValue::Constant(_)) {
+                        return Err(non_constant(name.span));
+                    }
+                    return Ok(self.resolved_value(binding, expr.span, expected));
+                } else {
+                    self.function_value(None, name, expected, constant)?
+                }
+            }
+            ExprKind::Member { target, name } => {
+                if let ExprKind::Name(qualifier) = &target.kind
+                    && self.resolve(qualifier)?.is_none()
+                {
+                    if let Some(module) = self.world.standard_module(self.module, qualifier)
+                        && let Some((ty, value)) = module.constant(&name.text)
+                    {
+                        return Ok(HirExpr {
+                            span: expr.span,
+                            ty: standard::language_type(ty),
+                            kind: HirExprKind::Int(value),
+                        });
+                    }
+                    if self.world.is_import(self.module, qualifier) {
+                        let (kind, ty) =
+                            self.function_value(Some(qualifier), name, expected, constant)?;
+                        return Ok(HirExpr {
+                            span: expr.span,
+                            ty,
+                            kind,
+                        });
+                    }
+                    if let Some(Type::Enum(id)) = self.world.named_type(self.module, qualifier) {
+                        let value = self.world.enum_value(id, name)?;
+                        return Ok(HirExpr {
+                            span: expr.span,
+                            ty: Type::Enum(id.clone()),
+                            kind: HirExprKind::Int(value),
+                        });
+                    }
+                }
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                let (target, field, ty) = self.field(target, name, false)?;
+                return Ok(collections::builtin(
+                    Operation::GetField,
+                    vec![target, collections::integer(field as i64, name.span)],
+                    ty,
+                    expr.span,
+                ));
+            }
+            ExprKind::Call { target, args } => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                return self.call(target, args, expr.span, expected);
+            }
+            ExprKind::Unary(op, operand) => {
+                let mut operand = self.expression(operand, constant, None)?;
+                let ty = match op {
+                    UnaryOp::Positive | UnaryOp::Negate if operand.ty == Type::Float => Type::Float,
+                    UnaryOp::Positive | UnaryOp::Negate | UnaryOp::BitNot => Type::Int,
+                    UnaryOp::Not => Type::Bool,
+                };
+                promote(&mut operand, &ty);
+                require_type(&operand, &ty)?;
+                if *op == UnaryOp::Positive {
+                    return Ok(operand);
+                }
+                if *op == UnaryOp::BitNot {
+                    return Ok(collections::builtin(
+                        Operation::BitNot,
+                        vec![operand],
+                        ty,
+                        expr.span,
+                    ));
+                }
+                if ty == Type::Float {
+                    return Ok(collections::builtin(
+                        Operation::FloatNegate,
+                        vec![operand],
+                        ty,
+                        expr.span,
+                    ));
+                }
+                (HirExprKind::Unary(*op, Box::new(operand)), ty)
+            }
+            ExprKind::Binary(op, lhs, rhs) => {
+                return self.binary_expr(*op, lhs, rhs, expr.span, constant);
+            }
+        };
+        Ok(HirExpr {
+            span: expr.span,
+            ty,
+            kind,
+        })
+    }
+
+    fn is_generic_target(&self, target: &Expr) -> Result<bool, Diagnostic> {
+        let (qualifier, name) = match &target.kind {
+            ExprKind::Name(name) if self.resolve(name)?.is_none() => (None, name),
+            ExprKind::Member { target, name } => match &target.kind {
+                ExprKind::Name(module)
+                    if self.resolve(module)?.is_none()
+                        && self.world.is_import(self.module, module) =>
+                {
+                    (Some(module), name)
+                }
+                _ => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+        if qualifier.is_some_and(|module| {
+            self.world.standard_module(self.module, module) == Some(xb_abi::standard::Module::Test)
+        }) {
+            return Ok(matches!(
+                name.text.as_str(),
+                "assert" | "assert_equal" | "assert_throws"
+            ));
+        }
+        Ok(self
+            .world
+            .type_named(self.module, qualifier, name)
+            .is_some_and(|ty| matches!(ty, Type::Struct(id) if self.world.struct_arity(&id) != 0))
+            || self
+                .world
+                .candidates(self.module, qualifier, name)
+                .ok()
+                .is_some_and(|mut group| {
+                    group.any(|function| !function.ast.type_params.is_empty())
+                }))
+    }
+
+    fn function_value(
+        &self,
+        qualifier: Option<&Name>,
+        name: &Name,
+        expected: Option<&Type>,
+        constant: bool,
+    ) -> Result<(HirExprKind, Type), Diagnostic> {
+        let functions = self.world.candidates(self.module, qualifier, name)?;
+        if constant {
+            return Err(non_constant(name.span));
+        }
+        let mut matching = functions.filter(|function| {
+            function.ast.type_params.is_empty() && expected.is_none_or(|ty| function.ty() == *ty)
+        });
+        let function = matching.next().ok_or_else(|| Diagnostic {
+            span: name.span,
+            message: format!("指定された型に一致する関数がありません: {}", name.text),
+        })?;
+        if matching.next().is_some() {
+            return Err(ambiguous(name.span));
+        }
+        Ok((HirExprKind::Function(function.id), function.ty()))
+    }
+
+    fn call(
+        &self,
+        target: &Expr,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let (base, explicit) = match &target.kind {
+            ExprKind::Index {
+                target, type_args, ..
+            } if self.is_generic_target(target)? => {
+                let args = type_args.as_ref().ok_or_else(|| Diagnostic {
+                    span,
+                    message: "角括弧には型引数が必要です".into(),
+                })?;
+                let args = args
+                    .iter()
+                    .map(|ty| {
+                        self.world
+                            .type_argument(self.module, ty, &self.type_arguments, span)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (target.as_ref(), Some(args))
+            }
+            _ => (target, None),
+        };
+        let named = match &base.kind {
+            ExprKind::Name(name) if self.resolve(name)?.is_none() => Some((None, name)),
+            ExprKind::Member { target, name } => {
+                if let ExprKind::Name(module) = &target.kind
+                    && self.resolve(module)?.is_none()
+                    && self.world.is_import(self.module, module)
+                {
+                    Some((Some(module), name))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let (callee, args, ty) = if let Some((module, name)) = named {
+            if let Some(module) = module
+                && let Some(standard) = self.world.standard_module(self.module, module)
+            {
+                if standard == xb_abi::standard::Module::Test {
+                    return self.test_call(name, args, explicit.as_deref(), span);
+                }
+                if explicit.is_some() {
+                    return Err(Diagnostic {
+                        span,
+                        message: "標準関数に型引数は指定できません".into(),
+                    });
+                }
+                return self.standard_call(standard, name, args, span);
+            }
+            if module.is_none()
+                && let Some(kind) = ExceptionKind::named(&name.text)
+            {
+                let [message] = args else {
+                    return Err(Diagnostic {
+                        span,
+                        message: "例外の生成には文字列が1つ必要です".into(),
+                    });
+                };
+                let message = self.typed(message, Type::String)?;
+                return Ok(collections::builtin(
+                    Operation::ExceptionNew,
+                    vec![collections::integer(kind as i64, span), message],
+                    Type::Exception(kind),
+                    span,
+                ));
+            }
+            if let Some(Type::Struct(mut id)) = self.world.type_named(self.module, module, name) {
+                let supplied = explicit.as_deref().unwrap_or(&id.arguments);
+                if self.world.struct_arity(&id) != supplied.len() {
+                    return Err(Diagnostic {
+                        span,
+                        message: "構造体の型引数を指定してください".into(),
+                    });
+                }
+                id.arguments = supplied.to_vec();
+                let fields = self.world.fields(&id);
+                if fields.len() != args.len() {
+                    return Err(Diagnostic {
+                        span,
+                        message: "構造体のすべてのフィールドを指定してください".into(),
+                    });
+                }
+                let mut resolved = Vec::with_capacity(fields.len() * 2);
+                for ((_, ty), expr) in fields.iter().zip(args) {
+                    generics::validate(ty, expr.span)?;
+                    resolved.push(collections::integer(ty.storage_kind(), expr.span));
+                    resolved.push(self.typed(expr, ty.clone())?);
+                }
+                return Ok(collections::builtin(
+                    Operation::StructLiteral,
+                    resolved,
+                    Type::Struct(id.clone()),
+                    span,
+                ));
+            }
+            if module.is_none() && !self.world.has_function(self.module, name) {
+                if name.text == "format" {
+                    return self.format_call(args, span);
+                }
+                if let Some(builtin) = self.standard_builtin(name, args, span)? {
+                    return Ok(builtin);
+                }
+                if let Some(builtin) = self.collection_builtin(name, args, span, expected)? {
+                    return Ok(builtin);
+                }
+            }
+            let mut candidates = self
+                .world
+                .candidates(self.module, module, name)?
+                .filter(|function| {
+                    (function.required..=function.ast.params.len()).contains(&args.len())
+                })
+                .peekable();
+            let Some(first) = candidates.next() else {
+                return Err(Diagnostic {
+                    span,
+                    message: "引数の個数に一致する関数がありません".into(),
+                });
+            };
+            let check = |function: &project::DeclaredFunction<'_>| {
+                let inferred = if let Some(types) = &explicit {
+                    types.clone()
+                } else if function.ast.type_params.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut slots = vec![None; function.ast.type_params.len()];
+                    for (parameter, arg) in function.ast.params.iter().zip(args) {
+                        let value = self.expression(arg, false, None)?;
+                        if !generics::fill(&parameter.ty, &value.ty, &mut slots) {
+                            return Err(Diagnostic {
+                                span: arg.span,
+                                message: "型引数の推論が一致しません".into(),
+                            });
+                        }
+                    }
+                    slots
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Diagnostic {
+                            span,
+                            message: "型引数を推論できません".into(),
+                        })?
+                };
+                if inferred.len() != function.ast.type_params.len() {
+                    return Err(Diagnostic {
+                        span,
+                        message: "型引数の個数が不正です".into(),
+                    });
+                }
+                let mut values = Vec::with_capacity(args.len());
+                let mut converted = Vec::with_capacity(args.len());
+                for (parameter, arg) in function.ast.params.iter().zip(args) {
+                    let ty = generics::substitute(&parameter.ty, &inferred);
+                    generics::validate(&ty, arg.span)?;
+                    let mut value = self.expression(arg, false, Some(&ty))?;
+                    converted.push(value.ty != ty);
+                    promote(&mut value, &ty);
+                    require_type(&value, &ty)?;
+                    values.push(value);
+                }
+                Ok::<_, Diagnostic>((values, converted, inferred))
+            };
+            let (function, arguments, inferred) = if candidates.peek().is_none() {
+                let (values, _, inferred) = check(first)?;
+                (first, values, inferred)
+            } else {
+                let mut matching: Vec<_> = std::iter::once(first)
+                    .chain(candidates)
+                    .filter_map(|function| {
+                        check(function)
+                            .ok()
+                            .map(|(values, ranks, inferred)| (function, values, ranks, inferred))
+                    })
+                    .collect();
+                let mut best =
+                    matching
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, (function, _, ranks, _))| {
+                            !matching.iter().enumerate().any(
+                                |(other_index, (other, _, other_ranks, _))| {
+                                    other_index != *index
+                                        && preferred(
+                                            other_ranks,
+                                            other.ast.params.len(),
+                                            ranks,
+                                            function.ast.params.len(),
+                                        )
+                                },
+                            )
+                        });
+                let (index, _) = best.next().ok_or_else(|| Diagnostic {
+                    span,
+                    message: "引数の型に一致する関数がありません".into(),
+                })?;
+                if best.next().is_some() {
+                    return Err(ambiguous(target.span));
+                }
+                let (function, arguments, _, inferred) = matching.swap_remove(index);
+                (function, arguments, inferred)
+            };
+            let result = generics::substitute(&function.result(), &inferred);
+            generics::validate(&result, span)?;
+            let id = if inferred.is_empty() {
+                function.call_id(args.len())
+            } else {
+                self.world
+                    .instantiate(function, inferred, args.len(), span)?
+            };
+            (Callee::Direct(id), arguments, result)
+        } else {
+            let value = self.expression(target, false, None)?;
+            let Type::Function(params, result) = &value.ty else {
+                return Err(Diagnostic {
+                    span: target.span,
+                    message: "呼び出しには関数が必要です".into(),
+                });
+            };
+            if args.len() != params.len() {
+                return Err(Diagnostic {
+                    span,
+                    message: "関数値の呼び出しにはすべての引数が必要です".into(),
+                });
+            }
+            let arguments = params
+                .iter()
+                .zip(args)
+                .map(|(ty, arg)| self.typed(arg, ty.clone()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let ty = result.as_deref().cloned().unwrap_or(Type::Void);
+            (Callee::Indirect(Box::new(value)), arguments, ty)
+        };
+        Ok(HirExpr {
+            span,
+            ty,
+            kind: HirExprKind::Call { callee, args },
+        })
+    }
+}
+
+fn preferred(lhs: &[bool], lhs_arity: usize, rhs: &[bool], rhs_arity: usize) -> bool {
+    if lhs == rhs {
+        return lhs_arity < rhs_arity;
+    }
+    lhs.iter().zip(rhs).all(|(&lhs, &rhs)| !lhs || rhs)
+}
+
+fn unknown(name: &Name) -> Diagnostic {
+    Diagnostic {
+        span: name.span,
+        message: format!("未定義の名前です: {}", name.text),
+    }
+}
+
+fn ambiguous(span: Span) -> Diagnostic {
+    Diagnostic {
+        span,
+        message: "オーバーロードの解決が曖昧です".into(),
+    }
+}
+
+fn non_constant(span: Span) -> Diagnostic {
+    Diagnostic {
+        span,
+        message: "定数式には変数や関数を使えません".into(),
+    }
+}
+
+fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
+    if expr.ty != *ty {
+        return Err(Diagnostic {
+            span: expr.span,
+            message: format!("`{ty}` 型の式が必要です"),
+        });
+    }
+    Ok(())
+}
+
+fn promote(value: &mut HirExpr, expected: &Type) {
+    if *expected == Type::Float && matches!(value.ty, Type::Int | Type::Byte) {
+        if let HirExprKind::Int(number) = value.kind {
+            value.ty = Type::Float;
+            value.kind = HirExprKind::Int((number as f64).to_bits() as i64);
+        } else {
+            let span = value.span;
+            let operand = std::mem::replace(value, collections::integer(0, span));
+            *value = collections::builtin(Operation::IntToFloat, vec![operand], Type::Float, span);
+        }
+        return;
+    }
+    if *expected == Type::Exception(ExceptionKind::Error) && matches!(value.ty, Type::Exception(_))
+    {
+        value.ty = expected.clone();
+        return;
+    }
+    if let Type::Optional(inner) = expected {
+        if matches!(value.ty, Type::Optional(_)) {
+            return;
+        }
+        optional::promote_optional(value, inner);
+        return;
+    }
+    if (value.ty == Type::Byte && *expected == Type::Int)
+        || (value.ty == Type::Int
+            && *expected == Type::Byte
+            && matches!(value.kind, HirExprKind::Int(n) if u8::try_from(n).is_ok()))
+    {
+        value.ty = expected.clone();
+    }
+}
+
+fn binary(
+    op: BinaryOp,
+    mut lhs: HirExpr,
+    mut rhs: HirExpr,
+    span: Span,
+) -> Result<HirExpr, Diagnostic> {
+    if lhs.ty == Type::String && rhs.ty == Type::String {
+        let operation = match op {
+            BinaryOp::Add => Some((Operation::Concat, Type::String)),
+            BinaryOp::Compare(Comparison::Equal) => Some((Operation::TextEqual, Type::Bool)),
+            BinaryOp::Compare(Comparison::NotEqual) => Some((Operation::TextNotEqual, Type::Bool)),
+            _ => None,
+        };
+        if let Some((op, ty)) = operation {
+            return Ok(collections::builtin(op, vec![lhs, rhs], ty, span));
+        }
+    }
+    use xb_abi::standard::PublicType::{DateTime, Duration};
+    let date_operation = match (op, &lhs.ty, &rhs.ty) {
+        (BinaryOp::Add, Type::Standard(DateTime), Type::Standard(Duration)) => {
+            Some((Operation::DateAddDuration, DateTime))
+        }
+        (BinaryOp::Subtract, Type::Standard(DateTime), Type::Standard(Duration)) => {
+            Some((Operation::DateSubtractDuration, DateTime))
+        }
+        (BinaryOp::Subtract, Type::Standard(DateTime), Type::Standard(DateTime)) => {
+            Some((Operation::DateDifference, Duration))
+        }
+        (BinaryOp::Add, Type::Standard(Duration), Type::Standard(Duration)) => {
+            Some((Operation::DurationAdd, Duration))
+        }
+        (BinaryOp::Subtract, Type::Standard(Duration), Type::Standard(Duration)) => {
+            Some((Operation::DurationSubtract, Duration))
+        }
+        _ => None,
+    };
+    if let Some((operation, ty)) = date_operation {
+        return Ok(collections::builtin(
+            operation,
+            vec![lhs, rhs],
+            Type::Standard(ty),
+            span,
+        ));
+    }
+    if let Some(operation) = numeric_binary(op) {
+        let float = op == BinaryOp::Divide
+            || (!matches!(
+                op,
+                BinaryOp::IntegerDivide
+                    | BinaryOp::Remainder
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+            ) && (lhs.ty == Type::Float || rhs.ty == Type::Float));
+        if float || !matches!(op, BinaryOp::Add | BinaryOp::Compare(_)) {
+            let operand_type = if float { Type::Float } else { Type::Int };
+            promote(&mut lhs, &operand_type);
+            promote(&mut rhs, &operand_type);
+            require_type(&lhs, &operand_type)?;
+            require_type(&rhs, &operand_type)?;
+            let ty = if matches!(op, BinaryOp::Compare(_)) {
+                Type::Bool
+            } else {
+                operand_type
+            };
+            return Ok(collections::builtin(
+                Operation::Numeric,
+                vec![
+                    collections::integer(operation as i64, span),
+                    collections::integer(float.into(), span),
+                    lhs,
+                    rhs,
+                ],
+                ty,
+                span,
+            ));
+        }
+    }
+    let (operand_type, ty) = match op {
+        BinaryOp::Add => (Type::Int, Type::Int),
+        BinaryOp::And | BinaryOp::Or => (Type::Bool, Type::Bool),
+        BinaryOp::Coalesce => unreachable!("coalesce is typed separately"),
+        BinaryOp::Compare(Comparison::Equal | Comparison::NotEqual)
+            if matches!(lhs.ty, Type::Bool | Type::Enum(_)) =>
+        {
+            (lhs.ty.clone(), Type::Bool)
+        }
+        BinaryOp::Compare(_) => (Type::Int, Type::Bool),
+        _ => unreachable!("numeric operator is resolved above"),
+    };
+    promote(&mut lhs, &operand_type);
+    promote(&mut rhs, &operand_type);
+    require_type(&lhs, &operand_type)?;
+    require_type(&rhs, &operand_type)?;
+    Ok(HirExpr {
+        span,
+        ty,
+        kind: HirExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+    })
+}
+
+fn compound_operator(
+    op: Option<BinaryOp>,
+    ty: &Type,
+    span: Span,
+) -> Result<Option<xb_abi::numeric::Binary>, Diagnostic> {
+    if let Some(op) = op {
+        match (op, ty) {
+            (BinaryOp::Add, Type::String) | (_, Type::Float) => {}
+            (op, Type::Int) if op != BinaryOp::Divide => {}
+            _ => {
+                return Err(Diagnostic {
+                    span,
+                    message: format!("型 `{ty}` に対応する複合代入が必要です"),
+                });
+            }
+        }
+    }
+    Ok(op.and_then(numeric_binary))
+}
+
+fn numeric_binary(op: BinaryOp) -> Option<xb_abi::numeric::Binary> {
+    use xb_abi::numeric::Binary;
+    Some(match op {
+        BinaryOp::Add => Binary::Add,
+        BinaryOp::Subtract => Binary::Subtract,
+        BinaryOp::Multiply => Binary::Multiply,
+        BinaryOp::Divide => Binary::Divide,
+        BinaryOp::IntegerDivide => Binary::IntegerDivide,
+        BinaryOp::Remainder => Binary::Remainder,
+        BinaryOp::Power => Binary::Power,
+        BinaryOp::BitAnd => Binary::BitAnd,
+        BinaryOp::BitOr => Binary::BitOr,
+        BinaryOp::BitXor => Binary::BitXor,
+        BinaryOp::ShiftLeft => Binary::ShiftLeft,
+        BinaryOp::ShiftRight => Binary::ShiftRight,
+        BinaryOp::Compare(Comparison::Equal) => Binary::Equal,
+        BinaryOp::Compare(Comparison::NotEqual) => Binary::NotEqual,
+        BinaryOp::Compare(Comparison::Less) => Binary::Less,
+        BinaryOp::Compare(Comparison::LessEqual) => Binary::LessEqual,
+        BinaryOp::Compare(Comparison::Greater) => Binary::Greater,
+        BinaryOp::Compare(Comparison::GreaterEqual) => Binary::GreaterEqual,
+        _ => return None,
+    })
+}
+
+fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
+    let overflow = || Diagnostic {
+        span: expr.span,
+        message: "定数式が int の範囲を超えています".into(),
+    };
+    let word = |expr| match evaluate_constant(expr)? {
+        ConstantValue::Word(word) => Ok(word),
+        _ => Err(non_constant(expr.span)),
+    };
+    match &expr.kind {
+        HirExprKind::Int(value) => Ok(ConstantValue::Word(*value)),
+        HirExprKind::Bool(value) => Ok(ConstantValue::Word((*value).into())),
+        HirExprKind::Unary(UnaryOp::Not, operand) => {
+            Ok(ConstantValue::Word((word(operand)? == 0).into()))
+        }
+        HirExprKind::Binary(op, lhs, rhs) if matches!(op, BinaryOp::And | BinaryOp::Or) => {
+            let lhs = word(lhs)? != 0;
+            let result = if *op == BinaryOp::And {
+                lhs && word(rhs)? != 0
+            } else {
+                lhs || word(rhs)? != 0
+            };
+            Ok(ConstantValue::Word(result.into()))
+        }
+        HirExprKind::Binary(BinaryOp::Compare(comparison), lhs, rhs) => {
+            let op = numeric_binary(BinaryOp::Compare(*comparison)).unwrap();
+            Ok(ConstantValue::Word(
+                op.evaluate(false, word(lhs)?, word(rhs)?)
+                    .map_err(|_| overflow())?,
+            ))
+        }
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::BitNot),
+            args,
+        } => Ok(ConstantValue::Word(!word(&args[0])?)),
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::FloatNegate),
+            args,
+        } => Ok(ConstantValue::Word(word(&args[0])? ^ i64::MIN)),
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::IntToFloat),
+            args,
+        } => Ok(ConstantValue::Word(
+            (word(&args[0])? as f64).to_bits() as i64
+        )),
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::Numeric),
+            args,
+        } => {
+            let op = xb_abi::numeric::Binary::from_word(word(&args[0])?).unwrap();
+            let value = op
+                .evaluate(word(&args[1])? != 0, word(&args[2])?, word(&args[3])?)
+                .map_err(|error| match error {
+                    xb_abi::ZERO_DIVISION => Diagnostic {
+                        span: expr.span,
+                        message: "定数式でゼロ除算が発生しました".into(),
+                    },
+                    xb_abi::VALUE_ERROR => Diagnostic {
+                        span: expr.span,
+                        message: "定数式の整数演算に範囲外の値を使っています".into(),
+                    },
+                    _ => overflow(),
+                })?;
+            Ok(ConstantValue::Word(value))
+        }
+        HirExprKind::Data(bytes) if expr.ty == Type::String => {
+            Ok(ConstantValue::Text(bytes.clone()))
+        }
+        HirExprKind::Unary(UnaryOp::Negate, operand) => {
+            let ConstantValue::Word(value) = evaluate_constant(operand)? else {
+                return Err(non_constant(expr.span));
+            };
+            Ok(ConstantValue::Word(
+                value.checked_neg().ok_or_else(overflow)?,
+            ))
+        }
+        HirExprKind::Binary(BinaryOp::Add, lhs, rhs) => {
+            let (ConstantValue::Word(lhs), ConstantValue::Word(rhs)) =
+                (evaluate_constant(lhs)?, evaluate_constant(rhs)?)
+            else {
+                return Err(non_constant(expr.span));
+            };
+            Ok(ConstantValue::Word(
+                lhs.checked_add(rhs).ok_or_else(overflow)?,
+            ))
+        }
+        HirExprKind::Call {
+            callee: Callee::Builtin(op @ (Operation::TextEqual | Operation::TextNotEqual)),
+            args,
+        } => {
+            let (ConstantValue::Text(left), ConstantValue::Text(right)) =
+                (evaluate_constant(&args[0])?, evaluate_constant(&args[1])?)
+            else {
+                return Err(non_constant(expr.span));
+            };
+            Ok(ConstantValue::Word(i64::from(
+                (left == right) == (*op == Operation::TextEqual),
+            )))
+        }
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::Concat),
+            args,
+        } => {
+            let (ConstantValue::Text(mut left), ConstantValue::Text(right)) =
+                (evaluate_constant(&args[0])?, evaluate_constant(&args[1])?)
+            else {
+                return Err(non_constant(expr.span));
+            };
+            left.extend_from_slice(&right);
+            Ok(ConstantValue::Text(left))
+        }
+        _ => Err(non_constant(expr.span)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_preceding_locals() {
+        let ast =
+            xb_syntax::parse("func main()\nlet a: int = 4\nlet b = a\nprint(b)\nendfunc").unwrap();
+        let hir = analyze(&ast).unwrap();
+        let main = &hir.functions[0];
+        assert_eq!(main.local_count, 2);
+        let HirStmt::Print(expr) = &main.statements[2] else {
+            panic!("expected print")
+        };
+        assert!(matches!(expr.kind, HirExprKind::Local(LocalId(1))));
+        assert_eq!(expr.ty, Type::Int);
+    }
+
+    #[test]
+    fn rejects_invalid_function_interfaces_and_calls() {
+        let main = "func main()\nendfunc\n";
+        for (source, expected) in [
+            ("func main(argument: int)\nendfunc".to_owned(), "引数と戻り値のない"),
+            (format!("{main}func empty() -> int\nendfunc"), "値を返さず"),
+            (format!("{main}func conditional(x: bool) -> int\nif x then\nreturn 1\nendif\nendfunc"), "値を返さず"),
+            (format!("{main}func wrong() -> bool\nreturn 1\nendfunc"), "bool"),
+            (format!("{main}func wrong()\nreturn 1\nendfunc"), "戻り値宣言"),
+            (format!("{main}func f(x: int = 1, y: int)\nendfunc"), "末尾"),
+            (format!("{main}func f(x: int = y, y: int = 1)\nendfunc"), "未定義"),
+            (format!("{main}func f(x: int)\nendfunc\nfunc f(x: int) -> int\nreturn x\nendfunc"), "重複"),
+            ("func main()\nf(true)\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "int"),
+            ("func main()\nf()\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "個数"),
+            ("func main()\nf(1)\nendfunc\nfunc f(x: int, y: int = 0)\nendfunc\nfunc f(x: int, y: bool = false)\nendfunc".to_owned(), "曖昧"),
+            ("func main()\nlet op = f\nop()\nendfunc\nfunc f(x: int = 1)\nendfunc".to_owned(), "すべての引数"),
+            ("func main()\nlet op: func(bool) = f\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "一致する関数"),
+        ] {
+            let ast = xb_syntax::parse(&source).unwrap();
+            let error = analyze(&ast).unwrap_err();
+            assert!(error.message.contains(expected), "{source}: {error:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_names_types_and_control_flow() {
+        for (body, expected, marked) in [
+            ("let a: int = a", "未定義", "a"),
+            ("print(a)\nlet a: int = 5", "未定義", "a"),
+            ("let a: int = 4\nlet a: int = 5", "重複", "a"),
+            ("if 1 then\nendif", "bool", "1"),
+            ("let a = false and 10", "bool", "10"),
+            ("break", "ループ", "break"),
+            ("for a = 1 to 2\na += 1\nnext", "読み取り専用", "a"),
+            ("const a = 4\na = 5", "読み取り専用", "a"),
+            ("if true then\nlet a = 5\nendif\nprint(a)", "未定義", "a"),
+            ("let a = 1\nselect case a\ncase a\nendselect", "定数式", "a"),
+            (
+                "const a = 9223372036854775807 + 1",
+                "範囲",
+                "9223372036854775807 + 1",
+            ),
+        ] {
+            let source = format!("func main()\n{body}\nendfunc");
+            let error = analyze(&xb_syntax::parse(&source).unwrap()).unwrap_err();
+            assert!(error.message.contains(expected), "{error:?}");
+            assert_eq!(&source[error.span.start..error.span.end], marked);
+        }
+    }
+}

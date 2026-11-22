@@ -1,0 +1,44 @@
+' Optional の値、右結合と短絡評価、絞り込み、辞書の欠損を検証する。
+func fail() -> int
+    return 9223372036854775807 + 1
+endfunc
+
+func narrowed(value: int?) -> int
+    if value == null then
+        return 4
+    endif
+    return value + 1
+endfunc
+
+func main()
+    let zero: int? = 0
+    let flag: bool? = false
+    let missing: int? = null
+    print(zero, flag, missing)
+    print(zero ?? fail(), flag ?? true, missing ?? zero ?? fail())
+    print(narrowed(zero), narrowed(missing))
+    if zero != null and zero >= 0 then
+        print(zero + 2)
+    endif
+    let first: string? = "same"
+    let last: string? = "same"
+    print(first == last, first != null)
+    let text: string? = null
+    print(text ?? "fallback")
+    let entries: dict[string, int?] = {"null": null, "zero": 0}
+    print(get(entries, "null") == null, get(entries, "missing") == null)
+    print(contains(entries, "null"), contains(entries, "missing"))
+    print(get(entries, "zero") ?? 5)
+    let nested: int?[] = [null, 8]
+    print(nested[0] ?? 7, nested[1] ?? 0)
+    let optional_array: int[]? = [13]
+    print(len(optional_array ?? []))
+    let loop_value: int? = 9
+    while true
+        if loop_value != null then
+            break
+        endif
+        loop_value = 9
+    endwhile
+    print(loop_value + 1)
+endfunc

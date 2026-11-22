@@ -1,0 +1,21 @@
+' 共通の依存先の初期化、デフォルト式の名前解決、出力先に指定された場合の上書き防止を確認する。
+const BASE = 10
+let count = announce(BASE)
+
+func announce(n: int) -> int
+    print(n)
+    return n
+endfunc
+
+pub func next_number() -> int
+    count += 1
+    return count
+endfunc
+
+pub func sum(a: int, b: int = announce(a + BASE), c: int = announce(b + 1)) -> int
+    return a + b + c
+endfunc
+
+func private() -> int
+    return 99
+endfunc

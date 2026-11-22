@@ -1,0 +1,21 @@
+' 終了要求が catch を経由せず finally を実行し、指定コードで終了することを検証する。
+import system
+
+func leave()
+    try
+        system.exit(23)
+    catch e
+        print("wrong catch")
+    finally
+        print("inner")
+    endtry
+endfunc
+
+func main()
+    try
+        leave()
+        print("wrong continuation")
+    finally
+        print("outer")
+    endtry
+endfunc

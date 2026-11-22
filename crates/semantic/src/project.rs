@@ -1,0 +1,815 @@
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashSet,
+};
+
+use xb_syntax::{Function, Item, Nominal};
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleId(pub usize);
+
+impl ModuleId {
+    pub fn for_standard(module: xb_abi::standard::Module) -> Self {
+        Self(usize::MAX - module as usize)
+    }
+
+    pub(super) fn standard(self) -> Option<xb_abi::standard::Module> {
+        xb_abi::standard::Module::ALL
+            .get(usize::MAX - self.0)
+            .copied()
+    }
+}
+
+pub struct Module<'a> {
+    pub program: &'a Program,
+    pub imports: HashMap<String, ModuleId>,
+}
+
+#[derive(Debug)]
+pub struct ProjectDiagnostic {
+    pub module: ModuleId,
+    pub diagnostic: Diagnostic,
+}
+
+pub fn analyze_project(
+    modules: &[Module<'_>],
+    initialization_order: &[ModuleId],
+) -> Result<HirProgram, ProjectDiagnostic> {
+    let programs = types::resolve(modules)?;
+    let resolved: Vec<_> = modules
+        .iter()
+        .zip(&programs)
+        .map(|(module, program)| Module {
+            program,
+            imports: module.imports.clone(),
+        })
+        .collect();
+    World::new(&resolved)?.lower(initialization_order)
+}
+
+enum Symbol {
+    Functions(Vec<usize>),
+    Global(GlobalId),
+    Constant(usize),
+}
+
+struct Namespace<'a> {
+    imports: HashMap<String, ModuleId>,
+    symbols: HashMap<&'a str, Symbol>,
+    types: HashMap<&'a str, Type>,
+    public_types: HashSet<&'a str>,
+    globals: Vec<GlobalId>,
+    constants: Vec<usize>,
+}
+
+struct DeclaredGlobal<'a> {
+    ast: &'a Declaration,
+    ty: OnceCell<Type>,
+    inferring: Cell<bool>,
+}
+
+struct Constant<'a> {
+    ast: &'a Declaration,
+    value: OnceCell<(Type, ConstantValue)>,
+}
+
+pub(super) struct DeclaredFunction<'a> {
+    pub(super) ast: &'a Function,
+    pub(super) id: FunctionId,
+    pub(super) required: usize,
+    module: ModuleId,
+    first_default: usize,
+    applied: Vec<Type>,
+}
+
+impl DeclaredFunction<'_> {
+    pub(super) fn ty(&self) -> Type {
+        Type::Function(
+            self.ast.params.iter().map(|p| p.ty.clone()).collect(),
+            self.ast.result.clone().map(Box::new),
+        )
+    }
+
+    pub(super) fn result(&self) -> Type {
+        self.ast.result.clone().unwrap_or(Type::Void)
+    }
+
+    pub(super) fn call_id(&self, arity: usize) -> FunctionId {
+        if arity == self.ast.params.len() {
+            self.id
+        } else {
+            FunctionId(self.first_default + arity - self.required)
+        }
+    }
+}
+
+pub(super) struct World<'a> {
+    modules: Vec<Namespace<'a>>,
+    functions: Vec<DeclaredFunction<'a>>,
+    globals: Vec<DeclaredGlobal<'a>>,
+    constants: Vec<Constant<'a>>,
+    main: FunctionId,
+    structs: HashMap<(usize, usize), (&'a [(Name, Type)], usize)>,
+    instances: RefCell<generics::Instances>,
+    enums: HashMap<(usize, usize), HashMap<String, i64>>,
+}
+
+impl<'a> World<'a> {
+    fn new(modules: &[Module<'a>]) -> Result<Self, ProjectDiagnostic> {
+        let mut world = Self {
+            modules: Vec::new(),
+            functions: Vec::new(),
+            globals: Vec::new(),
+            constants: Vec::new(),
+            main: FunctionId(0),
+            structs: HashMap::new(),
+            instances: RefCell::default(),
+            enums: HashMap::new(),
+        };
+        let mut main = None;
+        let mut concrete_count = 0;
+        for (index, input) in modules.iter().enumerate() {
+            let module = ModuleId(index);
+            let mut namespace = Namespace {
+                imports: input.imports.clone(),
+                symbols: HashMap::new(),
+                types: HashMap::new(),
+                public_types: HashSet::new(),
+                globals: Vec::new(),
+                constants: Vec::new(),
+            };
+            for (item_index, item) in input.program.items.iter().enumerate() {
+                match item {
+                    Item::Alias { name, ty, public } => {
+                        if *public {
+                            namespace.public_types.insert(&name.text);
+                        }
+                        namespace.types.insert(&name.text, ty.clone());
+                    }
+                    Item::Struct {
+                        name,
+                        fields,
+                        type_params,
+                        public,
+                    } => {
+                        if *public {
+                            namespace.public_types.insert(&name.text);
+                        }
+                        let id = Nominal {
+                            module: index,
+                            item: item_index,
+                            arguments: Vec::new(),
+                            name: name.text.clone(),
+                        };
+                        namespace.types.insert(&name.text, Type::Struct(id));
+                        world
+                            .structs
+                            .insert((index, item_index), (fields, type_params.len()));
+                    }
+                    Item::Enum { name, members } => {
+                        let id = Nominal {
+                            module: index,
+                            item: item_index,
+                            arguments: Vec::new(),
+                            name: name.text.clone(),
+                        };
+                        namespace.types.insert(&name.text, Type::Enum(id));
+                        let values = types::enum_members(members)
+                            .map_err(|diagnostic| ProjectDiagnostic { module, diagnostic })?;
+                        world.enums.insert((index, item_index), values);
+                    }
+                    Item::Import(_) => {}
+                    Item::Declaration(ast) => {
+                        if namespace.symbols.contains_key(ast.name.text.as_str()) {
+                            return Err(duplicate(module, &ast.name));
+                        }
+                        let symbol = if ast.constant {
+                            let id = world.constants.len();
+                            world.constants.push(Constant {
+                                ast,
+                                value: OnceCell::new(),
+                            });
+                            namespace.constants.push(id);
+                            Symbol::Constant(id)
+                        } else {
+                            let id = GlobalId(world.globals.len());
+                            world.globals.push(DeclaredGlobal {
+                                ast,
+                                ty: ast
+                                    .annotation
+                                    .clone()
+                                    .map(OnceCell::from)
+                                    .unwrap_or_default(),
+                                inferring: Cell::new(false),
+                            });
+                            namespace.globals.push(id);
+                            Symbol::Global(id)
+                        };
+                        namespace.symbols.insert(&ast.name.text, symbol);
+                    }
+                    Item::Function(ast) => {
+                        let report = |diagnostic| ProjectDiagnostic { module, diagnostic };
+                        let id = if ast.type_params.is_empty() {
+                            let id = FunctionId(concrete_count);
+                            concrete_count += 1;
+                            id
+                        } else {
+                            FunctionId(usize::MAX)
+                        };
+                        if index == 0 && ast.name.text == "main" {
+                            if main.is_some()
+                                || !ast.params.is_empty()
+                                || ast.result.is_some()
+                                || !ast.type_params.is_empty()
+                            {
+                                return Err(report(Diagnostic {
+                                    span: ast.name.span,
+                                    message: "エントリーファイルには引数と戻り値のない `main()` が1つ必要です".into(),
+                                }));
+                            }
+                            main = Some(id);
+                        }
+                        let symbol = namespace
+                            .symbols
+                            .entry(&ast.name.text)
+                            .or_insert_with(|| Symbol::Functions(Vec::new()));
+                        let Symbol::Functions(group) = symbol else {
+                            return Err(duplicate(module, &ast.name));
+                        };
+                        if group.iter().any(|id| {
+                            world.functions[*id]
+                                .ast
+                                .params
+                                .iter()
+                                .map(|p| &p.ty)
+                                .eq(ast.params.iter().map(|p| &p.ty))
+                        }) {
+                            return Err(duplicate(module, &ast.name));
+                        }
+                        let required = ast
+                            .params
+                            .iter()
+                            .take_while(|p| p.default.is_none())
+                            .count();
+                        if let Some(parameter) =
+                            ast.params[required..].iter().find(|p| p.default.is_none())
+                        {
+                            return Err(report(Diagnostic {
+                                span: parameter.name.span,
+                                message: "デフォルト引数は仮引数の末尾に並べてください".into(),
+                            }));
+                        }
+                        group.push(world.functions.len());
+                        world.functions.push(DeclaredFunction {
+                            ast,
+                            id,
+                            required,
+                            module,
+                            first_default: 0,
+                            applied: Vec::new(),
+                        });
+                    }
+                }
+            }
+            world.modules.push(namespace);
+        }
+        world.main = main.ok_or_else(|| ProjectDiagnostic {
+            module: ModuleId(0),
+            diagnostic: Diagnostic {
+                span: modules[0].program.span,
+                message: "エントリーファイルに `func main()` が必要です".into(),
+            },
+        })?;
+        let mut next = concrete_count;
+        for function in world
+            .functions
+            .iter_mut()
+            .filter(|f| f.ast.type_params.is_empty())
+        {
+            function.first_default = next;
+            next += function.ast.params.len() - function.required;
+        }
+        world.instances.get_mut().next = next;
+        Ok(world)
+    }
+
+    fn lower(self, initialization_order: &[ModuleId]) -> Result<HirProgram, ProjectDiagnostic> {
+        for (index, module) in self.modules.iter().enumerate() {
+            let module_id = ModuleId(index);
+            let analyzer = Analyzer::new(&self, module_id, Type::Void);
+            for &id in &module.constants {
+                let constant = &self.constants[id];
+                let value = analyzer
+                    .initializer(constant.ast)
+                    .and_then(|value| Ok((value.ty.clone(), evaluate_constant(&value)?)))
+                    .map_err(|diagnostic| ProjectDiagnostic {
+                        module: module_id,
+                        diagnostic,
+                    })?;
+                constant.value.set(value).unwrap();
+            }
+        }
+
+        let mut functions = Vec::new();
+        for function in self
+            .functions
+            .iter()
+            .filter(|f| f.ast.type_params.is_empty())
+        {
+            functions.push(
+                self.function(function)
+                    .map_err(|diagnostic| ProjectDiagnostic {
+                        module: function.module,
+                        diagnostic,
+                    })?,
+            );
+        }
+        for function in self
+            .functions
+            .iter()
+            .filter(|f| f.ast.type_params.is_empty())
+        {
+            for arity in function.required..function.ast.params.len() {
+                functions.push(self.with_defaults(function, arity).map_err(|diagnostic| {
+                    ProjectDiagnostic {
+                        module: function.module,
+                        diagnostic,
+                    }
+                })?);
+            }
+        }
+
+        let mut initializers = Vec::new();
+        let mut managed_globals = Vec::new();
+        for &module in initialization_order {
+            let globals = &self.modules[module.0].globals;
+            if globals.is_empty() {
+                continue;
+            }
+            let analyzer = Analyzer::new(&self, module, Type::Void);
+            let mut statements = Vec::new();
+            for &id in globals {
+                let declared = &self.globals[id.0];
+                let value = analyzer
+                    .initializer(declared.ast)
+                    .map_err(|diagnostic| ProjectDiagnostic { module, diagnostic })?;
+                if declared.ty.get().is_none() {
+                    declared.ty.set(value.ty.clone()).unwrap();
+                }
+                if value.ty.is_managed() {
+                    managed_globals.push(id);
+                }
+                statements.push(HirStmt::StoreGlobal {
+                    global: id,
+                    value,
+                    initialize: true,
+                });
+            }
+            initializers.push(analyzer.function(statements, 0));
+        }
+
+        let mut index = 0;
+        loop {
+            let instance = self.instances.borrow().items.get(index).cloned();
+            let Some(instance) = instance else { break };
+            let diagnostic = |diagnostic| ProjectDiagnostic {
+                module: instance.module,
+                diagnostic,
+            };
+            self.instances.borrow_mut().active = instance.lineage;
+            let concrete = DeclaredFunction {
+                id: instance.id,
+                module: instance.module,
+                ast: &instance.ast,
+                required: instance.required,
+                first_default: instance.id.0 + 1,
+                applied: instance.args,
+            };
+            assert_eq!(functions.len(), concrete.id.0);
+            functions.push(self.function(&concrete).map_err(diagnostic)?);
+            for arity in concrete.required..concrete.ast.params.len() {
+                functions.push(self.with_defaults(&concrete, arity).map_err(diagnostic)?);
+            }
+            index += 1;
+        }
+        self.instances.borrow_mut().active.clear();
+
+        let mut startup = Vec::new();
+        for initializer in initializers {
+            startup.push(HirStmt::Call(direct_call(
+                FunctionId(functions.len()),
+                Vec::new(),
+                Type::Void,
+                modules_span(),
+            )));
+            functions.push(initializer);
+        }
+        startup.push(HirStmt::Call(direct_call(
+            self.main,
+            Vec::new(),
+            Type::Void,
+            modules_span(),
+        )));
+        let entry = FunctionId(functions.len());
+        functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
+        Ok(HirProgram {
+            functions,
+            entry,
+            global_count: self.globals.len(),
+            managed_globals,
+        })
+    }
+
+    fn function(&self, function: &DeclaredFunction<'_>) -> Result<HirFunction, Diagnostic> {
+        let mut analyzer = Analyzer::new(self, function.module, function.result());
+        analyzer.type_arguments = function
+            .ast
+            .type_params
+            .iter()
+            .zip(&function.applied)
+            .map(|(name, ty)| (name.text.clone(), ty.clone()))
+            .collect();
+        for parameter in &function.ast.params {
+            analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
+        }
+        let statements = analyzer.statements(&function.ast.statements)?;
+        if function.ast.result.is_some() && flow::can_fall_through(&statements) {
+            return Err(Diagnostic {
+                span: function.ast.name.span,
+                message: "値を返さずに関数の末尾に到達する経路があります".into(),
+            });
+        }
+        Ok(analyzer.function(statements, function.ast.params.len()))
+    }
+
+    fn with_defaults(
+        &self,
+        function: &DeclaredFunction<'_>,
+        arity: usize,
+    ) -> Result<HirFunction, Diagnostic> {
+        let mut analyzer = Analyzer::new(self, function.module, function.result());
+        analyzer.type_arguments = function
+            .ast
+            .type_params
+            .iter()
+            .zip(&function.applied)
+            .map(|(name, ty)| (name.text.clone(), ty.clone()))
+            .collect();
+        let mut statements = Vec::new();
+        let mut args = Vec::new();
+        for (index, parameter) in function.ast.params.iter().enumerate() {
+            let ty = parameter.ty.clone();
+            let value = if index >= arity {
+                Some(analyzer.typed(parameter.default.as_ref().unwrap(), ty.clone())?)
+            } else {
+                None
+            };
+            let local = analyzer.declare_local(&parameter.name, ty.clone(), true)?;
+            if let Some(value) = value {
+                statements.push(HirStmt::Store {
+                    local,
+                    value,
+                    initialize: true,
+                });
+            }
+            args.push(HirExpr {
+                span: parameter.name.span,
+                ty,
+                kind: HirExprKind::Local(local),
+            });
+        }
+        let call = direct_call(function.id, args, function.result(), function.ast.name.span);
+        statements.push(if call.ty == Type::Void {
+            HirStmt::Call(call)
+        } else {
+            HirStmt::Return(Some(call))
+        });
+        Ok(analyzer.function(statements, arity))
+    }
+
+    pub(super) fn binding(
+        &self,
+        module: ModuleId,
+        name: &Name,
+    ) -> Result<Option<Binding>, Diagnostic> {
+        let binding = match self.modules[module.0].symbols.get(name.text.as_str()) {
+            Some(Symbol::Constant(id)) => {
+                let (ty, value) = self.constants[*id]
+                    .value
+                    .get()
+                    .cloned()
+                    .ok_or_else(|| unknown(name))?;
+                Binding {
+                    ty,
+                    value: BindingValue::Constant(value),
+                }
+            }
+            Some(Symbol::Global(id)) => Binding {
+                ty: self.global_type(module, *id, name)?,
+                value: BindingValue::Global(*id),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(binding))
+    }
+
+    pub(super) fn is_global(&self, module: ModuleId, name: &Name) -> bool {
+        matches!(
+            self.modules[module.0].symbols.get(name.text.as_str()),
+            Some(Symbol::Global(_))
+        )
+    }
+
+    fn global_type(
+        &self,
+        module: ModuleId,
+        id: GlobalId,
+        reference: &Name,
+    ) -> Result<Type, Diagnostic> {
+        let declared = &self.globals[id.0];
+        if let Some(ty) = declared.ty.get() {
+            return Ok(ty.clone());
+        }
+        if declared.inferring.replace(true) {
+            return Err(Diagnostic {
+                span: reference.span,
+                message: "モジュール変数の型が循環しています。型注釈を指定してください".into(),
+            });
+        }
+        let analyzer = Analyzer::new(self, module, Type::Void);
+        let value = analyzer.initializer(declared.ast);
+        declared.inferring.set(false);
+        let ty = value?.ty;
+        declared.ty.set(ty.clone()).unwrap();
+        Ok(ty)
+    }
+
+    pub(super) fn named_type(&self, module: ModuleId, name: &Name) -> Option<&Type> {
+        self.modules[module.0].types.get(name.text.as_str())
+    }
+
+    pub(super) fn type_named(
+        &self,
+        caller: ModuleId,
+        qualifier: Option<&Name>,
+        name: &Name,
+    ) -> Option<Type> {
+        let namespace = if let Some(qualifier) = qualifier {
+            let module = self.modules[caller.0].imports.get(&qualifier.text)?;
+            if let Some(module) = module.standard() {
+                return xb_abi::standard::PublicType::named(module, &name.text).map(Type::Standard);
+            }
+            let namespace = self.modules.get(module.0)?;
+            if !namespace.public_types.contains(name.text.as_str()) {
+                return None;
+            }
+            namespace
+        } else {
+            &self.modules[caller.0]
+        };
+        namespace.types.get(name.text.as_str()).cloned()
+    }
+
+    pub(super) fn struct_arity(&self, id: &Nominal) -> usize {
+        self.structs[&(id.module, id.item)].1
+    }
+
+    pub(super) fn fields(&self, id: &Nominal) -> Vec<(&'a Name, Type)> {
+        self.structs[&(id.module, id.item)]
+            .0
+            .iter()
+            .map(|(name, ty)| (name, generics::substitute(ty, &id.arguments)))
+            .collect()
+    }
+
+    pub(super) fn type_argument(
+        &self,
+        module: ModuleId,
+        ty: &Type,
+        scope: &HashMap<String, Type>,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let ty = match ty {
+            Type::Named {
+                module: qualifier,
+                name,
+                arguments,
+            } => {
+                let found = qualifier
+                    .is_none()
+                    .then(|| scope.get(&name.text).cloned())
+                    .flatten()
+                    .or_else(|| {
+                        if qualifier.is_none() {
+                            ExceptionKind::named(&name.text).map(Type::Exception)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| self.type_named(module, qualifier.as_ref(), name))
+                    .ok_or_else(|| unknown(name))?;
+                match found {
+                    Type::Struct(mut id) if !arguments.is_empty() => {
+                        if self.struct_arity(&id) != arguments.len() {
+                            return Err(Diagnostic {
+                                span,
+                                message: "構造体の型引数の個数が不正です".into(),
+                            });
+                        }
+                        id.arguments = arguments
+                            .iter()
+                            .map(|arg| self.type_argument(module, arg, scope, span))
+                            .collect::<Result<_, _>>()?;
+                        Type::Struct(id)
+                    }
+                    Type::Struct(id) if self.struct_arity(&id) != id.arguments.len() => {
+                        return Err(Diagnostic {
+                            span,
+                            message: "構造体の型引数を指定してください".into(),
+                        });
+                    }
+                    found if arguments.is_empty() => found,
+                    _ => {
+                        return Err(Diagnostic {
+                            span,
+                            message: "型引数を使える型が必要です".into(),
+                        });
+                    }
+                }
+            }
+            Type::Array(inner, n) => Type::Array(
+                Box::new(self.type_argument(module, inner, scope, span)?),
+                *n,
+            ),
+            Type::Optional(inner) => {
+                Type::Optional(Box::new(self.type_argument(module, inner, scope, span)?))
+            }
+            Type::Set(inner) => {
+                Type::Set(Box::new(self.type_argument(module, inner, scope, span)?))
+            }
+            Type::Dict(key, value) => Type::Dict(
+                Box::new(self.type_argument(module, key, scope, span)?),
+                Box::new(self.type_argument(module, value, scope, span)?),
+            ),
+            Type::Function(params, result) => Type::Function(
+                params
+                    .iter()
+                    .map(|ty| self.type_argument(module, ty, scope, span))
+                    .collect::<Result<_, _>>()?,
+                result
+                    .as_deref()
+                    .map(|ty| self.type_argument(module, ty, scope, span).map(Box::new))
+                    .transpose()?,
+            ),
+            ty => ty.clone(),
+        };
+        generics::validate(&ty, span)?;
+        Ok(ty)
+    }
+
+    pub(super) fn instantiate(
+        &self,
+        template: &DeclaredFunction<'_>,
+        args: Vec<Type>,
+        arity: usize,
+        span: Span,
+    ) -> Result<FunctionId, Diagnostic> {
+        let mut instances = self.instances.borrow_mut();
+        let key = (template.module, template.ast.name.span.start);
+        let id = if let Some(item) = instances
+            .items
+            .iter()
+            .find(|item| (item.module, item.ast.name.span.start) == key && item.args == args)
+        {
+            item.id
+        } else {
+            let mut lineage = instances.active.clone();
+            if lineage.iter().filter(|&&ancestor| ancestor == key).count() >= 32 {
+                return Err(Diagnostic {
+                    span,
+                    message: format!(
+                        "ジェネリック関数 `{}` の再帰的な具体化が収束しません",
+                        template.ast.name.text
+                    ),
+                });
+            }
+            lineage.push(key);
+            let id = FunctionId(instances.next);
+            instances.next += 1 + template.ast.params.len() - template.required;
+            let mut ast = template.ast.clone();
+            for param in &mut ast.params {
+                param.ty = generics::substitute(&param.ty, &args);
+            }
+            ast.result = ast
+                .result
+                .as_ref()
+                .map(|ty| generics::substitute(ty, &args));
+            generics::specialize_body(&mut ast.statements, &args);
+            instances.items.push(generics::Instance {
+                id,
+                module: template.module,
+                ast,
+                args,
+                required: template.required,
+                lineage,
+            });
+            id
+        };
+        Ok(if arity == template.ast.params.len() {
+            id
+        } else {
+            FunctionId(id.0 + 1 + arity - template.required)
+        })
+    }
+
+    pub(super) fn enum_value(&self, id: &Nominal, name: &Name) -> Result<i64, Diagnostic> {
+        self.enums[&(id.module, id.item)]
+            .get(&name.text)
+            .copied()
+            .ok_or_else(|| unknown(name))
+    }
+
+    pub(super) fn standard_module(
+        &self,
+        module: ModuleId,
+        name: &Name,
+    ) -> Option<xb_abi::standard::Module> {
+        self.modules[module.0].imports.get(&name.text)?.standard()
+    }
+
+    pub(super) fn is_import(&self, module: ModuleId, name: &Name) -> bool {
+        self.modules[module.0].imports.contains_key(&name.text)
+    }
+
+    pub(super) fn has_function(&self, module: ModuleId, name: &Name) -> bool {
+        matches!(
+            self.modules[module.0].symbols.get(name.text.as_str()),
+            Some(Symbol::Functions(_))
+        )
+    }
+
+    pub(super) fn candidates(
+        &self,
+        caller: ModuleId,
+        qualifier: Option<&Name>,
+        name: &Name,
+    ) -> Result<impl Iterator<Item = &DeclaredFunction<'a>>, Diagnostic> {
+        let module = match qualifier {
+            Some(qualifier) => self.modules[caller.0]
+                .imports
+                .get(&qualifier.text)
+                .copied()
+                .ok_or_else(|| Diagnostic {
+                    span: qualifier.span,
+                    message: format!("インポートしていないモジュールです: {}", qualifier.text),
+                })?,
+            None => caller,
+        };
+        let Some(Symbol::Functions(group)) = self
+            .modules
+            .get(module.0)
+            .and_then(|module| module.symbols.get(name.text.as_str()))
+        else {
+            return Err(unknown(name));
+        };
+        let functions = group
+            .iter()
+            .map(|&id| &self.functions[id])
+            .filter(move |function| qualifier.is_none() || function.ast.public);
+        let mut functions = functions.peekable();
+        if functions.peek().is_none() {
+            return Err(Diagnostic {
+                span: name.span,
+                message: format!("公開されていない関数です: {}", name.text),
+            });
+        }
+        Ok(functions)
+    }
+}
+
+fn duplicate(module: ModuleId, name: &Name) -> ProjectDiagnostic {
+    ProjectDiagnostic {
+        module,
+        diagnostic: Diagnostic {
+            span: name.span,
+            message: format!("宣言が重複しています: {}", name.text),
+        },
+    }
+}
+
+fn direct_call(id: FunctionId, args: Vec<HirExpr>, ty: Type, span: Span) -> HirExpr {
+    HirExpr {
+        span,
+        ty,
+        kind: HirExprKind::Call {
+            callee: Callee::Direct(id),
+            args,
+        },
+    }
+}
+
+fn modules_span() -> Span {
+    Span { start: 0, end: 0 }
+}

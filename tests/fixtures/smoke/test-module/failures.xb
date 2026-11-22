@@ -1,0 +1,33 @@
+' 未捕捉の検証失敗のメッセージ、発生位置、終了コードを検証する。
+import env
+import test
+
+func no_effect()
+endfunc
+
+func wrong_error()
+    throw FileError("actual")
+endfunc
+
+func main()
+    select case env.args()[0]
+        case "default"
+            test.assert(false)
+        case "null"
+            test.assert(false, null)
+        case "empty"
+            test.assert(false, "")
+        case "custom"
+            test.assert(false, "custom failure")
+        case "values"
+            let value: string? = "a\nb"
+            let expected: string? = ""
+            test.assert_equal(value, expected, "compare")
+        case "numbers"
+            test.assert_equal(2, 3.0)
+        case "missing"
+            test.assert_throws[ValueError](no_effect)
+        case "mismatch"
+            test.assert_throws[ValueError](wrong_error, "")
+    endselect
+endfunc

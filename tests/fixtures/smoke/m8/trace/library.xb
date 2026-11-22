@@ -1,0 +1,4 @@
+' 明示的な throw の型、メッセージ、ソース位置を診断へ渡す。
+pub func fail()
+    throw FileError("M8 sample")
+endfunc

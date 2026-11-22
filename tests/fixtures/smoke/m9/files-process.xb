@@ -1,0 +1,62 @@
+' UTF-8・バイナリの往復、共有ファイルハンドル、環境変数、引数、子プロセスを検証する。
+import files
+import path
+import env
+import system
+
+func main()
+    let args = env.args()
+    let directory = args[0]
+    args[0] = "changed"
+    print(env.args()[0] == directory, env.args()[1])
+    print(system.os(), system.monotonic_ns() >= 0)
+    let sub = path.join(directory, "data")
+    files.create_dir(sub)
+    let name = path.join(sub, "test.txt")
+    files.write_text(name, "\u{FEFF}日本語\r\n")
+    print(files.read_text(name) == "\u{FEFF}日本語\r\n")
+    let bin = path.join(sub, "data.bin")
+    let file: files.File = files.open(bin, "wb")
+    files.write(file, b"abc")
+    files.close(file)
+    files.close(file)
+    let append = files.open(bin, "ab")
+    files.write(append, b"de")
+    files.close(append)
+    let reading = files.open(bin, "rb")
+    let alias_handle = reading
+    print(len(files.read(reading, 0)), decode(files.read(alias_handle, 2)), decode(files.read(reading, 99)), len(files.read(reading, 1)))
+    files.close(alias_handle)
+    try
+        files.read(reading, 0)
+    catch error: FileError
+        print("closed alias")
+    endtry
+    files.write_bytes(bin, b"\xff")
+    print(len(files.read_bytes(bin)))
+    try
+        print(files.read_text(bin))
+    catch error: ValueError
+        print("invalid file UTF-8")
+    endtry
+    let names = files.list_dir(sub)
+    print(names[0], names[1], files.exists(name), files.is_dir(sub), files.exists(path.join(sub, "absent")))
+    print(path.basename(name), path.extension(name), path.extension(".gitignore"), path.extension("report."), path.dirname("report.txt"), path.dirname("/"), path.join("a", "../b"), path.join("a", "/b"), path.is_absolute(name))
+    env.unset("XBN_M9_TEST_VALUE")
+    print(env.get("XBN_M9_TEST_VALUE"))
+    env.set("XBN_M9_TEST_VALUE", "")
+    print((env.get("XBN_M9_TEST_VALUE") ?? "absent") == "")
+    env.set("XBN_M9_TEST_VALUE", "child-value")
+    let result: system.ProcessResult = system.run("sh", ["-c", """printf '%s:%s' "$XBN_M9_TEST_VALUE" "$1"; cat; printf err >&2; exit 7""", "arg0", "'; literal"], b" INPUT")
+    print(result.exit_code, decode(result.stdout), decode(result.stderr))
+    let eof = system.run("cat", [])
+    print(eof.exit_code, len(eof.stdout))
+    try
+        system.run(path.join(sub, "absent"), [])
+    catch error: ProcessError
+        print("missing process")
+    endtry
+    let bulk = system.run("sh", ["-c", "head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; cat"], files.read_bytes(path.join(directory, "bulk")))
+    print(bulk.exit_code, len(bulk.stdout), len(bulk.stderr))
+    env.unset("XBN_M9_TEST_VALUE")
+endfunc

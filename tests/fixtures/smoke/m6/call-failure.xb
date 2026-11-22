@@ -1,0 +1,18 @@
+' オーバーフローが直接呼び出しと関数値経由の呼び出しをまたいで伝播し、診断が1回だけ出ることを確認する。
+func main()
+    outer()
+    print(99)
+endfunc
+func outer()
+    let operation = middle
+    ready(operation())
+endfunc
+func middle() -> int
+    return overflow()
+endfunc
+func overflow(limit: int = 9223372036854775807) -> int
+    return limit + 1
+endfunc
+func ready(n: int)
+    print(n)
+endfunc

@@ -1,0 +1,27 @@
+' 構造体コピーでスカラーフィールドが独立し、参照型フィールドが共有されることを確認する。
+import records
+import test
+struct Wrapper
+    items: int[]
+endstruct
+
+func main()
+    let n: records.Number = 7
+    let a = records.create(n)
+    let b = records.change(a)
+    test.assert_equal(a.n, 7, "コピー元のフィールド")
+    test.assert_equal(b.n, 8, "コピー先のフィールド")
+    test.assert_equal(a.items[0], 42, "共有配列")
+    let values = [a]
+    values[0].n = 21
+    let c = values[0]
+    c.n = 22
+    test.assert_equal(a.n, 7, "元の構造体")
+    test.assert_equal(values[0].n, 21, "配列要素")
+    test.assert_equal(c.n, 22, "取り出したコピー")
+    let one = Wrapper([9])
+    let two = one
+    two.items = [11]
+    test.assert_equal(one.items[0], 9, "置換前の参照")
+    test.assert_equal(two.items[0], 11, "置換した参照")
+endfunc

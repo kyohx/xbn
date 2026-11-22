@@ -1,0 +1,58 @@
+' 配列の返却と別名更新、自己代入、反復中の変更、矩形配列の参照共有を確認する。
+import test
+
+let saved = make()
+
+func make() -> int[]
+    return [10, 20]
+endfunc
+
+func probe(value: int[]) -> bool
+    return len(value) == 2
+endfunc
+
+func main()
+    let a = saved
+    let b = a
+    a = a
+    b[0] += 4
+    test.assert_equal(a[0], 14, "別名経由の更新")
+    let position = len(b)
+    append(a, 30)
+    test.assert_equal(b[position], 30, "追記の共有")
+    let visited: int[] = []
+    for item in a
+        append(visited, item)
+        remove_at(a, 0)
+    next
+    test.assert_equal(len(visited), 3, "スナップショットの反復数")
+    test.assert_equal(visited[0], 14)
+    test.assert_equal(visited[1], 20)
+    test.assert_equal(visited[2], 30)
+    test.assert_equal(len(b), 0, "削除の共有")
+    let visits = 0
+    for i = 1 to 3
+        let temp = make()
+        if i == 2 then
+            break
+        endif
+        test.assert_equal(len(temp), 2)
+        visits += 1
+    next
+    test.assert_equal(visits, 1, "break で反復を終了")
+    let again = make()
+    while probe(again) and len([1]) != 0
+        remove_at(again, 0)
+    endwhile
+    test.assert_equal(len(again), 1)
+    let row: int[] = [9]
+    let matrix = array(row, 2, 2)
+    matrix[0, 1][0] = 15
+    test.assert_equal(matrix[1, 0][0], 15, "初期値の参照共有")
+    test.assert_equal(len(matrix), 4)
+    test.assert_equal(len(matrix, 1), 2)
+    let rows: int[][] = [[1], [2, 3], []]
+    test.assert_equal(len(rows[0]), 1)
+    test.assert_equal(len(rows[1]), 2)
+    test.assert_equal(len(rows[2]), 0)
+endfunc

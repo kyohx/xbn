@@ -1,0 +1,9 @@
+' UTF-8 として不正な標準入力が ValueError になり、次の行を読めることを検証する。
+func main()
+    try
+        print(read_line())
+    catch error: ValueError
+        print("invalid UTF-8")
+    endtry
+    print(read_line())
+endfunc

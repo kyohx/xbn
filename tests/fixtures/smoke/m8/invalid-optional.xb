@@ -1,0 +1,8 @@
+' nil 判定後の再代入で型の絞り込みが解除されることを検証する。
+func main()
+    let value: int? = 1
+    if value != null then
+        value = null
+        print(value + 1)
+    endif
+endfunc

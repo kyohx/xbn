@@ -1,0 +1,17 @@
+' 参照型フィールドを持つ値型をモジュールの公開関数で受け渡す。
+pub alias Number = int
+
+struct Data
+    n: Number
+    items: int[]
+endstruct
+
+pub func create(n: Number) -> Data
+    return Data(n, [10])
+endfunc
+
+pub func change(data: Data) -> Data
+    data.n += 1
+    data.items[0] = 42
+    return data
+endfunc

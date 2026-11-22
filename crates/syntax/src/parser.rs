@@ -1,0 +1,961 @@
+use crate::lexer::{Kind, Token, lex};
+use crate::{
+    BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function,
+    InterpolationPart, Item, Name, Parameter, Program, Span, Stmt, StmtKind, Type, UnaryOp,
+};
+
+pub fn parse(source: &str) -> Result<Program, Diagnostic> {
+    Parser {
+        source,
+        tokens: lex(source)?,
+        cursor: 0,
+    }
+    .program()
+}
+
+struct Parser<'source> {
+    source: &'source str,
+    tokens: Vec<Token>,
+    cursor: usize,
+}
+
+impl Parser<'_> {
+    fn program(&mut self) -> Result<Program, Diagnostic> {
+        self.skip_newlines();
+        let start = self.current().span;
+        let mut items = Vec::new();
+        let mut end = start;
+        while self.current().kind != Kind::Eof {
+            let item = match self.current().kind {
+                Kind::Import => {
+                    self.cursor += 1;
+                    Item::Import(self.name()?)
+                }
+                Kind::Let | Kind::Const => Item::Declaration(self.declaration()?),
+                Kind::Struct => self.struct_item()?,
+                Kind::Enum => self.enum_item()?,
+                Kind::Alias => self.alias()?,
+                Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Alias => self.alias()?,
+                Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Struct => {
+                    self.struct_item()?
+                }
+                Kind::Func | Kind::Pub => Item::Function(self.function()?),
+                _ => return Err(self.expected("トップレベル宣言")),
+            };
+            items.push(item);
+            end = self.tokens[self.cursor - 1].span;
+            if self.current().kind != Kind::Eof {
+                self.line_end()?;
+            }
+        }
+        Ok(Program {
+            span: start.through(end),
+            items,
+        })
+    }
+
+    fn alias(&mut self) -> Result<Item, Diagnostic> {
+        let public = self.take(Kind::Pub);
+        self.expect(Kind::Alias, "`alias`")?;
+        let name = self.name()?;
+        self.expect(Kind::Equal, "`=`")?;
+        Ok(Item::Alias {
+            name,
+            public,
+            ty: self.ty()?,
+        })
+    }
+
+    fn struct_item(&mut self) -> Result<Item, Diagnostic> {
+        let public = self.take(Kind::Pub);
+        self.expect(Kind::Struct, "`struct`")?;
+        let name = self.name()?;
+        let type_params = self.type_params()?;
+        self.line_end()?;
+        let mut fields = Vec::new();
+        while !self.take(Kind::EndStruct) {
+            let name = self.name()?;
+            self.expect(Kind::Colon, "`:`")?;
+            fields.push((name, self.ty()?));
+            self.line_end()?;
+        }
+        Ok(Item::Struct {
+            name,
+            type_params,
+            public,
+            fields,
+        })
+    }
+
+    fn enum_item(&mut self) -> Result<Item, Diagnostic> {
+        self.expect(Kind::Enum, "`enum`")?;
+        let name = self.name()?;
+        self.line_end()?;
+        let mut members = Vec::new();
+        while !self.take(Kind::EndEnum) {
+            let name = self.name()?;
+            let value = self
+                .take(Kind::Equal)
+                .then(|| self.expression(0))
+                .transpose()?;
+            members.push((name, value));
+            self.line_end()?;
+        }
+        Ok(Item::Enum { name, members })
+    }
+
+    fn function(&mut self) -> Result<Function, Diagnostic> {
+        let public = self.take(Kind::Pub);
+        self.expect(Kind::Func, "`func`")?;
+        let name = self.name()?;
+        let type_params = self.type_params()?;
+        let params = self.parenthesized_list(|parser| {
+            let name = parser.name()?;
+            parser.expect(Kind::Colon, "`:`")?;
+            let ty = parser.ty()?;
+            let default = parser
+                .take(Kind::Equal)
+                .then(|| parser.expression(0))
+                .transpose()?;
+            Ok(Parameter { name, ty, default })
+        })?;
+        let result = self.take(Kind::Arrow).then(|| self.ty()).transpose()?;
+        self.line_end()?;
+        let statements = self.body(&[Kind::EndFunc])?;
+        self.expect(Kind::EndFunc, "`endfunc`")?;
+        Ok(Function {
+            name,
+            type_params,
+            public,
+            params,
+            result,
+            statements,
+        })
+    }
+
+    fn type_params(&mut self) -> Result<Vec<Name>, Diagnostic> {
+        if self.take(Kind::LeftBracket) {
+            let first = self.name()?;
+            let mut params = vec![first];
+            while self.take(Kind::Comma) {
+                params.push(self.name()?);
+            }
+            self.expect(Kind::RightBracket, "`]`")?;
+            Ok(params)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn parenthesized_list<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        self.expect(Kind::LeftParen, "`(`")?;
+        self.list_until(Kind::RightParen, "`)`", &mut item)
+    }
+
+    fn list_until<T>(
+        &mut self,
+        end: Kind,
+        label: &str,
+        mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        let mut items = Vec::new();
+        if !self.take(end) {
+            loop {
+                items.push(item(self)?);
+                if !self.take(Kind::Comma) {
+                    break;
+                }
+            }
+            self.expect(end, label)?;
+        }
+        Ok(items)
+    }
+
+    fn ty(&mut self) -> Result<Type, Diagnostic> {
+        let mut ty = if self.take(Kind::Int) {
+            Type::Int
+        } else if self.take(Kind::Float) {
+            Type::Float
+        } else if self.take(Kind::Bool) {
+            Type::Bool
+        } else if self.take(Kind::String) {
+            Type::String
+        } else if self.take(Kind::Byte) {
+            Type::Byte
+        } else if self.take(Kind::Bytes) {
+            Type::Bytes
+        } else if matches!(self.current().kind, Kind::Dict | Kind::Set) {
+            let dict = self.take(Kind::Dict);
+            if !dict {
+                self.expect(Kind::Set, "`set`")?;
+            }
+            self.expect(Kind::LeftBracket, "`[`")?;
+            let key = Box::new(self.ty()?);
+            let ty = if dict {
+                self.expect(Kind::Comma, "`,`")?;
+                Type::Dict(key, Box::new(self.ty()?))
+            } else {
+                Type::Set(key)
+            };
+            self.expect(Kind::RightBracket, "`]`")?;
+            ty
+        } else if self.take(Kind::Func) {
+            let params = self.parenthesized_list(Self::ty)?;
+            let result = self
+                .take(Kind::Arrow)
+                .then(|| self.ty().map(Box::new))
+                .transpose()?;
+            Type::Function(params, result)
+        } else if self.take(Kind::LeftParen) {
+            let ty = self.ty()?;
+            self.expect(Kind::RightParen, "`)`")?;
+            ty
+        } else if self.current().kind == Kind::Ident {
+            let first = self.name()?;
+            let (module, name) = if self.take(Kind::Dot) {
+                (Some(first), self.name()?)
+            } else {
+                (None, first)
+            };
+            let arguments = if self.current().kind == Kind::LeftBracket
+                && !matches!(
+                    self.tokens[self.cursor + 1].kind,
+                    Kind::RightBracket | Kind::Comma
+                ) {
+                self.cursor += 1;
+                self.list_until(Kind::RightBracket, "`]`", Self::ty)?
+            } else {
+                Vec::new()
+            };
+            Type::Named {
+                module,
+                name,
+                arguments,
+            }
+        } else {
+            return Err(self.expected("型"));
+        };
+        loop {
+            if self.take(Kind::Question) {
+                ty = Type::Optional(Box::new(ty));
+                continue;
+            }
+            if !self.take(Kind::LeftBracket) {
+                break;
+            }
+            let mut rank = 1;
+            while self.take(Kind::Comma) {
+                rank += 1;
+            }
+            self.expect(Kind::RightBracket, "`]`")?;
+            ty = Type::Array(Box::new(ty), rank);
+        }
+        Ok(ty)
+    }
+
+    fn declaration(&mut self) -> Result<Declaration, Diagnostic> {
+        let constant = self.current().kind == Kind::Const;
+        self.cursor += 1;
+        let name = self.name()?;
+        let annotation = self.take(Kind::Colon).then(|| self.ty()).transpose()?;
+        self.expect(Kind::Equal, "`=`")?;
+        Ok(Declaration {
+            name,
+            annotation,
+            value: self.expression(0)?,
+            constant,
+        })
+    }
+
+    fn body(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
+        let mut statements = Vec::new();
+        while self.current().kind != Kind::Eof && !stops.contains(&self.current().kind) {
+            statements.push(self.statement()?);
+            self.line_end()?;
+        }
+        Ok(statements)
+    }
+
+    fn statement(&mut self) -> Result<Stmt, Diagnostic> {
+        let start = self.current().span;
+        let kind = match self.current().kind {
+            Kind::Let | Kind::Const => StmtKind::Declare(self.declaration()?),
+            Kind::Ident | Kind::Byte | Kind::LeftParen => {
+                let expr = self.expression(0)?;
+                let operator = match self.current().kind {
+                    Kind::PlusEqual => Some(BinaryOp::Add),
+                    Kind::MinusEqual => Some(BinaryOp::Subtract),
+                    Kind::StarEqual => Some(BinaryOp::Multiply),
+                    Kind::SlashEqual => Some(BinaryOp::Divide),
+                    _ => None,
+                };
+                let assign = if operator.is_some() {
+                    self.cursor += 1;
+                    true
+                } else {
+                    self.take(Kind::Equal)
+                };
+                if assign {
+                    StmtKind::Assign {
+                        target: expr,
+                        value: self.expression(0)?,
+                        operator,
+                    }
+                } else if matches!(expr.kind, ExprKind::Call { .. }) {
+                    StmtKind::Call(expr)
+                } else {
+                    return Err(Diagnostic {
+                        span: expr.span,
+                        message: "代入または呼び出し文が必要です".into(),
+                    });
+                }
+            }
+            Kind::Throw => {
+                self.cursor += 1;
+                StmtKind::Throw(self.expression(0)?)
+            }
+            Kind::Try => self.try_statement()?,
+            Kind::Return => {
+                self.cursor += 1;
+                let value = (!matches!(self.current().kind, Kind::Newline | Kind::Eof))
+                    .then(|| self.expression(0))
+                    .transpose()?;
+                StmtKind::Return(value)
+            }
+            Kind::Print => {
+                self.cursor += 1;
+                StmtKind::Print(self.parenthesized_list(|parser| parser.expression(0))?)
+            }
+            Kind::If => {
+                self.cursor += 1;
+                let condition = self.expression(0)?;
+                self.expect(Kind::Then, "`then`")?;
+                self.line_end()?;
+                let then_body = self.body(&[Kind::Else, Kind::EndIf])?;
+                let else_body = if self.take(Kind::Else) {
+                    self.line_end()?;
+                    self.body(&[Kind::EndIf])?
+                } else {
+                    Vec::new()
+                };
+                self.expect(Kind::EndIf, "`endif`")?;
+                StmtKind::If {
+                    condition,
+                    then_body,
+                    else_body,
+                }
+            }
+            Kind::While => {
+                self.cursor += 1;
+                let condition = self.expression(0)?;
+                self.line_end()?;
+                let body = self.body(&[Kind::EndWhile])?;
+                self.expect(Kind::EndWhile, "`endwhile`")?;
+                StmtKind::While { condition, body }
+            }
+            Kind::For => {
+                self.cursor += 1;
+                let name = self.name()?;
+                if self.take(Kind::In) {
+                    let iterable = self.expression(0)?;
+                    self.line_end()?;
+                    let body = self.body(&[Kind::Next])?;
+                    self.expect(Kind::Next, "`next`")?;
+                    StmtKind::ForIn {
+                        name,
+                        iterable,
+                        body,
+                    }
+                } else {
+                    self.expect(Kind::Equal, "`=`")?;
+                    let start = self.expression(0)?;
+                    self.expect(Kind::To, "`to`")?;
+                    let end = self.expression(0)?;
+                    let step = self
+                        .take(Kind::Step)
+                        .then(|| self.expression(0))
+                        .transpose()?;
+                    self.line_end()?;
+                    let body = self.body(&[Kind::Next])?;
+                    self.expect(Kind::Next, "`next`")?;
+                    StmtKind::For {
+                        name,
+                        start,
+                        end,
+                        step,
+                        body,
+                    }
+                }
+            }
+            Kind::Break => {
+                self.cursor += 1;
+                StmtKind::Break
+            }
+            Kind::Select => self.select()?,
+            _ => return Err(self.expected("文")),
+        };
+        Ok(Stmt {
+            span: start.through(self.tokens[self.cursor - 1].span),
+            kind,
+        })
+    }
+
+    fn try_statement(&mut self) -> Result<StmtKind, Diagnostic> {
+        self.expect(Kind::Try, "`try`")?;
+        self.line_end()?;
+        let delimiters = [Kind::Catch, Kind::Finally, Kind::EndTry];
+        let body = self.body(&delimiters)?;
+        let mut catches = Vec::new();
+        while self.take(Kind::Catch) {
+            let name = self.name()?;
+            let ty = self.take(Kind::Colon).then(|| self.ty()).transpose()?;
+            self.line_end()?;
+            catches.push(Catch {
+                name,
+                ty,
+                body: self.body(&delimiters)?,
+            });
+        }
+        let finally = if self.take(Kind::Finally) {
+            self.line_end()?;
+            Some(self.body(&[Kind::EndTry])?)
+        } else {
+            None
+        };
+        if catches.is_empty() && finally.is_none() {
+            return Err(self.expected("`catch` または `finally`"));
+        }
+        self.expect(Kind::EndTry, "`endtry`")?;
+        Ok(StmtKind::Try {
+            body,
+            catches,
+            finally,
+        })
+    }
+
+    fn select(&mut self) -> Result<StmtKind, Diagnostic> {
+        self.expect(Kind::Select, "`select`")?;
+        self.expect(Kind::Case, "`case`")?;
+        let target = self.expression(0)?;
+        self.line_end()?;
+        let mut cases = Vec::new();
+        let mut fallback = Vec::new();
+        while self.take(Kind::Case) {
+            if self.take(Kind::Else) {
+                self.line_end()?;
+                fallback = self.body(&[Kind::Case, Kind::EndSelect])?;
+                break;
+            }
+            let mut candidates = vec![self.expression(0)?];
+            while self.take(Kind::Comma) {
+                candidates.push(self.expression(0)?);
+            }
+            self.line_end()?;
+            let body = self.body(&[Kind::Case, Kind::EndSelect])?;
+            cases.push(Case { candidates, body });
+        }
+        self.expect(Kind::EndSelect, "`endselect`")?;
+        Ok(StmtKind::Select {
+            target,
+            cases,
+            fallback,
+        })
+    }
+
+    fn expression(&mut self, min_bp: u8) -> Result<Expr, Diagnostic> {
+        let mut lhs = self.prefix()?;
+        loop {
+            let start = lhs.span;
+            let kind = if self.current().kind == Kind::LeftParen {
+                let args = self.parenthesized_list(|parser| parser.expression(0))?;
+                ExprKind::Call {
+                    target: Box::new(lhs),
+                    args,
+                }
+            } else if self.take(Kind::Dot) {
+                ExprKind::Member {
+                    target: Box::new(lhs),
+                    name: self.member_name()?,
+                }
+            } else if self.take(Kind::LeftBracket) {
+                let checkpoint = self.cursor;
+                let types = self.list_until(Kind::RightBracket, "`]`", Self::ty).ok();
+                let type_end = self.cursor;
+                self.cursor = checkpoint;
+                let indices = match self
+                    .list_until(Kind::RightBracket, "`]`", |parser| parser.expression(0))
+                {
+                    Ok(indices) => indices,
+                    Err(_) if types.is_some() => {
+                        self.cursor = type_end;
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                };
+                ExprKind::Index {
+                    target: Box::new(lhs),
+                    indices,
+                    type_args: types,
+                }
+            } else {
+                break;
+            };
+            lhs = Expr {
+                span: start.through(self.tokens[self.cursor - 1].span),
+                kind,
+            };
+        }
+        let mut compared = false;
+        while let Some((op, bp)) = infix(self.current().kind) {
+            if bp < min_bp {
+                break;
+            }
+            if matches!(op, BinaryOp::Compare(_)) {
+                if compared {
+                    return Err(Diagnostic {
+                        span: self.current().span,
+                        message: "比較演算子は連鎖できません".into(),
+                    });
+                }
+                compared = true;
+            }
+            self.cursor += 1;
+            let rhs = self
+                .expression(bp + u8::from(!matches!(op, BinaryOp::Coalesce | BinaryOp::Power)))?;
+            lhs = Expr {
+                span: lhs.span.through(rhs.span),
+                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn prefix(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.current();
+        let kind = match token.kind {
+            Kind::Null => {
+                self.cursor += 1;
+                ExprKind::Null
+            }
+            Kind::Plus | Kind::Minus | Kind::Not | Kind::BitNot => {
+                self.cursor += 1;
+                let operand = self.current();
+                if token.kind == Kind::Minus
+                    && operand.kind == Kind::Integer
+                    && self.text(operand).trim_start_matches('0') == "9223372036854775808"
+                {
+                    self.cursor += 1;
+                    return Ok(Expr {
+                        span: token.span.through(operand.span),
+                        kind: ExprKind::Int(i64::MIN),
+                    });
+                }
+                let expr = self.expression(10)?;
+                if token.kind == Kind::Plus {
+                    return Ok(Expr {
+                        span: token.span.through(expr.span),
+                        kind: ExprKind::Unary(UnaryOp::Positive, Box::new(expr)),
+                    });
+                }
+                let operator = match token.kind {
+                    Kind::Minus => UnaryOp::Negate,
+                    Kind::BitNot => UnaryOp::BitNot,
+                    _ => UnaryOp::Not,
+                };
+                return Ok(Expr {
+                    span: token.span.through(expr.span),
+                    kind: ExprKind::Unary(operator, Box::new(expr)),
+                });
+            }
+            Kind::InterpolatedLiteral => {
+                self.cursor += 1;
+                ExprKind::Interpolated(self.interpolation(token)?)
+            }
+            Kind::TextLiteral | Kind::BytesLiteral => {
+                self.cursor += 1;
+                let source = self.text(token);
+                if token.kind == Kind::BytesLiteral {
+                    ExprKind::Bytes(
+                        decode_literal(&source[2..source.len() - 1], true)
+                            .ok_or_else(|| invalid_literal(token))?,
+                    )
+                } else if source.starts_with("\"\"\"") {
+                    ExprKind::String(source[3..source.len() - 3].to_owned())
+                } else {
+                    let value = decode_literal(&source[1..source.len() - 1], false)
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .ok_or_else(|| invalid_literal(token))?;
+                    ExprKind::String(value)
+                }
+            }
+            Kind::Byte | Kind::Int | Kind::Float | Kind::Bool => {
+                ExprKind::Name(self.member_name()?)
+            }
+            Kind::LeftBrace => {
+                self.cursor += 1;
+                let items = self.list_until(Kind::RightBrace, "`}`", |parser| {
+                    let first = parser.expression(0)?;
+                    let second = parser
+                        .take(Kind::Colon)
+                        .then(|| parser.expression(0))
+                        .transpose()?;
+                    Ok((first, second))
+                })?;
+                return Ok(Expr {
+                    span: token.span.through(self.tokens[self.cursor - 1].span),
+                    kind: ExprKind::Braces(items),
+                });
+            }
+            Kind::LeftBracket => {
+                self.cursor += 1;
+                let items =
+                    self.list_until(Kind::RightBracket, "`]`", |parser| parser.expression(0))?;
+                return Ok(Expr {
+                    span: token.span.through(self.tokens[self.cursor - 1].span),
+                    kind: ExprKind::Array(items),
+                });
+            }
+            Kind::Decimal => {
+                self.cursor += 1;
+                let number = self
+                    .text(token)
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| Diagnostic {
+                        span: token.span,
+                        message: "float リテラルが不正または範囲外です".into(),
+                    })?;
+                ExprKind::Float(number.to_bits())
+            }
+            Kind::Integer => {
+                self.cursor += 1;
+                let value = self.text(token).parse().map_err(|_| Diagnostic {
+                    span: token.span,
+                    message: "整数リテラルが int の範囲を超えています".into(),
+                })?;
+                ExprKind::Int(value)
+            }
+            Kind::True | Kind::False => {
+                self.cursor += 1;
+                ExprKind::Bool(token.kind == Kind::True)
+            }
+            Kind::Ident => ExprKind::Name(self.name()?),
+            Kind::LeftParen => {
+                self.cursor += 1;
+                let mut expr = self.expression(0)?;
+                let end = self.expect(Kind::RightParen, "`)`")?;
+                expr.span = token.span.through(end.span);
+                return Ok(expr);
+            }
+            _ => return Err(self.expected("式")),
+        };
+        Ok(Expr {
+            span: token.span,
+            kind,
+        })
+    }
+
+    fn interpolation(&self, token: Token) -> Result<Vec<InterpolationPart>, Diagnostic> {
+        let start = token.span.start + 2;
+        let end = token.span.end - 1;
+        let mut chars = self.source[start..end]
+            .char_indices()
+            .map(|(index, ch)| (start + index, ch))
+            .peekable();
+        let mut parts = Vec::new();
+        let mut chunk = String::new();
+        let push_text =
+            |parts: &mut Vec<InterpolationPart>, chunk: &mut String| -> Result<(), Diagnostic> {
+                if !chunk.is_empty() {
+                    let value = decode_literal(chunk, false)
+                        .and_then(|value| String::from_utf8(value).ok())
+                        .ok_or_else(|| invalid_literal(token))?;
+                    parts.push(InterpolationPart::Text(value));
+                    chunk.clear();
+                }
+                Ok(())
+            };
+        while let Some((index, ch)) = chars.next() {
+            match ch {
+                '\\' => {
+                    chunk.push(ch);
+                    let (_, escaped) = chars.next().ok_or_else(|| invalid_literal(token))?;
+                    chunk.push(escaped);
+                    if escaped == 'u' && chars.next_if(|(_, ch)| *ch == '{').is_some() {
+                        chunk.push('{');
+                        loop {
+                            let (_, ch) = chars.next().ok_or_else(|| invalid_literal(token))?;
+                            chunk.push(ch);
+                            if ch == '}' {
+                                break;
+                            }
+                        }
+                    }
+                }
+                '{' | '}' if chars.next_if(|(_, next)| ch == *next).is_some() => chunk.push(ch),
+                '}' => {
+                    return Err(Diagnostic {
+                        span: Span {
+                            start: index,
+                            end: index + 1,
+                        },
+                        message: "`}` を表示するには `}}` と書いてください".into(),
+                    });
+                }
+                '{' => {
+                    push_text(&mut parts, &mut chunk)?;
+                    let field = index + 1;
+                    let close = crate::lexer::interpolation_end(self.source, field, true, 0)?;
+                    let mut tokens = lex(&self.source[field..close]).map_err(|mut error| {
+                        error.span.start += field;
+                        error.span.end += field;
+                        error
+                    })?;
+                    for token in &mut tokens {
+                        token.span.start += field;
+                        token.span.end += field;
+                    }
+                    let mut parser = Parser {
+                        source: self.source,
+                        tokens,
+                        cursor: 0,
+                    };
+                    let expr = parser.expression(0)?;
+                    let format = if parser.take(Kind::Colon) {
+                        self.source[parser.tokens[parser.cursor - 1].span.end..close].to_string()
+                    } else {
+                        parser.expect(Kind::Eof, "補間式の終わり")?;
+                        String::new()
+                    };
+                    parts.push(InterpolationPart::Value { expr, format });
+                    while chars.next_if(|(offset, _)| *offset <= close).is_some() {}
+                }
+                _ => chunk.push(ch),
+            }
+        }
+        push_text(&mut parts, &mut chunk)?;
+        Ok(parts)
+    }
+
+    fn member_name(&mut self) -> Result<Name, Diagnostic> {
+        let token = self.current();
+        if matches!(
+            token.kind,
+            Kind::Int
+                | Kind::Float
+                | Kind::Bool
+                | Kind::Byte
+                | Kind::String
+                | Kind::Bytes
+                | Kind::Null
+                | Kind::Set
+                | Kind::Dict
+        ) {
+            self.cursor += 1;
+            return Ok(Name {
+                span: token.span,
+                text: self.text(token).into(),
+            });
+        }
+        self.name()
+    }
+
+    fn name(&mut self) -> Result<Name, Diagnostic> {
+        let token = self.expect(Kind::Ident, "変数名")?;
+        Ok(Name {
+            span: token.span,
+            text: self.text(token).to_owned(),
+        })
+    }
+
+    fn current(&self) -> Token {
+        self.tokens[self.cursor]
+    }
+
+    fn take(&mut self, kind: Kind) -> bool {
+        if self.current().kind != kind {
+            return false;
+        }
+        if kind != Kind::Eof {
+            self.cursor += 1;
+        }
+        true
+    }
+
+    fn line_end(&mut self) -> Result<(), Diagnostic> {
+        self.expect(Kind::Newline, "改行")?;
+        self.skip_newlines();
+        Ok(())
+    }
+
+    fn skip_newlines(&mut self) {
+        while self.take(Kind::Newline) {}
+    }
+
+    fn expect(&mut self, kind: Kind, label: &str) -> Result<Token, Diagnostic> {
+        let token = self.current();
+        self.take(kind)
+            .then_some(token)
+            .ok_or_else(|| self.expected(label))
+    }
+
+    fn expected(&self, label: &str) -> Diagnostic {
+        Diagnostic {
+            span: self.current().span,
+            message: format!("{label}が必要です"),
+        }
+    }
+
+    fn text(&self, token: Token) -> &str {
+        &self.source[token.span.start..token.span.end]
+    }
+}
+
+fn invalid_literal(token: Token) -> Diagnostic {
+    Diagnostic {
+        span: token.span,
+        message: "文字列リテラルのエスケープが不正です".into(),
+    }
+}
+
+fn decode_literal(source: &str, bytes: bool) -> Option<Vec<u8>> {
+    let mut value = Vec::new();
+    let mut chars = source.chars();
+    while let Some(ch) = chars.next() {
+        let ch = if ch == '\\' {
+            match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '"' => '"',
+                '\\' => '\\',
+                'x' if bytes => {
+                    let hi = chars.next()?.to_digit(16)?;
+                    let lo = chars.next()?.to_digit(16)?;
+                    value.push((hi * 16 + lo) as u8);
+                    continue;
+                }
+                'u' if !bytes && chars.next()? == '{' => {
+                    let mut number = 0u32;
+                    let mut digits = 0;
+                    loop {
+                        let digit = chars.next()?;
+                        if digit == '}' {
+                            break;
+                        }
+                        digits += 1;
+                        if digits > 6 {
+                            return None;
+                        }
+                        number = number * 16 + digit.to_digit(16)?;
+                    }
+                    if digits == 0 {
+                        return None;
+                    }
+                    char::from_u32(number)?
+                }
+                _ => return None,
+            }
+        } else {
+            ch
+        };
+        if bytes && !ch.is_ascii() {
+            return None;
+        }
+        value.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+    Some(value)
+}
+
+fn infix(kind: Kind) -> Option<(BinaryOp, u8)> {
+    let comparison = match kind {
+        Kind::Coalesce => return Some((BinaryOp::Coalesce, 0)),
+        Kind::Plus => return Some((BinaryOp::Add, 8)),
+        Kind::Minus => return Some((BinaryOp::Subtract, 8)),
+        Kind::Star => return Some((BinaryOp::Multiply, 9)),
+        Kind::Slash => return Some((BinaryOp::Divide, 9)),
+        Kind::IntegerDivide => return Some((BinaryOp::IntegerDivide, 9)),
+        Kind::Remainder => return Some((BinaryOp::Remainder, 9)),
+        Kind::Power => return Some((BinaryOp::Power, 11)),
+        Kind::BitOr => return Some((BinaryOp::BitOr, 4)),
+        Kind::BitXor => return Some((BinaryOp::BitXor, 5)),
+        Kind::BitAnd => return Some((BinaryOp::BitAnd, 6)),
+        Kind::ShiftLeft => return Some((BinaryOp::ShiftLeft, 7)),
+        Kind::ShiftRight => return Some((BinaryOp::ShiftRight, 7)),
+        Kind::Or => return Some((BinaryOp::Or, 1)),
+        Kind::And => return Some((BinaryOp::And, 2)),
+        Kind::EqualEqual => Comparison::Equal,
+        Kind::NotEqual => Comparison::NotEqual,
+        Kind::Less => Comparison::Less,
+        Kind::LessEqual => Comparison::LessEqual,
+        Kind::Greater => Comparison::Greater,
+        Kind::GreaterEqual => Comparison::GreaterEqual,
+        _ => return None,
+    };
+    Some((BinaryOp::Compare(comparison), 3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn main_body(program: &Program) -> &[Stmt] {
+        match &program.items[0] {
+            Item::Function(function) => &function.statements,
+            _ => panic!("expected function"),
+        }
+    }
+
+    #[test]
+    fn parens_associativity_and_spans() {
+        let source = "func main()\r\n  print(1 + 2 + (3 + 4))\r\nendfunc\n";
+        let program = parse(source).unwrap();
+        let StmtKind::Print(args) = &main_body(&program)[0].kind else {
+            panic!("expected print")
+        };
+        let ExprKind::Binary(BinaryOp::Add, lhs, rhs) = &args[0].kind else {
+            panic!("expected addition")
+        };
+        assert!(matches!(lhs.kind, ExprKind::Binary(BinaryOp::Add, ..)));
+        assert!(matches!(rhs.kind, ExprKind::Binary(BinaryOp::Add, ..)));
+        assert_eq!(&source[rhs.span.start..rhs.span.end], "(3 + 4)");
+        assert_eq!(program.span.end, source.len() - 1);
+    }
+
+    #[test]
+    fn rejects_bad_syntax_and_out_of_range_integer() {
+        let source = "func main()\nprint(9223372036854775808)\nendfunc";
+        let error = parse(source).unwrap_err();
+        assert_eq!(
+            &source[error.span.start..error.span.end],
+            "9223372036854775808"
+        );
+        assert!(parse("func main()\nprint(1\nendfunc").is_err());
+        assert!(parse("func main()").is_err());
+        assert!(parse("func main()\nendfunc print(1)").is_err());
+        assert!(parse("func main()\nprint(1) print(2)\nendfunc").is_err());
+        assert!(parse("func main()\nlet x = true == false == true\nendfunc").is_err());
+    }
+
+    #[test]
+    fn marks_the_entire_invalid_utf8_character() {
+        let source = "func main()\nあ\nendfunc";
+        let error = parse(source).unwrap_err();
+        assert_eq!(&source[error.span.start..error.span.end], "あ");
+    }
+
+    #[test]
+    fn comment_newlines_follow_parenthesis_depth() {
+        let source =
+            "/*見出し*/\nfunc main() ' 開始\nprint(1) /* (\n */ print(2 /* /*\n */\n + 3)\nendfunc";
+        assert_eq!(main_body(&parse(source).unwrap()).len(), 2);
+        assert!(parse("func main()\nlet x = 1 /*\n*/ + 2\nendfunc").is_err());
+        let source = "func main()\n/* 閉じていない";
+        let error = parse(source).unwrap_err();
+        assert_eq!(&source[error.span.start..error.span.end], "/*");
+    }
+}

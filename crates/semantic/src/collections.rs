@@ -1,0 +1,643 @@
+use super::*;
+
+pub(super) fn builtin(op: Operation, args: Vec<HirExpr>, ty: Type, span: Span) -> HirExpr {
+    HirExpr {
+        span,
+        ty,
+        kind: HirExprKind::Call {
+            callee: Callee::Builtin(op),
+            args,
+        },
+    }
+}
+
+pub(super) fn integer(value: i64, span: Span) -> HirExpr {
+    HirExpr {
+        span,
+        ty: Type::Int,
+        kind: HirExprKind::Int(value),
+    }
+}
+
+pub(super) fn literal(value: &[u8], ty: Type, span: Span) -> HirExpr {
+    HirExpr {
+        span,
+        ty,
+        kind: HirExprKind::Data(value.to_vec()),
+    }
+}
+
+impl Analyzer<'_, '_> {
+    pub(super) fn array_literal(
+        &self,
+        elements: &[Expr],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<HirExpr, Diagnostic> {
+        let element_type = match optional_payload(expected) {
+            Some(Type::Array(element, 1)) => element.as_ref().clone(),
+            _ => {
+                let Some(first) = elements.first() else {
+                    return Err(Diagnostic {
+                        span,
+                        message: "空の配列には要素型の指定が必要です".into(),
+                    });
+                };
+                let ty = self.expression(first, false, None)?.ty;
+                if matches!(ty, Type::Int | Type::Byte)
+                    && elements[1..]
+                        .iter()
+                        .map(|expr| self.expression(expr, false, None))
+                        .collect::<Result<Vec<_>, _>>()?
+                        .iter()
+                        .any(|value| value.ty == Type::Float)
+                {
+                    Type::Float
+                } else {
+                    ty
+                }
+            }
+        };
+        if matches!(element_type, Type::Void | Type::Null) {
+            return Err(Diagnostic {
+                span,
+                message: "配列の要素には値が必要です".into(),
+            });
+        }
+        let mut args = vec![integer(element_type.storage_kind(), span)];
+        for element in elements {
+            args.push(self.typed(element, element_type.clone())?);
+        }
+        Ok(builtin(
+            Operation::ArrayLiteral,
+            args,
+            Type::Array(Box::new(element_type), 1),
+            span,
+        ))
+    }
+
+    pub(super) fn braces(
+        &self,
+        elements: &[(Expr, Option<Expr>)],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<HirExpr, Diagnostic> {
+        let (key, value) = match optional_payload(expected) {
+            Some(Type::Dict(key, value)) => (key.as_ref().clone(), Some(value.as_ref().clone())),
+            Some(Type::Set(key)) => (key.as_ref().clone(), None),
+            _ => {
+                let Some((key, value)) = elements.first() else {
+                    return Err(Diagnostic {
+                        span,
+                        message: "空の辞書・集合には型の指定が必要です".into(),
+                    });
+                };
+                let key = self.expression(key, false, None)?.ty;
+                let value = value
+                    .as_ref()
+                    .map(|expr| self.expression(expr, false, None).map(|value| value.ty))
+                    .transpose()?;
+                (key, value)
+            }
+        };
+        require_key(&key, span)?;
+        let mut args = vec![integer(i64::from(key.is_managed()), span)];
+        if let Some(ty) = &value {
+            if matches!(*ty, Type::Void | Type::Null) {
+                return Err(Diagnostic {
+                    span,
+                    message: "辞書の項目には値が必要です".into(),
+                });
+            }
+            args.push(integer(ty.storage_kind(), span));
+        }
+        for (expr, second) in elements {
+            args.push(self.typed(expr, key.clone())?);
+            match (&value, second) {
+                (Some(ty), Some(expr)) => args.push(self.typed(expr, ty.clone())?),
+                (None, None) => {}
+                _ => {
+                    return Err(Diagnostic {
+                        span: expr.span,
+                        message: "辞書と集合の要素を混在できません".into(),
+                    });
+                }
+            }
+        }
+        let (op, ty) = match value {
+            Some(value) => (
+                Operation::DictLiteral,
+                Type::Dict(Box::new(key), Box::new(value)),
+            ),
+            None => (Operation::SetLiteral, Type::Set(Box::new(key))),
+        };
+        Ok(builtin(op, args, ty, span))
+    }
+
+    pub(super) fn require_writable_record(&self, target: &Expr) -> Result<(), Diagnostic> {
+        match &target.kind {
+            ExprKind::Name(name) => {
+                let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
+                match binding.value {
+                    BindingValue::Local { writable: true, .. } | BindingValue::Global(_) => Ok(()),
+                    _ => Err(Diagnostic {
+                        span: name.span,
+                        message: "読み取り専用の値には代入できません".into(),
+                    }),
+                }
+            }
+            ExprKind::Member { target, .. } => self.require_writable_record(target),
+            ExprKind::Index { .. } => Ok(()), // The container may be shared, including through a read-only binding.
+            _ => Err(Diagnostic {
+                span: target.span,
+                message: "フィールドの代入先が必要です".into(),
+            }),
+        }
+    }
+
+    pub(super) fn field(
+        &self,
+        target: &Expr,
+        name: &Name,
+        borrow: bool,
+    ) -> Result<(HirExpr, usize, Type), Diagnostic> {
+        let mut receiver = self.expression(target, false, None)?;
+        if let Type::Standard(ty) = receiver.ty {
+            if borrow && ty != xb_abi::standard::PublicType::Options {
+                return Err(Diagnostic {
+                    span: name.span,
+                    message: "この標準型のフィールドには代入できません".into(),
+                });
+            }
+            if borrow {
+                self.borrow_record(target, &mut receiver)?;
+            }
+            let (index, (_, ty)) = ty
+                .fields()
+                .iter()
+                .enumerate()
+                .find(|(_, (field, _))| *field == name.text)
+                .ok_or_else(|| unknown(name))?;
+            return Ok((receiver, index, standard::language_type(*ty)));
+        }
+        if borrow {
+            self.borrow_record(target, &mut receiver)?;
+        }
+        let Type::Struct(id) = &receiver.ty else {
+            return Err(Diagnostic {
+                span: target.span,
+                message: "フィールド参照には構造体が必要です".into(),
+            });
+        };
+        let (index, (_, ty)) = self
+            .world
+            .fields(id)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (field, _))| field.text == name.text)
+            .ok_or_else(|| unknown(name))?;
+        Ok((receiver, index, ty.clone()))
+    }
+
+    fn borrow_record(&self, source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
+        match &source.kind {
+            ExprKind::Member { target, name } => {
+                let (base, index, ty) = self.field(target, name, true)?;
+                *receiver = builtin(
+                    Operation::BorrowField,
+                    vec![base, integer(index as i64, name.span)],
+                    ty,
+                    source.span,
+                );
+            }
+            ExprKind::Index { .. } => {
+                if let HirExprKind::Call { callee, .. } = &mut receiver.kind {
+                    *callee = Callee::Builtin(Operation::BorrowElement);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn known_shape(&self, expr: &HirExpr) -> Option<Vec<Option<i64>>> {
+        match &expr.kind {
+            HirExprKind::Local(id) => self.known_shapes.get(id).cloned(),
+            HirExprKind::Call {
+                callee: Callee::Builtin(Operation::ArrayLiteral),
+                args,
+            } => Some(vec![Some((args.len() - 1) as i64)]),
+            HirExprKind::Call {
+                callee: Callee::Builtin(Operation::ArrayFill),
+                args,
+            } => Some(
+                args[2..]
+                    .iter()
+                    .map(|arg| flow::known_int(arg).filter(|&n| n >= 0))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    pub(super) fn index(
+        &self,
+        target: &Expr,
+        indices: &[Expr],
+    ) -> Result<(HirExpr, Vec<HirExpr>, Type), Diagnostic> {
+        let receiver = self.expression(target, false, None)?;
+        if receiver.ty == Type::Standard(xb_abi::standard::PublicType::Json) {
+            let [index] = indices else {
+                return Err(Diagnostic {
+                    span: target.span,
+                    message: "JSON の添字を1つ指定してください".into(),
+                });
+            };
+            let mut index = self.expression(index, false, None)?;
+            if index.ty == Type::Byte {
+                promote(&mut index, &Type::Int);
+            }
+            if !matches!(index.ty, Type::Int | Type::String) {
+                return Err(Diagnostic {
+                    span: index.span,
+                    message: "JSON の添字には int または string が必要です".into(),
+                });
+            }
+            let ty = receiver.ty.clone();
+            return Ok((receiver, vec![index], ty));
+        }
+        if let Type::Dict(key, value) = &receiver.ty {
+            let [index] = indices else {
+                return Err(Diagnostic {
+                    span: target.span,
+                    message: "辞書にはキーを1つ指定してください".into(),
+                });
+            };
+            let index = self.typed(index, key.as_ref().clone())?;
+            let value = value.as_ref().clone();
+            return Ok((receiver, vec![index], value));
+        }
+        let (element, rank) = match &receiver.ty {
+            Type::Array(element, rank) => (element.as_ref().clone(), *rank),
+            Type::Bytes => (Type::Byte, 1),
+            _ => {
+                return Err(Diagnostic {
+                    span: target.span,
+                    message: "添字を使える値が必要です".into(),
+                });
+            }
+        };
+        if indices.len() != rank {
+            return Err(Diagnostic {
+                span: target.span,
+                message: format!("添字を {rank} 個指定してください"),
+            });
+        }
+        let shape = self.known_shape(&receiver);
+        let mut resolved = Vec::with_capacity(indices.len());
+        for (axis, index) in indices.iter().enumerate() {
+            let index = self.typed(index, Type::Int)?;
+            if let Some(value) = flow::known_int(&index) {
+                let length = shape.as_ref().and_then(|dims| dims[axis]);
+                if value < 0 || length.is_some_and(|length| value >= length) {
+                    return Err(Diagnostic {
+                        span: index.span,
+                        message: "添字が範囲外です".into(),
+                    });
+                }
+            }
+            resolved.push(index);
+        }
+        Ok((receiver, resolved, element))
+    }
+
+    pub(super) fn print(&self, args: &[Expr], span: Span) -> Result<HirStmt, Diagnostic> {
+        let values = args
+            .iter()
+            .map(|expr| self.expression(expr, false, None))
+            .collect::<Result<Vec<_>, _>>()?;
+        if values.len() == 1 && matches!(values[0].ty, Type::Int | Type::Byte) {
+            return Ok(HirStmt::Print(values.into_iter().next().unwrap()));
+        }
+        let mut args = Vec::with_capacity(values.len() * 2);
+        for value in values {
+            let tag = print_tag(&value.ty).ok_or_else(|| Diagnostic {
+                span: value.span,
+                message: "表示できる型の値が必要です".into(),
+            })?;
+            args.push(integer(tag, value.span));
+            args.push(value);
+        }
+        Ok(HirStmt::Call(builtin(
+            Operation::PrintValues,
+            args,
+            Type::Void,
+            span,
+        )))
+    }
+
+    pub(super) fn byte_value(&self, expr: &Expr) -> Result<HirExpr, Diagnostic> {
+        let value = self.typed(expr, Type::Int)?;
+        if let Some(number) = flow::known_int(&value)
+            && u8::try_from(number).is_err()
+        {
+            return Err(Diagnostic {
+                span: expr.span,
+                message: "byte の値は 0 から 255 の範囲が必要です".into(),
+            });
+        }
+        Ok(builtin(
+            Operation::ByteCast,
+            vec![value],
+            Type::Byte,
+            expr.span,
+        ))
+    }
+
+    pub(super) fn collection_builtin(
+        &self,
+        name: &Name,
+        args: &[Expr],
+        span: Span,
+        expected: Option<&Type>,
+    ) -> Result<Option<HirExpr>, Diagnostic> {
+        let wrong_arity = || Diagnostic {
+            span,
+            message: format!("`{}` の引数の個数が不正です", name.text),
+        };
+        let result = match name.text.as_str() {
+            "array" => {
+                let [initial, dimensions @ ..] = args else {
+                    return Err(wrong_arity());
+                };
+                if dimensions.is_empty() {
+                    return Err(wrong_arity());
+                }
+                let hint = match optional_payload(expected) {
+                    Some(Type::Array(element, rank)) if *rank == dimensions.len() => {
+                        Some(element.as_ref())
+                    }
+                    _ => None,
+                };
+                let initial = self.expression(initial, false, hint)?;
+                if matches!(initial.ty, Type::Void | Type::Null) {
+                    return Err(Diagnostic {
+                        span: initial.span,
+                        message: "配列の初期値が必要です".into(),
+                    });
+                }
+                let element = initial.ty.clone();
+                let mut resolved = vec![integer(element.storage_kind(), span), initial];
+                for dim in dimensions {
+                    resolved.push(self.typed(dim, Type::Int)?);
+                }
+                builtin(
+                    Operation::ArrayFill,
+                    resolved,
+                    Type::Array(Box::new(element), dimensions.len()),
+                    span,
+                )
+            }
+            "byte" => {
+                let [value] = args else {
+                    return Err(wrong_arity());
+                };
+                builtin(
+                    Operation::ByteCast,
+                    vec![self.typed(value, Type::Int)?],
+                    Type::Byte,
+                    span,
+                )
+            }
+            "bytelen" | "charat" | "substr" | "encode" | "decode" | "slice" => {
+                let (op, input, output, arity) = match name.text.as_str() {
+                    "bytelen" => (Operation::Len, Type::String, Type::Int, 1),
+                    "charat" => (Operation::CharAt, Type::String, Type::String, 2),
+                    "substr" => (Operation::Substr, Type::String, Type::String, 3),
+                    "encode" => (Operation::Encode, Type::String, Type::Bytes, 1),
+                    "decode" => (Operation::Decode, Type::Bytes, Type::String, 1),
+                    "slice" => (Operation::Slice, Type::Bytes, Type::Bytes, 3),
+                    _ => unreachable!(),
+                };
+                if args.len() != arity {
+                    return Err(wrong_arity());
+                }
+                let mut values = vec![self.typed(&args[0], input)?];
+                for arg in &args[1..] {
+                    values.push(self.typed(arg, Type::Int)?);
+                }
+                builtin(op, values, output, span)
+            }
+            "get" | "contains" | "remove" | "keys" | "values" | "add" | "union"
+            | "intersection" => {
+                let [target, tail @ ..] = args else {
+                    return Err(wrong_arity());
+                };
+                let target = self.expression(target, false, None)?;
+                match (&target.ty, name.text.as_str(), tail) {
+                    (Type::Dict(key, value), "get", [expr]) => {
+                        let key = self.typed(expr, key.as_ref().clone())?;
+                        let ty = if matches!(**value, Type::Optional(_)) {
+                            value.as_ref().clone()
+                        } else {
+                            Type::Optional(value.clone())
+                        };
+                        builtin(Operation::DictGet, vec![target, key], ty, span)
+                    }
+                    (Type::Dict(key, _), "contains" | "remove", [expr]) => {
+                        let key = self.typed(expr, key.as_ref().clone())?;
+                        let contains = name.text == "contains";
+                        builtin(
+                            if contains {
+                                Operation::Contains
+                            } else {
+                                Operation::DictRemove
+                            },
+                            vec![target, key],
+                            if contains { Type::Bool } else { Type::Void },
+                            span,
+                        )
+                    }
+                    (Type::Dict(key, value), "keys" | "values", []) => {
+                        let keys = name.text == "keys";
+                        let ty = Type::Array(if keys { key.clone() } else { value.clone() }, 1);
+                        builtin(
+                            if keys {
+                                Operation::Keys
+                            } else {
+                                Operation::Values
+                            },
+                            vec![target],
+                            ty,
+                            span,
+                        )
+                    }
+                    (Type::Set(ty), "add" | "contains", [expr]) => {
+                        let value = self.typed(expr, ty.as_ref().clone())?;
+                        let contains = name.text == "contains";
+                        builtin(
+                            if contains {
+                                Operation::Contains
+                            } else {
+                                Operation::SetAdd
+                            },
+                            vec![target, value],
+                            if contains { Type::Bool } else { Type::Void },
+                            span,
+                        )
+                    }
+                    (Type::Set(_), "union" | "intersection", [expr]) => {
+                        let ty = target.ty.clone();
+                        let other = self.typed(expr, ty.clone())?;
+                        let op = if name.text == "union" {
+                            Operation::Union
+                        } else {
+                            Operation::Intersection
+                        };
+                        builtin(op, vec![target, other], ty, span)
+                    }
+                    _ => {
+                        return Err(Diagnostic {
+                            span,
+                            message: format!("`{}` の引数の型または個数が不正です", name.text),
+                        });
+                    }
+                }
+            }
+            "len" | "append" | "remove_at" => {
+                let [target, tail @ ..] = args else {
+                    return Err(wrong_arity());
+                };
+                let target = self.expression(target, false, None)?;
+                let (element, rank) = match &target.ty {
+                    Type::Dict(..) | Type::Set(_) if name.text == "len" && tail.is_empty() => {
+                        return Ok(Some(builtin(Operation::Len, vec![target], Type::Int, span)));
+                    }
+                    Type::String if name.text == "len" && tail.is_empty() => {
+                        return Ok(Some(builtin(
+                            Operation::TextLen,
+                            vec![target],
+                            Type::Int,
+                            span,
+                        )));
+                    }
+                    Type::Bytes => {
+                        let result = match (name.text.as_str(), tail) {
+                            ("len", []) => builtin(Operation::Len, vec![target], Type::Int, span),
+                            ("append", [value]) => builtin(
+                                Operation::Append,
+                                vec![target, self.byte_value(value)?],
+                                Type::Void,
+                                span,
+                            ),
+                            _ => return Err(wrong_arity()),
+                        };
+                        return Ok(Some(result));
+                    }
+                    Type::Array(element, rank) => (element.clone(), *rank),
+                    _ => {
+                        return Err(Diagnostic {
+                            span: target.span,
+                            message: "配列が必要です".into(),
+                        });
+                    }
+                };
+                match (name.text.as_str(), tail) {
+                    ("len", []) => builtin(Operation::Len, vec![target], Type::Int, span),
+                    ("len", [dimension]) => {
+                        let dimension = self.typed(dimension, Type::Int)?;
+                        builtin(
+                            Operation::Dimension,
+                            vec![target, dimension],
+                            Type::Int,
+                            span,
+                        )
+                    }
+                    ("append" | "remove_at", [_]) if rank != 1 => {
+                        return Err(Diagnostic {
+                            span: target.span,
+                            message: "一次元配列が必要です".into(),
+                        });
+                    }
+                    ("append", [value]) => {
+                        let value = self.typed(value, element.as_ref().clone())?;
+                        builtin(Operation::Append, vec![target, value], Type::Void, span)
+                    }
+                    ("remove_at", [index]) => {
+                        let index = self.typed(index, Type::Int)?;
+                        builtin(Operation::Remove, vec![target, index], Type::Void, span)
+                    }
+                    _ => return Err(wrong_arity()),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+}
+
+fn optional_payload(ty: Option<&Type>) -> Option<&Type> {
+    match ty {
+        Some(Type::Optional(inner)) => Some(inner),
+        _ => ty,
+    }
+}
+
+pub(super) fn print_tag(ty: &Type) -> Option<i64> {
+    match ty {
+        Type::Int | Type::Byte => Some(xb_abi::PRINT_INT),
+        Type::Bool => Some(xb_abi::PRINT_BOOL),
+        Type::String => Some(xb_abi::PRINT_TEXT),
+        Type::Null => Some(xb_abi::PRINT_NULL),
+        Type::Float => Some(xb_abi::PRINT_FLOAT),
+        Type::Optional(inner) => print_tag(inner).map(|tag| tag + xb_abi::PRINT_OPTIONAL),
+        _ => None,
+    }
+}
+
+pub(super) fn require_key(ty: &Type, span: Span) -> Result<(), Diagnostic> {
+    if matches!(
+        ty,
+        Type::Int | Type::Bool | Type::Byte | Type::String | Type::Enum(_)
+    ) {
+        Ok(())
+    } else {
+        Err(Diagnostic {
+            span,
+            message: format!("型 `{ty}` は辞書キーや集合要素には使えません"),
+        })
+    }
+}
+
+// An arbitrary call can mutate every array reachable from a global or an alias.
+// Do not carry size facts across it or across control-flow joins.
+pub(super) fn can_track_shapes(statement: &Stmt) -> bool {
+    match &statement.kind {
+        StmtKind::Declare(decl) => no_calls(&decl.value),
+        StmtKind::Assign { target, value, .. } => no_calls(target) && no_calls(value),
+        StmtKind::Print(values) => values.iter().all(no_calls),
+        StmtKind::Return(value) => value.as_ref().is_none_or(no_calls),
+        _ => false,
+    }
+}
+
+fn no_calls(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Call { .. } => false,
+        ExprKind::Interpolated(parts) => parts.iter().all(|part| match part {
+            xb_syntax::InterpolationPart::Text(_) => true,
+            xb_syntax::InterpolationPart::Value { expr, .. } => no_calls(expr),
+        }),
+        ExprKind::Unary(_, operand) => no_calls(operand),
+        ExprKind::Binary(_, lhs, rhs) => no_calls(lhs) && no_calls(rhs),
+        ExprKind::Member { target, .. } => no_calls(target),
+        ExprKind::Index {
+            target, indices, ..
+        } => no_calls(target) && indices.iter().all(no_calls),
+        ExprKind::Array(items) => items.iter().all(no_calls),
+        ExprKind::Braces(items) => items
+            .iter()
+            .all(|(first, second)| no_calls(first) && second.as_ref().is_none_or(no_calls)),
+        _ => true,
+    }
+}

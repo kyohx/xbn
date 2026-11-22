@@ -1,0 +1,437 @@
+# XBN 標準例外リファレンス v0.1.2（ベータ）
+
+標準例外11種のコンストラクターを収録する。各コンストラクターは例外値を生成し、`throw` がその値を送出する。`catch e: Error` はすべての標準例外を捕捉する。捕捉順や `finally` の規則は [言語仕様書の「例外と診断」](XBN-LANGUAGE-SPEC.md#61-例外と診断) を参照。
+
+## 目次
+
+- [`Error`](#error)
+- [`FileError`](#fileerror)
+- [`NetworkError`](#networkerror)
+- [`ProcessError`](#processerror)
+- [`ValueError`](#valueerror)
+- [`IndexError`](#indexerror)
+- [`KeyError`](#keyerror)
+- [`ZeroDivisionError`](#zerodivisionerror)
+- [`OverflowError`](#overflowerror)
+- [`EOFError`](#eoferror)
+- [`AssertionError`](#assertionerror)
+
+## 例外コンストラクター
+
+### `Error`
+
+**関数名**　`Error`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+Error(message: string) -> Error
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　Error 型の例外値。
+
+**機能説明**　一般的なエラーを表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw Error("example")
+    catch err: Error
+        print("Error を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+Error を捕捉
+```
+
+### `FileError`
+
+**関数名**　`FileError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+FileError(message: string) -> FileError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　FileError 型の例外値。
+
+**機能説明**　ファイル操作の失敗を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw FileError("example")
+    catch err: FileError
+        print("FileError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+FileError を捕捉
+```
+
+### `NetworkError`
+
+**関数名**　`NetworkError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+NetworkError(message: string) -> NetworkError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　NetworkError 型の例外値。
+
+**機能説明**　通信操作の失敗を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw NetworkError("example")
+    catch err: NetworkError
+        print("NetworkError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+NetworkError を捕捉
+```
+
+### `ProcessError`
+
+**関数名**　`ProcessError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+ProcessError(message: string) -> ProcessError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　ProcessError 型の例外値。
+
+**機能説明**　プロセス操作の失敗を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw ProcessError("example")
+    catch err: ProcessError
+        print("ProcessError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ProcessError を捕捉
+```
+
+### `ValueError`
+
+**関数名**　`ValueError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+ValueError(message: string) -> ValueError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　ValueError 型の例外値。
+
+**機能説明**　値やデータの形式の不正を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw ValueError("example")
+    catch err: ValueError
+        print("ValueError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ValueError を捕捉
+```
+
+### `IndexError`
+
+**関数名**　`IndexError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+IndexError(message: string) -> IndexError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　IndexError 型の例外値。
+
+**機能説明**　添字や範囲の不正を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw IndexError("example")
+    catch err: IndexError
+        print("IndexError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+IndexError を捕捉
+```
+
+### `KeyError`
+
+**関数名**　`KeyError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+KeyError(message: string) -> KeyError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　KeyError 型の例外値。
+
+**機能説明**　必要なキーの欠損を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw KeyError("example")
+    catch err: KeyError
+        print("KeyError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+KeyError を捕捉
+```
+
+### `ZeroDivisionError`
+
+**関数名**　`ZeroDivisionError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+ZeroDivisionError(message: string) -> ZeroDivisionError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　ZeroDivisionError 型の例外値。
+
+**機能説明**　整数のゼロ除算を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw ZeroDivisionError("example")
+    catch err: ZeroDivisionError
+        print("ZeroDivisionError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ZeroDivisionError を捕捉
+```
+
+### `OverflowError`
+
+**関数名**　`OverflowError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+OverflowError(message: string) -> OverflowError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　OverflowError 型の例外値。
+
+**機能説明**　数値または格納サイズのオーバーフローを表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw OverflowError("example")
+    catch err: OverflowError
+        print("OverflowError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+OverflowError を捕捉
+```
+
+### `EOFError`
+
+**関数名**　`EOFError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+EOFError(message: string) -> EOFError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　EOFError 型の例外値。
+
+**機能説明**　入力の終了を表す例外値を生成する。送出は `throw` で行う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw EOFError("example")
+    catch err: EOFError
+        print("EOFError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+EOFError を捕捉
+```
+
+### `AssertionError`
+
+**関数名**　`AssertionError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+AssertionError(message: string) -> AssertionError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　AssertionError 型の例外値。
+
+**機能説明**　検証失敗を表す例外値を生成する。明示的な送出には `throw` を使う。標準モジュール `test` も、検証が失敗した場合にこの型を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw AssertionError("検証失敗")
+    catch err: AssertionError
+        print("AssertionError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+AssertionError を捕捉
+```
