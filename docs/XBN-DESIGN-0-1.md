@@ -235,9 +235,9 @@ macOS などから AArch64 Linux で確認する場合は、リポジトリ直�
 docker compose run --rm -T test
 ```
 
-[compose.yaml](../compose.yaml) の `test` サービスは Debian 12 と Rust 1.90.0 の `linux/arm64` コンテナを起動する。ソースは読み取り専用でマウントし、コンテナ内にコピーしてから、`Cargo.lock` を固定した全体テストと Linux スモークテストを順に実行する。
+[compose.yaml](../compose.yaml) の `test` サービスは Debian 12 と Rust 1.100.0 の `linux/arm64` コンテナを起動する。ソースは読み取り専用でマウントし、コンテナ内にコピーしてから、`Cargo.lock` を固定した全体テストと Linux スモークテストを順に実行する。
 
-Linux GNU環境の同じCPU上で、リポジトリ直下から実行する。Rust 1.90以上とCツールチェーンを使う。
+Linux GNU環境の同じCPU上で、リポジトリ直下から実行する。Rust 1.100.0 と C ツールチェーンを使う。Rustup はリポジトリの設定からこのバージョンを選ぶ。[rust-toolchain.toml](../rust-toolchain.toml)
 
 ```sh
 cargo test --workspace --locked

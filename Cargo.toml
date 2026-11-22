@@ -13,7 +13,7 @@ members = [
 [workspace.package]
 edition = "2024"
 version = "0.1.2"
-rust-version = "1.90"
+rust-version = "1.100.0"
 
 [workspace.dependencies]
 cranelift-codegen = "=0.125.4"
