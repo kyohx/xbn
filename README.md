@@ -67,10 +67,14 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 
 macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のテストは `docker compose run --rm -T test`、Linux x86-64 のテストは `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` で実行できます。
 
+### ソースコードの整形
+
+`target/debug/xbc fmt examples/hello.xbn` は指定ファイルを整形して上書きします。インデントはスペース4文字です。構文エラーがある場合は位置を表示し、ファイルを変更せずに終了します。
+
 ## ベータ版の制限
 
 - **対象環境**: `xbc` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbc` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbc` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、`xbc fmt`、`xbc test`、パッケージ管理は未実装です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、`xbc test`、パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
