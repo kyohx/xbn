@@ -62,6 +62,13 @@ grep -Fxq '3 passed, 0 failed, 0 errors' "$workdir/stdout"
 
 check_xbn_test "$suite/nested/test_state.xbn"
 
+"$xbc" test --quiet "$suite/nested/test_state.xbn" > "$workdir/stdout" 2> "$workdir/stderr"
+printf '1 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
+test ! -s "$workdir/stderr"
+(cd "$suite" && "$xbc" test --quiet > "$workdir/stdout" 2> "$workdir/stderr")
+printf '3 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
+test ! -s "$workdir/stderr"
+
 cat > "$suite/test_failure.xbn" <<'XBN'
 import system
 import test
@@ -98,6 +105,13 @@ grep -Fq 'AssertionError: sample assertion' "$workdir/stderr"
 grep -Fq "$suite/test_failure.xbn:6:5" "$workdir/stderr"
 grep -Fxq 'captured output' "$workdir/stderr"
 grep -Fq "$suite/test_invalid.xbn:1:6" "$workdir/stderr"
+
+cp "$workdir/stderr" "$workdir/expected"
+status=0
+"$xbc" test "$suite" --quiet > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+printf '4 passed, 2 failed, 1 errors\n' | cmp - "$workdir/stdout"
+cmp "$workdir/expected" "$workdir/stderr"
 
 status=0
 "$xbc" test "$suite/empty" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?

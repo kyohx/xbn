@@ -30,6 +30,7 @@ impl Suite {
 
 #[derive(Default)]
 struct Report {
+    quiet: bool,
     passed: usize,
     failed: usize,
     errors: usize,
@@ -50,7 +51,10 @@ impl Report {
         self.errors += count;
         self.details
             .push(Detail::Error(path.display().to_string(), error));
-        progress(&"E".repeat(count))
+        if !self.quiet {
+            progress(&"E".repeat(count))?;
+        }
+        Ok(())
     }
 
     fn finish(self) -> Result<(), String> {
@@ -88,9 +92,11 @@ impl Report {
     }
 }
 
-pub fn run(path: &Path) -> Result<(), String> {
+pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
     let files = discover(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    println!("==================== test session starts ====================");
+    if !quiet {
+        println!("==================== test session starts ====================");
+    }
     let suites: Vec<_> = files
         .into_iter()
         .map(|file| {
@@ -104,20 +110,27 @@ pub fn run(path: &Path) -> Result<(), String> {
         .map(|suite| suite.tests.len())
         .sum();
     let collection_errors = suites.iter().filter(|(_, suite)| suite.is_err()).count();
-    if collection_errors == 0 {
-        println!("collected {items} items");
-    } else {
-        println!("collected {items} items / {collection_errors} collection errors");
+    if !quiet {
+        if collection_errors == 0 {
+            println!("collected {items} items");
+        } else {
+            println!("collected {items} items / {collection_errors} collection errors");
+        }
     }
 
     let workspace = TempDir::new().map_err(|error| format!("作業領域を作成できません: {error}"))?;
     let executable = workspace.0.join("xbn-tests");
-    let mut report = Report::default();
+    let mut report = Report {
+        quiet,
+        ..Report::default()
+    };
     for (file, suite) in suites {
         if matches!(&suite, Ok(suite) if suite.tests.is_empty()) {
             continue;
         }
-        progress(&format!("{} ", file.display()))?;
+        if !quiet {
+            progress(&format!("{} ", file.display()))?;
+        }
         match suite {
             Ok(suite) => match prepare(&suite, &workspace.0, &executable) {
                 Ok(()) => run_suite(&file, suite.tests, &executable, &mut report)?,
@@ -125,8 +138,10 @@ pub fn run(path: &Path) -> Result<(), String> {
             },
             Err(error) => report.error(&file, error, 1)?,
         }
-        let percent = report.completed() * 100 / (items + collection_errors);
-        println!(" [{percent:>3}%]");
+        if !quiet {
+            let percent = report.completed() * 100 / (items + collection_errors);
+            println!(" [{percent:>3}%]");
+        }
     }
     report.finish()
 }
@@ -162,7 +177,9 @@ fn run_suite(
                 "E"
             }
         };
-        progress(marker)?;
+        if !report.quiet {
+            progress(marker)?;
+        }
     }
     Ok(())
 }
