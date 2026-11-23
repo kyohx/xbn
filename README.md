@@ -1,0 +1,73 @@
+# XBN - a programming language
+
+XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
+
+**現在は v0.1.3 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+
+## コード例
+
+実行は `func main()` から始まります。次の例では、負の件数を `ValueError` として送出し、呼び出し元で捕捉します。
+
+```basic
+func parse_count(text: string) -> int
+    let count = int(text)
+    if count < 0 then
+        throw ValueError("件数には0以上を指定してください")
+    endif
+    return count
+endfunc
+
+func main()
+    try
+        print(parse_count("-1"))
+    catch e: ValueError
+        print("件数が不正です")
+    finally
+        print("処理を終了しました")
+    endtry
+endfunc
+```
+
+## 言語仕様の概要
+
+| 項目 | 概要 |
+| --- | --- |
+| 構文 | ソースファイルの拡張子は `.xbn`。文は原則として改行で区切ります。 |
+| 型と宣言 | `let` で変数、`const` でコンパイル時定数を宣言します。型注釈と型推論を使えます。基本型は `int`、`float`、`bool`、`byte`、`string`、`bytes` です。 |
+| データ構造 | 配列、辞書、集合、構造体、列挙型、`T?` で表す Optional 型を使えます。 |
+| 関数とモジュール | 関数値、オーバーロード、デフォルト引数、ジェネリック関数を扱えます。`import 名前` でローカルの `名前.xbn` や標準モジュールを読み込みます。 |
+| 例外 | `throw` で送出し、`try ... catch ... finally ... endtry` で処理します。未捕捉例外の診断には発生位置と呼び出し履歴が含まれます。 |
+| 標準ライブラリ | ファイル操作、JSON、正規表現、日時、HTTP/HTTPS、TCP/UDP、テスト用アサーションなどを提供します。 |
+
+## コンパイラのビルドと実行
+
+Linux GNU 環境で Rust 1.100.0 と C ツールチェーン（`cc`）を使います。リポジトリのルートで [最小サンプル](examples/hello.xbn) をビルドすると、実行結果は `30` になります。
+
+```sh
+cargo build --locked -p xbc
+runtime_build=$(cargo rustc --locked -p xb-runtime -- --print native-static-libs 2>&1) || {
+    printf '%s\n' "$runtime_build" >&2
+    exit 1
+}
+native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p')
+target/debug/xbc build --emit=obj examples/hello.xbn -o target/hello.o
+cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
+./target/hello
+```
+
+Docker Compose を使う場合は、`docker compose run --rm -T test` で Linux ARM64 のワークスペーステストとスモークテストを実行できます。
+
+## ベータ版の制限
+
+- **対象環境**: `xbc` の出力は Linux GNU 向けの ELF オブジェクトです。CPU は `xbc` をビルドした環境の ARM64 または x86-64 で、CI は Linux ARM64 で実行しています。クロスコンパイルと Windows・macOS 向けの実行ファイル生成は未対応です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、`xbc fmt`、`xbc test`、パッケージ管理は未実装です。
+- **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
+- **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
+- **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
+
+## ドキュメントとサンプル
+
+- [言語仕様](docs/XBN-LANGUAGE-SPEC.md) · [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
+- [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
+- [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
+- [挿入ソート](examples/insertion-sort.xbn) · [気象庁の天気予報 CLI](examples/weather.xbn)
