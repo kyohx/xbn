@@ -34,12 +34,20 @@ check_runtime_diagnostic() {
     test -z "$(awk 'NR > 1 && !/^  (例外型|発生位置|呼び出し位置): /' "$workdir/stderr")"
 }
 
-build examples/hello.xb
+build examples/hello.xbn
 "$workdir/program" > "$workdir/stdout"
 printf '30\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$fixtures/m4/overflow.xb"
+cp examples/hello.xbn "$workdir/legacy.xb"
+status=0
+"$workdir/target/release/xbc" build --emit=obj "$workdir/legacy.xb" \
+    2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+test ! -e "$workdir/legacy.o"
+test "$(cat "$workdir/stderr")" = "$workdir/legacy.xb: XBN ソースの拡張子は .xbn です"
+
+build "$fixtures/m4/overflow.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
@@ -48,7 +56,7 @@ cmp "$workdir/expected" "$workdir/stdout"
 check_runtime_diagnostic '実行時エラー: int の加算がオーバーフローしました'
 printf 'Linux smoke test passed\n'
 
-build "$fixtures/m5/control-flow.xb"
+build "$fixtures/m5/control-flow.xbn"
 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
 10
@@ -92,16 +100,16 @@ check_runtime_failure() {
     check_runtime_diagnostic "$2"
 }
 
-check_runtime_failure "$fixtures/m5/zero-step.xb" '実行時エラー: ValueError: for の増分に 0 は指定できません'
+check_runtime_failure "$fixtures/m5/zero-step.xbn" '実行時エラー: ValueError: for の増分に 0 は指定できません'
 
-check_runtime_failure "$fixtures/m5/negation.xb" '実行時エラー: int の単項マイナスがオーバーフローしました'
+check_runtime_failure "$fixtures/m5/negation.xbn" '実行時エラー: int の単項マイナスがオーバーフローしました'
 
 status=0
-"$workdir/target/release/xbc" build --emit=obj "$fixtures/m5/invalid-condition.xb" \
+"$workdir/target/release/xbc" build --emit=obj "$fixtures/m5/invalid-condition.xbn" \
     -o "$workdir/invalid.o" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 test ! -e "$workdir/invalid.o"
-test "$(cat "$workdir/stderr")" = "$fixtures/m5/invalid-condition.xb:3:8: "'`bool` 型の式が必要です'
+test "$(cat "$workdir/stderr")" = "$fixtures/m5/invalid-condition.xbn:3:8: "'`bool` 型の式が必要です'
 
 printf 'M5 control-flow smoke tests passed\n'
 

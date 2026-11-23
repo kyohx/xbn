@@ -7,9 +7,9 @@ check_collections_output() {
     cmp - "$workdir/stdout"
 }
 
-check_no_output "$fixtures/m7/arrays.xb"
+check_no_output "$fixtures/m7/arrays.xbn"
 
-check_collections_output text-bytes.xb <<'OUTPUT'
+check_collections_output text-bytes.xbn <<'OUTPUT'
 3 6 😀
 😀B true true
 true
@@ -24,9 +24,9 @@ OK!
 match
 OUTPUT
 
-check_no_output "$fixtures/m7/records/main.xb"
+check_no_output "$fixtures/m7/records/main.xbn"
 
-check_collections_output associative.xb <<'OUTPUT'
+check_collections_output associative.xbn <<'OUTPUT'
 5 true
 second
 first
@@ -37,13 +37,13 @@ first
 2
 OUTPUT
 
-check_runtime_failure "$fixtures/m7/shrunk-index.xb" '実行時エラー: IndexError: 添字が範囲外です'
-check_runtime_failure "$fixtures/m7/bounds.xb" '実行時エラー: IndexError: 添字が範囲外です'
-check_runtime_failure "$fixtures/m7/array-overflow.xb" '実行時エラー: OverflowError: 格納サイズが範囲外です'
-check_runtime_failure "$fixtures/m7/byte-range.xb" '実行時エラー: ValueError: 値が範囲外です'
-check_runtime_failure "$fixtures/m7/startup-failure.xb" '実行時エラー: IndexError: 添字が範囲外です'
-check_runtime_failure "$fixtures/m7/bad-utf8.xb" '実行時エラー: ValueError: 値が範囲外です'
-check_runtime_failure "$fixtures/m7/missing-key.xb" '実行時エラー: KeyError: 辞書にキーが存在しません'
-check_compile_failure "$fixtures/m7/static-index.xb" "$fixtures/m7/static-index.xb:4:18:" '添字が範囲外'
+check_runtime_failure "$fixtures/m7/shrunk-index.xbn" '実行時エラー: IndexError: 添字が範囲外です'
+check_runtime_failure "$fixtures/m7/bounds.xbn" '実行時エラー: IndexError: 添字が範囲外です'
+check_runtime_failure "$fixtures/m7/array-overflow.xbn" '実行時エラー: OverflowError: 格納サイズが範囲外です'
+check_runtime_failure "$fixtures/m7/byte-range.xbn" '実行時エラー: ValueError: 値が範囲外です'
+check_runtime_failure "$fixtures/m7/startup-failure.xbn" '実行時エラー: IndexError: 添字が範囲外です'
+check_runtime_failure "$fixtures/m7/bad-utf8.xbn" '実行時エラー: ValueError: 値が範囲外です'
+check_runtime_failure "$fixtures/m7/missing-key.xbn" '実行時エラー: KeyError: 辞書にキーが存在しません'
+check_compile_failure "$fixtures/m7/static-index.xbn" "$fixtures/m7/static-index.xbn:4:18:" '添字が範囲外'
 
 printf 'M7 collection and ownership smoke tests passed\n'

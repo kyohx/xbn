@@ -1,6 +1,6 @@
 m9="$fixtures/m9"
 
-build "$m9/numeric-format.xb"
+build "$m9/numeric-format.xbn"
 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
 1.0 2.5 8.0 4.0
@@ -23,17 +23,17 @@ zero
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/console.xb"
+build "$m9/console.xbn"
 printf '\r\nhello\r\nfinal' | "$workdir/program" > "$workdir/stdout"
 printf 'prompt>\nhello\nfinal\nnull\nEOF\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/console-invalid-utf8.xb"
+build "$m9/console-invalid-utf8.xbn"
 printf '\377\nvalid\n' | "$workdir/program" > "$workdir/stdout"
 printf 'invalid UTF-8\nvalid\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/files-process.xb"
+build "$m9/files-process.xbn"
 head -c 262144 /dev/zero > "$workdir/bulk"
 timeout 15 "$workdir/program" "$workdir" "two words" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
@@ -55,7 +55,7 @@ missing process
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/datetime-json-regex.xb"
+build "$m9/datetime-json-regex.xbn"
 TZ=Asia/Tokyo "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
 2000 2 29 23
@@ -77,16 +77,16 @@ invalid regex
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/datetime-dst.xb"
+build "$m9/datetime-dst.xbn"
 TZ=America/New_York "$workdir/program" > "$workdir/stdout"
 printf 'missing local time\nambiguous local time\n2026-03-08 13:00 86400.0\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/files-json.xb"
+build "$m9/files-json.xbn"
 printf '{"value":9007199254740993}\n' > "$workdir/document.json"
 test "$("$workdir/program" "$workdir/document.json")" = 9007199254740993
 
-build "$m9/net-loopback.xb"
+build "$m9/net-loopback.xbn"
 timeout 10 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
 closed TCP
@@ -95,13 +95,13 @@ invalid port
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 
-build "$m9/local/local-import.xb"
+build "$m9/local/local-import.xbn"
 test "$("$workdir/program")" = 'local path linux'
 
 for fixture in invalid-format invalid-format-dynamic
 do
     status=0
-    "$workdir/target/release/xbc" build --emit=obj "$m9/$fixture.xb"         -o "$workdir/invalid-format.o" 2> "$workdir/stderr" || status=$?
+    "$workdir/target/release/xbc" build --emit=obj "$m9/$fixture.xbn"         -o "$workdir/invalid-format.o" 2> "$workdir/stderr" || status=$?
     test "$status" -eq 1
     test ! -e "$workdir/invalid-format.o"
     case "$fixture" in
@@ -131,10 +131,10 @@ check_http() (
         exit 1
     fi
     unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy SSL_CERT_FILE SSL_CERT_DIR
-    build "$m9/http-untrusted.xb"
+    build "$m9/http-untrusted.xbn"
     test "$(timeout 10 "$workdir/program" "https://localhost:$tls_port/empty")" = untrusted
     test "$(SSL_CERT_FILE="$tls/ca.pem" timeout 10 "$workdir/program" "https://127.0.0.1:$tls_port/empty")" = untrusted
-    build "$m9/http-client.xb"
+    build "$m9/http-client.xbn"
     SSL_CERT_FILE="$tls/ca.pem" timeout 15 "$workdir/program" "http://127.0.0.1:$http_port"         "https://localhost:$tls_port" > "$workdir/stdout"
     cat > "$workdir/expected" <<'OUTPUT'
 30.0
