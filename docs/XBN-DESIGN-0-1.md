@@ -31,7 +31,7 @@ XBN のコンパイラとランタイムの設計、配布要件、ロードマ�
 | Windows | COFF オブジェクト → PE 実行ファイル | `main.exe` |
 | macOS | Mach-O | `main` |
 
-現行のベータ版では、`xbc build --emit=obj` が Linux GNU 向けに ELF、macOS 向けに Mach-O の再配置可能オブジェクトを生成する。CPU は `xbc` をビルドした環境と同じ ARM64 または x86-64 で、同じ OS・CPU 向けのランタイムを外部の `cc` でリンクする。macOS の CI は Apple Silicon と Intel の両方で [ネイティブスモークテスト](../tests/smoke.sh) を実行する。
+現行のベータ版では、`xbc build --emit=obj` が Linux GNU 向けに ELF、macOS 向けに Mach-O の再配置可能オブジェクトを生成する。CPU は `xbc` をビルドした環境と同じ ARM64 または x86-64 で、同じ OS・CPU 向けのランタイムを外部の `cc` でリンクする。GitHub Actions の `macOS CI` を手動実行すると、Apple Silicon と Intel の両方で [ネイティブスモークテスト](../tests/smoke.sh) を実行する。
 
 ### 2.2 リンカとランタイムの組み込み
 

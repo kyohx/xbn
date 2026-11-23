@@ -24,25 +24,3 @@ jobs:
           persist-credentials: false
       - name: Run workspace and smoke tests
         run: docker compose run --rm -T test
-
-  macos:
-    name: macOS ${{ matrix.arch }} tests
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Run workspace and native smoke tests
-        run: |
-          test "$(uname -sm)" = "Darwin ${{ matrix.arch }}"
-          cargo test --workspace --locked
-          sh tests/smoke.sh
