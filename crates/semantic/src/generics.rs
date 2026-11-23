@@ -159,7 +159,7 @@ pub(super) fn specialize_body(body: &mut [Stmt], args: &[Type]) {
                     specialize_body(finally, args);
                 }
             }
-            StmtKind::Select {
+            StmtKind::Switch {
                 cases, fallback, ..
             } => {
                 for case in cases {

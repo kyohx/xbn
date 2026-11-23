@@ -39,10 +39,10 @@ func main()
     catch error: ValueError
         print("bad shift")
     endtry
-    select case -0.0
+    switch -0.0
         case 0
             print("float case")
-    endselect
+    endswitch
     print(math.round(-2.5), math.floor(3.5), math.abs(-5), math.sqrt(16), math.PI > 3)
     print(format(TEMPLATE, math.PI, 7, 255, 10, 12345, "あ", 0.125))
     print(f"{{{probe(1)}}} {probe(2):04d} {str(3)} {charat("あい", 1)} \u{1F600}")

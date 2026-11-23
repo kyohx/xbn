@@ -19,12 +19,12 @@ func main()
     let b: dict[Color, int] = {}
     b[Color.Green] = 9
     print(b[Color.Green], contains(b, Color.Red))
-    select case Color.Blue
+    switch Color.Blue
         case Color.Blue
             print(6)
         case else
             print(99)
-    endselect
+    endswitch
     let a: set[int] = {1, 1, 2}
     let u = union(a, {2, 3})
     let i = intersection(a, {2, 3})

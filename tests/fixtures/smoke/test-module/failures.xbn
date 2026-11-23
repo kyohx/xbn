@@ -10,7 +10,7 @@ func wrong_error()
 endfunc
 
 func main()
-    select case env.args()[0]
+    switch env.args()[0]
         case "default"
             test.assert(false)
         case "null"
@@ -29,5 +29,5 @@ func main()
             test.assert_throws[ValueError](no_effect)
         case "mismatch"
             test.assert_throws[ValueError](wrong_error, "")
-    endselect
+    endswitch
 endfunc

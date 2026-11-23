@@ -264,7 +264,7 @@ fn written_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
                     written_names(finally, names);
                 }
             }
-            StmtKind::Select {
+            StmtKind::Switch {
                 cases, fallback, ..
             } => {
                 for case in cases {

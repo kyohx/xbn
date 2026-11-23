@@ -104,7 +104,7 @@ pub enum HirStmt {
         body: Vec<HirStmt>,
     },
     Break,
-    Select {
+    Switch {
         target: HirExpr,
         cases: Vec<HirCase>,
         fallback: Vec<HirStmt>,
@@ -638,7 +638,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     .push(self.facts.borrow().clone());
                 HirStmt::Break
             }
-            StmtKind::Select {
+            StmtKind::Switch {
                 target,
                 cases,
                 fallback,
@@ -655,7 +655,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 ) {
                     return Err(Diagnostic {
                         span: target.span,
-                        message: "`select case` に対応する型が必要です".into(),
+                        message: "`switch` に対応する型が必要です".into(),
                     });
                 }
                 for case in cases {
@@ -681,7 +681,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 let fallback = self.block(fallback)?;
                 self.facts.replace(facts);
-                HirStmt::Select {
+                HirStmt::Switch {
                     target,
                     cases: resolved,
                     fallback,
@@ -1644,7 +1644,7 @@ mod tests {
             ("for a = 1 to 2\na += 1\nnext", "読み取り専用", "a"),
             ("const a = 4\na = 5", "読み取り専用", "a"),
             ("if true then\nlet a = 5\nendif\nprint(a)", "未定義", "a"),
-            ("let a = 1\nselect case a\ncase a\nendselect", "定数式", "a"),
+            ("let a = 1\nswitch a\ncase a\nendswitch", "定数式", "a"),
             (
                 "const a = 9223372036854775807 + 1",
                 "範囲",

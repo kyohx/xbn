@@ -291,7 +291,7 @@ Optional 同士の比較では、両方が `null` なら等しく、片方だけ
 | 数値範囲の `for` | `for i = 開始 to 終了 ... next` |
 | コレクションの `for` | `for item in values ... next` |
 | `while` | `while 条件 ... endwhile` |
-| `select case` | 対象を `case` の候補と照合し、最初に一致する節を実行する |
+| `switch` | 対象を `case` の候補と照合し、最初に一致する節を実行する |
 | `return` | 関数から復帰する |
 | `break` | ループを抜ける |
 | `try`、`catch`、`finally`、`throw` | 例外処理。第6章を参照 |
@@ -310,21 +310,21 @@ Optional 同士の比較では、両方が `null` なら等しく、片方だけ
 
 反復に使う要素の値と並びは開始時に確定する。反復中に元のコレクションへ要素を追加・削除・置換しても、今回の反復には影響しない。要素が参照型の場合は参照先を共有する。
 
-#### `select case`
+#### `switch`
 
-`select case 式` の式は一度だけ評価する。`case` には、リテラル、定数、列挙値などのコンパイル時定数をカンマ区切りで一つ以上指定できる。`case` を上から順に `==` の規則で照合し、最初に一致した節だけを実行する。
+`switch 式` の式は一度だけ評価する。`case` には、リテラル、定数、列挙値などのコンパイル時定数をカンマ区切りで一つ以上指定できる。`case` を上から順に `==` の規則で照合し、最初に一致した節だけを実行する。
 
-`case else` は省略でき、書く場合は最後に置く。一致する節がない場合は `case else` を実行し、それもなければ `endselect` の後へ進む。列挙値の網羅性は検査しない。
+`case else` は省略でき、書く場合は最後に置く。一致する節がない場合は `case else` を実行し、それもなければ `endswitch` の後へ進む。列挙値の網羅性は検査しない。
 
 ```basic
-select case status
+switch status
     case 200, 201
         print("成功")
     case 404
         print("見つかりません")
     case else
         print("その他")
-endselect
+endswitch
 ```
 
 ## 4. 文字列・配列・コレクション
@@ -498,7 +498,7 @@ enum Color
 endenum
 ```
 
-この例の内部値は `Color.Red` が `0`、`Color.Green` が `10`、`Color.Blue` が `11`。列挙値と整数の暗黙変換は禁止する。初期版ではビットフラグ列挙型を提供せず、`select case` の網羅性も検査しない。
+この例の内部値は `Color.Red` が `0`、`Color.Green` が `10`、`Color.Blue` が `11`。列挙値と整数の暗黙変換は禁止する。初期版ではビットフラグ列挙型を提供せず、`switch` の網羅性も検査しない。
 
 #### ジェネリクス
 

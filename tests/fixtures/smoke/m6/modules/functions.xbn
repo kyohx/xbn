@@ -93,12 +93,12 @@ func get_operation() -> func(int) -> int
 endfunc
 
 func first_case(n: int) -> int
-    select case n
+    switch n
         case 1
             return 61
         case 1
             print(99)
         case else
             return 62
-    endselect
+    endswitch
 endfunc

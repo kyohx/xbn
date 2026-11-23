@@ -324,7 +324,7 @@ impl Resolver<'_, '_> {
                         self.body(module, finally, params)?;
                     }
                 }
-                StmtKind::Select {
+                StmtKind::Switch {
                     cases, fallback, ..
                 } => {
                     for case in cases {
