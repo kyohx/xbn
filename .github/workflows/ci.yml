@@ -46,7 +46,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+        with:
+          version: v0.20.0
+          disable_annotations: 'true'
+      - name: Cache Rust dependencies and compilation results
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/xbn-ci-cache
+          key: linux-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            linux-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml') }}-
       - name: Run workspace and smoke tests
         env:
           XBN_TEST_ARCH: ${{ matrix.docker_arch }}
-        run: docker compose run --rm -T test
+        run: |
+          XBN_CACHE_ROOT="$RUNNER_TEMP/xbn-ci-cache"
+          mkdir -p "$XBN_CACHE_ROOT/sccache" "$XBN_CACHE_ROOT/registry"
+          docker compose run --rm -T \
+            --env RUSTC_WRAPPER=/usr/local/bin/sccache \
+            --env CARGO_INCREMENTAL=0 \
+            --env SCCACHE_DIR=/var/cache/sccache \
+            --env SCCACHE_CACHE_SIZE=1G \
+            --volume "$SCCACHE_PATH:/usr/local/bin/sccache:ro" \
+            --volume "$XBN_CACHE_ROOT/sccache:/var/cache/sccache" \
+            --volume "$XBN_CACHE_ROOT/registry:/usr/local/cargo/registry" \
+            test
+      - name: Give the runner ownership of the Docker cache
+        run: sudo chown -hR -- "$(id -u):$(id -g)" "$RUNNER_TEMP/xbn-ci-cache"
