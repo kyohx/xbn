@@ -61,8 +61,8 @@ jobs:
       - name: Run workspace and smoke tests
         env:
           XBN_TEST_ARCH: ${{ matrix.docker_arch }}
-          XBN_CACHE_ROOT: ${{ runner.temp }}/xbn-ci-cache
         run: |
+          XBN_CACHE_ROOT="$RUNNER_TEMP/xbn-ci-cache"
           mkdir -p "$XBN_CACHE_ROOT/sccache" "$XBN_CACHE_ROOT/registry"
           docker compose run --rm -T \
             --env RUSTC_WRAPPER=/usr/local/bin/sccache \
@@ -73,3 +73,5 @@ jobs:
             --volume "$XBN_CACHE_ROOT/sccache:/var/cache/sccache" \
             --volume "$XBN_CACHE_ROOT/registry:/usr/local/cargo/registry" \
             test
+      - name: Give the runner ownership of the Docker cache
+        run: sudo chown -hR -- "$(id -u):$(id -g)" "$RUNNER_TEMP/xbn-ci-cache"
