@@ -1,14 +1,15 @@
 mod project;
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use xb_syntax::Diagnostic;
 
+const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbc build --emit=obj <入力.xb> [-o <出力.o>]\n        xbc --version";
+const USAGE: &str = "使い方: xbc build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbc --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -43,6 +44,12 @@ fn build(args: &[OsString]) -> Result<(), String> {
         _ => return Err(USAGE.into()),
     };
 
+    if input.extension() != Some(OsStr::new(SOURCE_EXTENSION)) {
+        return Err(format!(
+            "{}: XBN ソースの拡張子は .{SOURCE_EXTENSION} です",
+            input.display()
+        ));
+    }
     if input == output || same_file(input, &output) {
         return Err("入力と出力には異なるファイルを指定してください".into());
     }

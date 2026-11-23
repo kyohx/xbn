@@ -1,6 +1,6 @@
 # Sourced by linux-smoke.sh after building the compiler and runtime.
 
-build "$fixtures/m6/modules/functions.xb"
+build "$fixtures/m6/modules/functions.xbn"
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"
 cat > "$workdir/expected" <<'OUTPUT'
@@ -34,12 +34,12 @@ cat > "$workdir/expected" <<'OUTPUT'
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 
-check_runtime_failure "$fixtures/m6/call-failure.xb" '実行時エラー: int の加算がオーバーフローしました'
-check_runtime_failure "$fixtures/m6/default-failure.xb" \
+check_runtime_failure "$fixtures/m6/call-failure.xbn" '実行時エラー: int の加算がオーバーフローしました'
+check_runtime_failure "$fixtures/m6/default-failure.xbn" \
     '実行時エラー: int の加算がオーバーフローしました' 7
 
 for access in read write; do
-    check_runtime_failure "$fixtures/m6/uninitialized-$access.xb" \
+    check_runtime_failure "$fixtures/m6/uninitialized-$access.xbn" \
         '実行時エラー: ValueError: モジュール変数が初期化されていません'
 done
 
@@ -55,29 +55,29 @@ check_compile_failure() {
     esac
 }
 
-check_compile_failure "$fixtures/m6/modules/private.xb" "$fixtures/m6/modules/private.xb:4:18:" '公開されていない'
+check_compile_failure "$fixtures/m6/modules/private.xbn" "$fixtures/m6/modules/private.xbn:4:18:" '公開されていない'
 
-check_compile_failure "$fixtures/m6/invalid-import/main.xb" "$fixtures/m6/invalid-import/broken.xb:3:12:" '使用できない文字'
+check_compile_failure "$fixtures/m6/invalid-import/main.xbn" "$fixtures/m6/invalid-import/broken.xbn:3:12:" '使用できない文字'
 
 # A symlink proves the module is identified by the source file rather than the spelling.
 cycle_dir="$workdir/cyclic-import"
 cp -R "$fixtures/m6/cyclic-import" "$cycle_dir"
-ln -s main.xb "$cycle_dir/bad_import.xb"
-check_compile_failure "$cycle_dir/main.xb" "$cycle_dir/broken.xb:2:8:" '循環する import'
-check_compile_failure "$fixtures/m6/missing.xb" "$fixtures/m6/missing.xb:2:8:" 'unknown.xb'
+ln -s main.xbn "$cycle_dir/bad_import.xbn"
+check_compile_failure "$cycle_dir/main.xbn" "$cycle_dir/broken.xbn:2:8:" '循環する import'
+check_compile_failure "$fixtures/m6/missing.xbn" "$fixtures/m6/missing.xbn:2:8:" 'unknown.xbn'
 
 # Exercise both the import path and another filename for the same file.
 protected_dir="$workdir/protected-sources"
 cp -R "$fixtures/m6/modules" "$protected_dir"
-ln "$protected_dir/shared.xb" "$protected_dir/shared.o"
-for output in "$protected_dir/shared.xb" "$protected_dir/shared.o"; do
+ln "$protected_dir/shared.xbn" "$protected_dir/shared.o"
+for output in "$protected_dir/shared.xbn" "$protected_dir/shared.o"; do
     status=0
-    "$workdir/target/release/xbc" build --emit=obj "$protected_dir/functions.xb" -o "$output" \
+    "$workdir/target/release/xbc" build --emit=obj "$protected_dir/functions.xbn" -o "$output" \
         > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
     test "$status" -eq 1
     test "$(cat "$workdir/stderr")" = '入力と出力には異なるファイルを指定してください'
-    cmp "$fixtures/m6/modules/shared.xb" "$protected_dir/shared.xb"
-    cmp "$fixtures/m6/modules/shared.xb" "$output"
+    cmp "$fixtures/m6/modules/shared.xbn" "$protected_dir/shared.xbn"
+    cmp "$fixtures/m6/modules/shared.xbn" "$output"
 done
 
 printf 'M6 function and module smoke tests passed\n'

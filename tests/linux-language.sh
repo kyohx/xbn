@@ -9,7 +9,7 @@ check_language_output() {
     cmp - "$workdir/stdout"
 }
 
-check_language_output optional.xb <<'OUTPUT'
+check_language_output optional.xbn <<'OUTPUT'
 0 false null
 0 false 0
 1 4
@@ -24,11 +24,11 @@ true false
 10
 OUTPUT
 
-check_no_output "$fixtures/m8/generics.xb"
+check_no_output "$fixtures/m8/generics.xbn"
 
-check_no_output "$fixtures/m8/generic-modules/main.xb"
+check_no_output "$fixtures/m8/generic-modules/main.xbn"
 
-check_language_output exceptions.xb <<'OUTPUT'
+check_language_output exceptions.xbn <<'OUTPUT'
 index
 index done
 overflow
@@ -47,26 +47,26 @@ inside
 leave
 OUTPUT
 
-check_language_output exit.xb 23 <<'OUTPUT'
+check_language_output exit.xbn 23 <<'OUTPUT'
 inner
 outer
 OUTPUT
 
-check_language_output exit-replaced.xb <<'OUTPUT'
+check_language_output exit-replaced.xbn <<'OUTPUT'
 recovered
 range checked
 OUTPUT
 
-check_runtime_failure "$fixtures/m8/trace/main.xb" '実行時エラー: FileError: M8 sample'
+check_runtime_failure "$fixtures/m8/trace/main.xbn" '実行時エラー: FileError: M8 sample'
 cat > "$workdir/expected" <<OUTPUT
 実行時エラー: FileError: M8 sample
-  発生位置: $fixtures/m8/trace/library.xb:3:11
-  呼び出し位置: $fixtures/m8/trace/main.xb:4:5
+  発生位置: $fixtures/m8/trace/library.xbn:3:11
+  呼び出し位置: $fixtures/m8/trace/main.xbn:4:5
 OUTPUT
 cmp "$workdir/expected" "$workdir/stderr"
 
-check_compile_failure "$fixtures/m8/invalid-optional.xb" "$fixtures/m8/invalid-optional.xb:6:15:" 'int'
-check_compile_failure "$fixtures/m8/invalid-generic.xb" "$fixtures/m8/invalid-generic.xb:6:21:" '型引数の推論'
-check_compile_failure "$fixtures/m8/invalid-finally.xb" "$fixtures/m8/invalid-finally.xb:7:13:" 'finally'
+check_compile_failure "$fixtures/m8/invalid-optional.xbn" "$fixtures/m8/invalid-optional.xbn:6:15:" 'int'
+check_compile_failure "$fixtures/m8/invalid-generic.xbn" "$fixtures/m8/invalid-generic.xbn:6:21:" '型引数の推論'
+check_compile_failure "$fixtures/m8/invalid-finally.xbn" "$fixtures/m8/invalid-finally.xbn:7:13:" 'finally'
 
 printf 'M8 optional, generic and exception smoke tests passed\n'

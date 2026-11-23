@@ -16,7 +16,7 @@ func main()
         print(44)
     endif
 
-    ' A default expression resolves BASE in shared.xb and observes earlier parameters.
+    ' A default expression resolves BASE in shared.xbn and observes earlier parameters.
     const BASE = 1000
     print(shared.sum(mark(1)))
     print(shared.sum(mark(2), mark(3)))

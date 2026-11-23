@@ -5,7 +5,7 @@ XBN の構文、型、評価規則、例外処理を記載する。利用でき�
 ## 1. 言語の基本方針
 
 - BASIC の読みやすさを継承し、型安全な汎用言語として設計する。従来の処理命令は `print(...)` や `input(...)` のような通常の関数呼び出しに統一する。制御フロー、宣言、代入には言語構文を使う。
-- ソースの拡張子は `.xb`。関数定義には `func` / `endfunc` を使う。行番号を前提としない。
+- ソースの拡張子は `.xbn`。関数定義には `func` / `endfunc` を使う。行番号を前提としない。
 - 実行モデルは同期・単一スレッド。
 
 ### 1.1 文の区切りとコメント
@@ -430,7 +430,7 @@ alias Scores = dict[string, int]
 alias Callback = func(int, int) -> int
 ```
 
-型エイリアスを別モジュールに公開するには `pub alias` を使う。たとえば `common.xb` の `pub alias UserId = int` は、`import common` を書いたモジュールから `common.UserId` と参照できる。
+型エイリアスを別モジュールに公開するには `pub alias` を使う。たとえば `common.xbn` の `pub alias UserId = int` は、`import common` を書いたモジュールから `common.UserId` と参照できる。
 
 ```basic
 import common
@@ -521,7 +521,7 @@ endfunc
 
 ### 5.4 モジュール
 
-ローカルの `.xb` ファイルを `import math_utils` のように取り込み、`math_utils.square(5)` のように修飾して参照する。公開には `pub` を使う。
+`import math_utils` は、エントリーファイルと同じディレクトリにある `math_utils.xbn` を読み込む。公開された関数は `math_utils.square(5)` のように修飾して参照する。公開には `pub` を使う。
 
 モジュール変数は同じモジュールの関数から読み書きできる。別のモジュールからは、`pub` で公開された関数を通してその状態を読み書きする。
 

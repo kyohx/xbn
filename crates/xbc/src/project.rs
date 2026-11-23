@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use xb_semantic::{HirProgram, Module, ModuleId};
 use xb_syntax::{Diagnostic, Item, Name, Program};
 
-use crate::render;
+use crate::{SOURCE_EXTENSION, render};
 
 pub struct Project {
     directory: PathBuf,
@@ -117,7 +117,7 @@ impl Project {
         });
         self.by_path.insert(canonical, id);
         for name in names {
-            let import_path = self.directory.join(format!("{}.xb", name.text));
+            let import_path = self.directory.join(format!("{}.{SOURCE_EXTENSION}", name.text));
             let imported = if let Some(standard) = xb_abi::standard::Module::named(&name.text)
                 && matches!(fs::symlink_metadata(&import_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
             {
