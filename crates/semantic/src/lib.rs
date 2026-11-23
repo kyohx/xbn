@@ -6,7 +6,9 @@ mod format;
 mod generics;
 mod optional;
 
-pub use xb_abi::{EXCEPTION_SIGNAL, EXIT_SIGNAL, Operation};
+pub use xb_abi::{
+    EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, VALUE_ERROR, ZERO_DIVISION,
+};
 mod project;
 mod standard;
 mod testing;
@@ -922,14 +924,6 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if *op == UnaryOp::Positive {
                     return Ok(operand);
                 }
-                if *op == UnaryOp::BitNot {
-                    return Ok(collections::builtin(
-                        Operation::BitNot,
-                        vec![operand],
-                        ty,
-                        expr.span,
-                    ));
-                }
                 if ty == Type::Float {
                     return Ok(collections::builtin(
                         Operation::FloatNegate,
@@ -1383,7 +1377,7 @@ fn binary(
                     | BinaryOp::ShiftLeft
                     | BinaryOp::ShiftRight
             ) && (lhs.ty == Type::Float || rhs.ty == Type::Float));
-        if float || !matches!(op, BinaryOp::Add | BinaryOp::Compare(_)) {
+        if float || op == BinaryOp::Power {
             let operand_type = if float { Type::Float } else { Type::Int };
             promote(&mut lhs, &operand_type);
             promote(&mut rhs, &operand_type);
@@ -1408,7 +1402,16 @@ fn binary(
         }
     }
     let (operand_type, ty) = match op {
-        BinaryOp::Add => (Type::Int, Type::Int),
+        BinaryOp::Add
+        | BinaryOp::Subtract
+        | BinaryOp::Multiply
+        | BinaryOp::IntegerDivide
+        | BinaryOp::Remainder
+        | BinaryOp::BitAnd
+        | BinaryOp::BitOr
+        | BinaryOp::BitXor
+        | BinaryOp::ShiftLeft
+        | BinaryOp::ShiftRight => (Type::Int, Type::Int),
         BinaryOp::And | BinaryOp::Or => (Type::Bool, Type::Bool),
         BinaryOp::Coalesce => unreachable!("coalesce is typed separately"),
         BinaryOp::Compare(Comparison::Equal | Comparison::NotEqual)
@@ -1450,7 +1453,7 @@ fn compound_operator(
     Ok(op.and_then(numeric_binary))
 }
 
-fn numeric_binary(op: BinaryOp) -> Option<xb_abi::numeric::Binary> {
+pub fn numeric_binary(op: BinaryOp) -> Option<xb_abi::numeric::Binary> {
     use xb_abi::numeric::Binary;
     Some(match op {
         BinaryOp::Add => Binary::Add,
@@ -1473,6 +1476,26 @@ fn numeric_binary(op: BinaryOp) -> Option<xb_abi::numeric::Binary> {
         BinaryOp::Compare(Comparison::GreaterEqual) => Binary::GreaterEqual,
         _ => return None,
     })
+}
+
+fn evaluate_numeric_constant(
+    op: NumericBinary,
+    float: bool,
+    lhs: i64,
+    rhs: i64,
+    span: Span,
+) -> Result<ConstantValue, Diagnostic> {
+    op.evaluate(float, lhs, rhs)
+        .map(ConstantValue::Word)
+        .map_err(|error| Diagnostic {
+            span,
+            message: match error {
+                ZERO_DIVISION => "定数式でゼロ除算が発生しました",
+                VALUE_ERROR => "定数式の整数演算に範囲外の値を使っています",
+                _ => "定数式が int の範囲を超えています",
+            }
+            .into(),
+        })
 }
 
 fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
@@ -1499,17 +1522,11 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             };
             Ok(ConstantValue::Word(result.into()))
         }
-        HirExprKind::Binary(BinaryOp::Compare(comparison), lhs, rhs) => {
-            let op = numeric_binary(BinaryOp::Compare(*comparison)).unwrap();
-            Ok(ConstantValue::Word(
-                op.evaluate(false, word(lhs)?, word(rhs)?)
-                    .map_err(|_| overflow())?,
-            ))
+        HirExprKind::Binary(op, lhs, rhs) => {
+            let op = numeric_binary(*op).expect("non-numeric binary operators handled above");
+            evaluate_numeric_constant(op, false, word(lhs)?, word(rhs)?, expr.span)
         }
-        HirExprKind::Call {
-            callee: Callee::Builtin(Operation::BitNot),
-            args,
-        } => Ok(ConstantValue::Word(!word(&args[0])?)),
+        HirExprKind::Unary(UnaryOp::BitNot, operand) => Ok(ConstantValue::Word(!word(operand)?)),
         HirExprKind::Call {
             callee: Callee::Builtin(Operation::FloatNegate),
             args,
@@ -1525,20 +1542,13 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             args,
         } => {
             let op = xb_abi::numeric::Binary::from_word(word(&args[0])?).unwrap();
-            let value = op
-                .evaluate(word(&args[1])? != 0, word(&args[2])?, word(&args[3])?)
-                .map_err(|error| match error {
-                    xb_abi::ZERO_DIVISION => Diagnostic {
-                        span: expr.span,
-                        message: "定数式でゼロ除算が発生しました".into(),
-                    },
-                    xb_abi::VALUE_ERROR => Diagnostic {
-                        span: expr.span,
-                        message: "定数式の整数演算に範囲外の値を使っています".into(),
-                    },
-                    _ => overflow(),
-                })?;
-            Ok(ConstantValue::Word(value))
+            evaluate_numeric_constant(
+                op,
+                word(&args[1])? != 0,
+                word(&args[2])?,
+                word(&args[3])?,
+                expr.span,
+            )
         }
         HirExprKind::Data(bytes) if expr.ty == Type::String => {
             Ok(ConstantValue::Text(bytes.clone()))
@@ -1549,16 +1559,6 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             };
             Ok(ConstantValue::Word(
                 value.checked_neg().ok_or_else(overflow)?,
-            ))
-        }
-        HirExprKind::Binary(BinaryOp::Add, lhs, rhs) => {
-            let (ConstantValue::Word(lhs), ConstantValue::Word(rhs)) =
-                (evaluate_constant(lhs)?, evaluate_constant(rhs)?)
-            else {
-                return Err(non_constant(expr.span));
-            };
-            Ok(ConstantValue::Word(
-                lhs.checked_add(rhs).ok_or_else(overflow)?,
             ))
         }
         HirExprKind::Call {

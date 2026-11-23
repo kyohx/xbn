@@ -1,0 +1,68 @@
+' 機械語に展開した整数演算の値、評価順序、例外と複合代入を検証する。
+import test
+
+let seen = 0
+
+func operand(value: int) -> int
+    seen = seen * 10 + value
+    return value
+endfunc
+
+func main()
+    const MIN = -9223372036854775808
+    const MAX = 9223372036854775807
+    const MASK = (~0 & 6) << 1
+    test.assert_equal(MASK, 12)
+    let min = MIN
+    let max = MAX
+    let minus_one = -1
+    test.assert_equal(min - min, 0)
+    test.assert_equal(max * minus_one, -MAX)
+    test.assert_equal(min % minus_one, 0)
+    test.assert_equal(min >> 63, -1)
+    test.assert_equal(1 << 63, MIN)
+    test.assert_equal(operand(8) - operand(3), 5)
+    test.assert_equal(seen, 83)
+    try
+        print(min - 1 + operand(2))
+        test.assert(false, "減算の下限")
+    catch error: OverflowError
+        test.assert_equal(seen, 83)
+    endtry
+    try
+        print(max - minus_one)
+        test.assert(false, "減算の上限")
+    catch error: OverflowError
+    endtry
+    try
+        print(min * minus_one)
+        test.assert(false, "乗算のオーバーフロー")
+    catch error: OverflowError
+    endtry
+    try
+        print(min // minus_one)
+        test.assert(false, "除算のオーバーフロー")
+    catch error: OverflowError
+    endtry
+    try
+        print(min % 0)
+        test.assert(false, "剰余のゼロ除算")
+    catch error: ZeroDivisionError
+    endtry
+    try
+        print(min >> minus_one)
+        test.assert(false, "負のシフト量")
+    catch error: ValueError
+    endtry
+    let values = [min]
+    try
+        values[0] -= 1
+        test.assert(false, "複合代入のオーバーフロー")
+    catch error: OverflowError
+        test.assert_equal(values[0], min)
+    endtry
+    values[0] = values[0] % minus_one
+    values[0] -= 2
+    values[0] *= 3
+    test.assert_equal(values[0], -6)
+endfunc

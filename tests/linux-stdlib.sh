@@ -1,5 +1,7 @@
 m9="$fixtures/m9"
 
+check_no_output "$m9/integer-arithmetic.xbn"
+
 build "$m9/numeric-format.xbn"
 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'

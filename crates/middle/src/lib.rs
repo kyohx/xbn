@@ -2,7 +2,7 @@ mod exceptions;
 mod testing;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
-use xb_semantic::NumericBinary;
+use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
 use xb_semantic::{
     BinaryOp, Callee, ConstantValue, GlobalId, HirCase, HirCatch, HirExpr, HirExprKind,
     HirFunction, HirProgram, HirStmt, LocalId, Type, UnaryOp,
@@ -64,6 +64,16 @@ pub enum Instruction {
         lhs: ValueId,
         rhs: ValueId,
     },
+    IntegerBinary {
+        dst: ValueId,
+        op: IntegerBinary,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    BitNot {
+        dst: ValueId,
+        operand: ValueId,
+    },
     Select {
         dst: ValueId,
         condition: ValueId,
@@ -98,6 +108,24 @@ pub enum Instruction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegerBinary {
+    Divide,
+    Remainder,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedArithmetic {
+    Add,
+    Subtract,
+    Multiply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureCode {
     Immediate(RuntimeError),
     Status(ValueId),
@@ -111,6 +139,9 @@ pub enum RuntimeError {
     NegateOverflow = 2,
     ZeroStep = 3,
     UninitializedGlobal = 4,
+    IntegerOverflow = INTEGER_OVERFLOW,
+    ZeroDivision = ZERO_DIVISION,
+    InvalidShift = VALUE_ERROR,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,8 +152,9 @@ pub enum Terminator {
         when_true: BlockId,
         when_false: BlockId,
     },
-    CheckedAdd {
+    CheckedBinary {
         dst: ValueId,
+        op: CheckedArithmetic,
         lhs: ValueId,
         rhs: ValueId,
         next: BlockId,
@@ -169,7 +201,7 @@ impl Terminator {
                 when_false,
                 ..
             } => [Some(*when_true), Some(*when_false)],
-            Self::CheckedAdd { next, overflow, .. }
+            Self::CheckedBinary { next, overflow, .. }
             | Self::CheckedNegate { next, overflow, .. } => [Some(*next), Some(*overflow)],
             Self::Call { next, failure, .. } | Self::CheckGlobal { next, failure, .. } => {
                 [Some(*next), Some(*failure)]
@@ -532,14 +564,11 @@ impl Builder {
         } else {
             let float = rhs.ty == Type::Float;
             let rhs = self.expression(rhs);
-            if operator == NumericBinary::Add && !float {
-                let failure = self.error_block(RuntimeError::AddOverflow);
-                return self.checked_add(lhs, rhs, failure);
+            if float {
+                self.generic_numeric(operator, true, lhs, rhs)
+            } else {
+                self.integer_operation(operator, lhs, rhs)
             }
-            let operator = self.integer(operator as i64);
-            let float = self.integer(float.into());
-            self.runtime(Operation::Numeric, vec![operator, float, lhs, rhs], true)
-                .unwrap()
         }
     }
 
@@ -879,9 +908,12 @@ impl Builder {
                         self.start(next);
                         dst
                     }
-                    UnaryOp::Positive | UnaryOp::BitNot => {
-                        unreachable!("operator lowered before MIR")
+                    UnaryOp::BitNot => {
+                        let dst = self.fresh_value();
+                        self.emit(Instruction::BitNot { dst, operand });
+                        dst
                     }
+                    UnaryOp::Positive => unreachable!("operator lowered before MIR"),
                     UnaryOp::Not => {
                         let zero = self.integer(0);
                         self.compare(Comparison::Equal, operand, zero)
@@ -898,12 +930,12 @@ impl Builder {
                 }
                 let rhs = self.expression(rhs);
                 match op {
-                    BinaryOp::Add => {
-                        let overflow = self.error_block(RuntimeError::AddOverflow);
-                        self.checked_add(lhs, rhs, overflow)
-                    }
                     BinaryOp::Compare(op) => self.compare(*op, lhs, rhs),
-                    _ => unreachable!("operator lowered before MIR"),
+                    op => self.integer_operation(
+                        numeric_binary(*op).expect("operator lowered before MIR"),
+                        lhs,
+                        rhs,
+                    ),
                 }
             }
         }
@@ -1064,11 +1096,104 @@ impl Builder {
         dst
     }
 
+    fn generic_numeric(
+        &mut self,
+        op: NumericBinary,
+        float: bool,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> ValueId {
+        let operator = self.integer(op as i64);
+        let float = self.integer(float.into());
+        self.runtime(Operation::Numeric, vec![operator, float, lhs, rhs], true)
+            .unwrap()
+    }
+
+    fn integer_operation(&mut self, op: NumericBinary, lhs: ValueId, rhs: ValueId) -> ValueId {
+        match op {
+            NumericBinary::Add | NumericBinary::Subtract | NumericBinary::Multiply => {
+                let (operation, error) = match op {
+                    NumericBinary::Add => (CheckedArithmetic::Add, RuntimeError::AddOverflow),
+                    NumericBinary::Subtract => (
+                        CheckedArithmetic::Subtract,
+                        RuntimeError::IntegerOverflow,
+                    ),
+                    NumericBinary::Multiply => (
+                        CheckedArithmetic::Multiply,
+                        RuntimeError::IntegerOverflow,
+                    ),
+                    _ => unreachable!(),
+                };
+                let failure = self.error_block(error);
+                self.checked_binary(operation, lhs, rhs, failure)
+            }
+            NumericBinary::IntegerDivide | NumericBinary::Remainder => {
+                let zero = self.integer(0);
+                let zero_divisor = self.compare(Comparison::Equal, rhs, zero);
+                self.reject_if(zero_divisor, RuntimeError::ZeroDivision);
+                let operation = if op == NumericBinary::IntegerDivide {
+                    let min = self.integer(i64::MIN);
+                    let minus_one = self.integer(-1);
+                    let min_dividend = self.compare(Comparison::Equal, lhs, min);
+                    let minus_one_divisor = self.compare(Comparison::Equal, rhs, minus_one);
+                    let overflow =
+                        self.integer_binary(IntegerBinary::BitAnd, min_dividend, minus_one_divisor);
+                    self.reject_if(overflow, RuntimeError::IntegerOverflow);
+                    IntegerBinary::Divide
+                } else {
+                    IntegerBinary::Remainder
+                };
+                self.integer_binary(operation, lhs, rhs)
+            }
+            NumericBinary::ShiftLeft | NumericBinary::ShiftRight => {
+                // A valid shift count only uses the low six bits.
+                let high_bits = self.integer(!63);
+                let invalid = self.integer_binary(IntegerBinary::BitAnd, rhs, high_bits);
+                self.reject_if(invalid, RuntimeError::InvalidShift);
+                let operation = if op == NumericBinary::ShiftLeft {
+                    IntegerBinary::ShiftLeft
+                } else {
+                    IntegerBinary::ShiftRight
+                };
+                self.integer_binary(operation, lhs, rhs)
+            }
+            NumericBinary::BitAnd => self.integer_binary(IntegerBinary::BitAnd, lhs, rhs),
+            NumericBinary::BitOr => self.integer_binary(IntegerBinary::BitOr, lhs, rhs),
+            NumericBinary::BitXor => self.integer_binary(IntegerBinary::BitXor, lhs, rhs),
+            NumericBinary::Power => self.generic_numeric(op, false, lhs, rhs),
+            _ => unreachable!("not an integer arithmetic operator"),
+        }
+    }
+
+    fn integer_binary(&mut self, op: IntegerBinary, lhs: ValueId, rhs: ValueId) -> ValueId {
+        let dst = self.fresh_value();
+        self.emit(Instruction::IntegerBinary { dst, op, lhs, rhs });
+        dst
+    }
+
+    fn reject_if(&mut self, condition: ValueId, error: RuntimeError) {
+        let failure = self.error_block(error);
+        let next = self.new_block();
+        self.branch(condition, failure, next);
+        self.start(next);
+    }
+
     fn checked_add(&mut self, lhs: ValueId, rhs: ValueId, overflow: BlockId) -> ValueId {
+        self.checked_binary(CheckedArithmetic::Add, lhs, rhs, overflow)
+    }
+
+    fn checked_binary(
+        &mut self,
+        op: CheckedArithmetic,
+        lhs: ValueId,
+        rhs: ValueId,
+        overflow: BlockId,
+    ) -> ValueId {
         let dst = self.fresh_value();
         let next = self.new_block();
-        self.finish(Terminator::CheckedAdd {
+        self.finish(Terminator::CheckedBinary {
             dst,
+            op,
             lhs,
             rhs,
             next,
@@ -1255,7 +1380,8 @@ mod tests {
                 },
             ],
         );
-        let Terminator::CheckedAdd {
+        let Terminator::CheckedBinary {
+            op: CheckedArithmetic::Add,
             dst,
             lhs,
             rhs,
@@ -1266,7 +1392,8 @@ mod tests {
             panic!("expected checked add")
         };
         assert_eq!((dst, lhs, rhs), (ValueId(3), ValueId(1), ValueId(2)));
-        let Terminator::CheckedAdd {
+        let Terminator::CheckedBinary {
+            op: CheckedArithmetic::Add,
             dst,
             lhs,
             rhs,
