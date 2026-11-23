@@ -16,7 +16,9 @@ pub use testing::{Assertion, AssertionComparison};
 mod types;
 
 use project::World;
-pub use project::{Module, ModuleId, ProjectDiagnostic, analyze_project};
+pub use project::{
+    Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project, analyze_test_project,
+};
 use std::collections::HashMap;
 pub use xb_syntax::{BinaryOp, Comparison, ExceptionKind, Span, Type, UnaryOp};
 use xb_syntax::{Declaration, Diagnostic, Expr, ExprKind, Name, Program, Stmt, StmtKind};

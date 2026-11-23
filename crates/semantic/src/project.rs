@@ -37,6 +37,35 @@ pub fn analyze_project(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
 ) -> Result<HirProgram, ProjectDiagnostic> {
+    analyze_modules(modules, initialization_order, false).map(|(program, _)| program)
+}
+
+pub const TEST_FUNCTION_ENV: &str = "XBN_TEST_FUNCTION";
+
+pub fn analyze_test_project(
+    modules: &[Module<'_>],
+    initialization_order: &[ModuleId],
+) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
+    analyze_modules(modules, initialization_order, true)
+}
+
+enum EntryPoint {
+    Main(FunctionId),
+    Tests(Vec<TestCase>),
+}
+
+struct TestCase {
+    name: String,
+    id: FunctionId,
+    result: Type,
+    span: Span,
+}
+
+fn analyze_modules(
+    modules: &[Module<'_>],
+    initialization_order: &[ModuleId],
+    testing: bool,
+) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
     let programs = types::resolve(modules)?;
     let resolved: Vec<_> = modules
         .iter()
@@ -46,7 +75,13 @@ pub fn analyze_project(
             imports: module.imports.clone(),
         })
         .collect();
-    World::new(&resolved)?.lower(initialization_order)
+    let (world, entry) = World::new(&resolved, testing)?;
+    let program = world.lower(initialization_order, &entry)?;
+    let tests = match entry {
+        EntryPoint::Main(_) => Vec::new(),
+        EntryPoint::Tests(tests) => tests.into_iter().map(|test| test.name).collect(),
+    };
+    Ok((program, tests))
 }
 
 enum Symbol {
@@ -110,25 +145,24 @@ pub(super) struct World<'a> {
     functions: Vec<DeclaredFunction<'a>>,
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
-    main: FunctionId,
     structs: HashMap<(usize, usize), (&'a [(Name, Type)], usize)>,
     instances: RefCell<generics::Instances>,
     enums: HashMap<(usize, usize), HashMap<String, i64>>,
 }
 
 impl<'a> World<'a> {
-    fn new(modules: &[Module<'a>]) -> Result<Self, ProjectDiagnostic> {
+    fn new(modules: &[Module<'a>], testing: bool) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
             modules: Vec::new(),
             functions: Vec::new(),
             globals: Vec::new(),
             constants: Vec::new(),
-            main: FunctionId(0),
             structs: HashMap::new(),
             instances: RefCell::default(),
             enums: HashMap::new(),
         };
         let mut main = None;
+        let mut tests = Vec::new();
         let mut concrete_count = 0;
         for (index, input) in modules.iter().enumerate() {
             let module = ModuleId(index);
@@ -218,7 +252,7 @@ impl<'a> World<'a> {
                         } else {
                             FunctionId(usize::MAX)
                         };
-                        if index == 0 && ast.name.text == "main" {
+                        if index == 0 && !testing && ast.name.text == "main" {
                             if main.is_some()
                                 || !ast.params.is_empty()
                                 || ast.result.is_some()
@@ -230,6 +264,21 @@ impl<'a> World<'a> {
                                 }));
                             }
                             main = Some(id);
+                        }
+                        if index == 0 && testing && ast.name.text.starts_with("test_") {
+                            if !ast.params.is_empty() || !ast.type_params.is_empty() {
+                                return Err(report(Diagnostic {
+                                    span: ast.name.span,
+                                    message: "テスト関数に仮引数や型パラメータは指定できません"
+                                        .into(),
+                                }));
+                            }
+                            tests.push(TestCase {
+                                name: ast.name.text.clone(),
+                                id,
+                                result: ast.result.clone().unwrap_or(Type::Void),
+                                span: ast.name.span,
+                            });
                         }
                         let symbol = namespace
                             .symbols
@@ -275,13 +324,17 @@ impl<'a> World<'a> {
             }
             world.modules.push(namespace);
         }
-        world.main = main.ok_or_else(|| ProjectDiagnostic {
-            module: ModuleId(0),
-            diagnostic: Diagnostic {
-                span: modules[0].program.span,
-                message: "エントリーファイルに `func main()` が必要です".into(),
-            },
-        })?;
+        let entry = if testing {
+            EntryPoint::Tests(tests)
+        } else {
+            EntryPoint::Main(main.ok_or_else(|| ProjectDiagnostic {
+                module: ModuleId(0),
+                diagnostic: Diagnostic {
+                    span: modules[0].program.span,
+                    message: "エントリーファイルに `func main()` が必要です".into(),
+                },
+            })?)
+        };
         let mut next = concrete_count;
         for function in world
             .functions
@@ -292,10 +345,14 @@ impl<'a> World<'a> {
             next += function.ast.params.len() - function.required;
         }
         world.instances.get_mut().next = next;
-        Ok(world)
+        Ok((world, entry))
     }
 
-    fn lower(self, initialization_order: &[ModuleId]) -> Result<HirProgram, ProjectDiagnostic> {
+    fn lower(
+        self,
+        initialization_order: &[ModuleId],
+        entry_point: &EntryPoint,
+    ) -> Result<HirProgram, ProjectDiagnostic> {
         for (index, module) in self.modules.iter().enumerate() {
             let module_id = ModuleId(index);
             let analyzer = Analyzer::new(&self, module_id, Type::Void);
@@ -406,12 +463,16 @@ impl<'a> World<'a> {
             )));
             functions.push(initializer);
         }
-        startup.push(HirStmt::Call(direct_call(
-            self.main,
-            Vec::new(),
-            Type::Void,
-            modules_span(),
-        )));
+        match entry_point {
+            EntryPoint::Main(main) => {
+                startup.push(call_statement(*main, Type::Void, modules_span()))
+            }
+            EntryPoint::Tests(tests) => {
+                let initialize = FunctionId(functions.len());
+                functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
+                startup = vec![test_dispatch(tests, initialize)];
+            }
+        }
         let entry = FunctionId(functions.len());
         functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
         Ok(HirProgram {
@@ -807,6 +868,64 @@ fn direct_call(id: FunctionId, args: Vec<HirExpr>, ty: Type, span: Span) -> HirE
             callee: Callee::Direct(id),
             args,
         },
+    }
+}
+
+fn call_statement(id: FunctionId, result: Type, span: Span) -> HirStmt {
+    HirStmt::Call(direct_call(id, Vec::new(), result, span))
+}
+
+fn test_dispatch(tests: &[TestCase], initialize: FunctionId) -> HirStmt {
+    use collections::{builtin, integer};
+
+    let span = modules_span();
+    let selector = || HirExpr {
+        span,
+        ty: Type::String,
+        kind: HirExprKind::Data(TEST_FUNCTION_ENV.as_bytes().to_vec()),
+    };
+    let target = builtin(
+        Operation::EnvGet,
+        vec![selector()],
+        Type::Optional(Box::new(Type::String)),
+        span,
+    );
+    let empty = HirExpr {
+        span,
+        ty: Type::String,
+        kind: HirExprKind::Data(Vec::new()),
+    };
+    let target = HirExpr {
+        span,
+        ty: Type::String,
+        kind: HirExprKind::Binary(BinaryOp::Coalesce, Box::new(target), Box::new(empty)),
+    };
+
+    // Consume the runner's selector before any module initializer executes.
+    HirStmt::Switch {
+        target,
+        cases: tests
+            .iter()
+            .map(|test| HirCase {
+                candidates: vec![ConstantValue::Text(test.name.as_bytes().to_vec())],
+                body: vec![
+                    HirStmt::Call(builtin(
+                        Operation::EnvUnset,
+                        vec![selector()],
+                        Type::Void,
+                        span,
+                    )),
+                    call_statement(initialize, Type::Void, span),
+                    call_statement(test.id, test.result.clone(), test.span),
+                ],
+            })
+            .collect(),
+        fallback: vec![HirStmt::Call(builtin(
+            Operation::SystemExit,
+            vec![integer(2, span)],
+            Type::Void,
+            span,
+        ))],
     }
 }
 

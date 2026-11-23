@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.4 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.15 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -71,10 +71,37 @@ macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイ
 
 `target/debug/xbc fmt examples/hello.xbn` は指定ファイルを整形して上書きします。インデントはスペース4文字です。構文エラーがある場合は位置を表示し、ファイルを変更せずに終了します。
 
+### XBN のテストを実行
+
+```sh
+cargo build --locked -p xbc -p xb-runtime
+target/debug/xbc test tests/fixtures/smoke
+target/debug/xbc test tests/fixtures/smoke/test-module/test_assertions.xbn
+```
+
+`xbc test` は `test_*.xbn` を対象にし、ディレクトリを指定すると配下を再帰的に探索します。引数を省略するとカレントディレクトリを探索します。各テストは引数のない `test_*` 関数として定義し、`import test` のアサーションで結果を検証します。
+
+```basic
+' test_math.xbn
+import test
+
+func test_addition()
+    test.assert_equal(2 + 3, 5)
+endfunc
+```
+
+収集件数を表示し、ファイルごとに `.`（成功）、`F`（失敗）、`E`（エラー）と進捗率を表示します。テストは関数ごとに別プロセスで実行します。
+
+`xbc test --quiet [パス]` は収集件数と進捗を省き、失敗の診断と最終集計だけを表示します。
+
+最後に失敗したテストの出力と集計結果を表示します。失敗やコンパイルエラーがあれば終了コードは `1` です。
+
+リンクには `cc` と、`xbc` と同じバージョンの `libxb_runtime.a` が必要です。既定では実行中の `xbc` と同じディレクトリから読み込みます。別の場所にある場合は環境変数 `XBN_RUNTIME` でアーカイブのパスを指定します。
+
 ## ベータ版の制限
 
 - **対象環境**: `xbc` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbc` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbc` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、`xbc test`、パッケージ管理は未実装です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。

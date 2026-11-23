@@ -7,7 +7,7 @@ check_collections_output() {
     cmp - "$workdir/stdout"
 }
 
-check_no_output "$fixtures/m7/arrays.xbn"
+check_xbn_test "$fixtures/m7/test_arrays.xbn"
 
 check_collections_output text-bytes.xbn <<'OUTPUT'
 3 6 😀
@@ -24,7 +24,7 @@ OK!
 match
 OUTPUT
 
-check_no_output "$fixtures/m7/records/main.xbn"
+check_xbn_test "$fixtures/m7/records/test_records.xbn"
 
 check_collections_output associative.xbn <<'OUTPUT'
 5 true

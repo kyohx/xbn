@@ -24,9 +24,9 @@ true false
 10
 OUTPUT
 
-check_no_output "$fixtures/m8/generics.xbn"
+check_xbn_test "$fixtures/m8/test_generics.xbn"
 
-check_no_output "$fixtures/m8/generic-modules/main.xbn"
+check_xbn_test "$fixtures/m8/generic-modules/test_generic_modules.xbn"
 
 check_language_output exceptions.xbn <<'OUTPUT'
 index
