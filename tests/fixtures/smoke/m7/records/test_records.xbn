@@ -5,7 +5,7 @@ struct Wrapper
     items: int[]
 endstruct
 
-func main()
+func test_records()
     let n: records.Number = 7
     let a = records.create(n)
     let b = records.change(a)

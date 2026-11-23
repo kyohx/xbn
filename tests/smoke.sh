@@ -39,6 +39,15 @@ check_no_output() {
     test ! -s "$workdir/stderr"
 }
 
+check_xbn_test() {
+    "$workdir/target/release/xbc" test "$1" > "$workdir/stdout" 2> "$workdir/stderr" || {
+        cat "$workdir/stdout" "$workdir/stderr" >&2
+        return 1
+    }
+    test ! -s "$workdir/stderr" || { cat "$workdir/stderr" >&2; return 1; }
+    grep -qx '1 passed, 0 failed, 0 errors' "$workdir/stdout"
+}
+
 check_runtime_diagnostic() {
     test "$(sed -n '1p' "$workdir/stderr")" = "$1"
     test -z "$(awk 'NR > 1 && !/^  (例外型|発生位置|呼び出し位置): /' "$workdir/stderr")"
@@ -137,7 +146,7 @@ printf 'M5 control-flow smoke tests passed\n'
 
 . ./tests/linux-language.sh
 
-check_no_output "$fixtures/m9/integer-arithmetic.xbn"
+check_xbn_test "$fixtures/m9/test_integer_arithmetic.xbn"
 
 build "$fixtures/m9/files-json.xbn"
 printf '{"value":9007199254740993}\n' > "$workdir/document.json"
@@ -148,3 +157,4 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 
 . ./tests/linux-test-module.sh
+. ./tests/runner-smoke.sh

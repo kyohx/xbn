@@ -35,16 +35,23 @@ impl Project {
     }
 
     pub fn analyze(&self) -> Result<HirProgram, String> {
-        let modules: Vec<_> = self
-            .files
+        xb_semantic::analyze_project(&self.modules(), &self.initialization_order)
+            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    }
+
+    pub fn analyze_tests(&self) -> Result<(HirProgram, Vec<String>), String> {
+        xb_semantic::analyze_test_project(&self.modules(), &self.initialization_order)
+            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    }
+
+    fn modules(&self) -> Vec<Module<'_>> {
+        self.files
             .iter()
             .map(|file| Module {
                 program: &file.ast,
                 imports: file.imports.clone(),
             })
-            .collect();
-        xb_semantic::analyze_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+            .collect()
     }
 
     pub fn source_files(&self) -> Vec<xb_middle::SourceFile> {

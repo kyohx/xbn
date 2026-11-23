@@ -29,7 +29,7 @@ func add(a: int, b: int) -> int
     return a + b
 endfunc
 
-func main()
+func test_generics()
     test.assert_equal(identity(42), 42, "型引数の推論")
     test.assert_equal(identity[string]("text"), "text", "明示型引数")
     test.assert_equal(first[int](byte(7), 8), 7, "型引数確定後の変換")

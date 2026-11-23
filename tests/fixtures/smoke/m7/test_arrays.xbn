@@ -11,7 +11,7 @@ func probe(value: int[]) -> bool
     return len(value) == 2
 endfunc
 
-func main()
+func test_arrays()
     let a = saved
     let b = a
     a = a

@@ -37,7 +37,7 @@ endfunc
 func no_effect()
 endfunc
 
-func main()
+func test_assertions()
     test.assert(true)
     test.assert(true, "")
     test.assert_equal(number("L", 4), number("R", 4), message())
@@ -59,7 +59,7 @@ func main()
     test.assert_equal(false, false)
     try
         test.assert_throws[KeyError](no_effect, message_failure())
-        print("argument error was swallowed")
+        test.assert(false, "argument error was swallowed")
     catch error: KeyError
         test.assert(true)
     endtry

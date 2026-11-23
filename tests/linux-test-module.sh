@@ -1,7 +1,7 @@
 # Sourced by smoke.sh.
 suite="$fixtures/test-module"
 
-check_no_output "$suite/success.xbn"
+check_xbn_test "$suite/test_assertions.xbn"
 
 build "$suite/failures.xbn"
 check_assertion_failure() {
