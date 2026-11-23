@@ -1,6 +1,6 @@
 # XBN 組み込み関数・標準ライブラリ仕様 v0.1.4（ベータ）
 
-組み込み関数と標準モジュールの API を記載する。例の実行文は関数本体に置くコードの断片。構文、型、評価順序、例外処理の共通規則は [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。コンパイラとランタイムの構成は [処理系実装設計書](XBN-DESIGN-0-1.md) を参照。
+組み込み関数と標準モジュールの動作、入力の制約、例外を定める。実行文の例は関数本体に置く。構文、型、評価順序、例外処理の共通規則は [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。コンパイラとランタイムの構成は [処理系実装設計書](XBN-DESIGN-0-1.md) を参照。
 
 関数ごとの書式、引数、戻り値、実行例は [組み込み関数・標準ライブラリリファレンス](XBN-LIBRARY-REFERENCE.md) を参照。
 
@@ -10,7 +10,9 @@
 
 ### 1.1 コンソール
 
-`print(...)` は0個以上の引数を受け取り、標準出力に左から順に表示する。引数の間には半角スペースを1つ入れ、最後に改行する。文字列は引用符を付けずに表示し、`null` は `null` と表示する。`print("Hello", 42)` は `Hello 42` と改行を出力する。`print("")` と `print()` はどちらも改行だけを出力する。
+`print(...)` は0個以上の引数を左から順に標準出力へ表示する。引数を半角スペース1つで区切り、末尾に改行を付ける。文字列は引用符なしで表示し、`null` は `null` と表示する。
+
+`print("Hello", 42)` は `Hello 42` と改行を出力する。`print("")` と `print()` は改行だけを出力する。
 
 `input()` および `input("名前: ")` は対話的な1行入力に使う。`read_line()` は、リダイレクトやパイプを含む標準入力を EOF まで読む用途に使い、結果を `string?` として扱う。
 
@@ -21,9 +23,11 @@
 | 入力待ちで操作がない | 入力または EOF まで待つ | 入力または EOF まで待つ |
 | EOF に達し、返せる入力がない | `EOFError` を送出 | `null` を返す |
 
-EOF は、リダイレクトしたファイルの読み切り、送信側が閉じて未読データもなくなったパイプ、端末が EOF を通知する操作などで発生する。端末での操作例は Unix 系の行頭での Ctrl+D、Windows コンソールでの Ctrl+Z に続く Enter。
+EOF は、リダイレクト元のファイルを読み切るか、パイプの送信側が閉じて未読データがなくなると発生する。端末から EOF を通知することもできる。たとえば Unix 系の端末では行頭で Ctrl+D、Windows コンソールでは Ctrl+Z に続けて Enter を押す。
 
-`input()` と `read_line()` は、ファイルやパイプからのバイト列を UTF-8 として読む。不正な UTF-8 に対しては `ValueError` を送出する。LF と CRLF を行末として認識し、返す文字列には行末を含めない。入力末尾に行末がなくても、残りのデータがあれば1行として返す。たとえば入力が `abc` の3バイトだけなら、最初の呼び出しは `"abc"` を返す。次の呼び出しで `input()` は `EOFError` を送出し、`read_line()` は `null` を返す。
+`input()` と `read_line()` は、ファイルやパイプからのバイト列を UTF-8 として読む。不正な UTF-8 に対しては `ValueError` を送出する。LF と CRLF を行末として認識し、返す文字列には行末を含めない。入力末尾に行末がなくても、残りのデータがあれば1行として返す。
+
+たとえば入力が `abc` の3バイトだけなら、最初の呼び出しは `"abc"` を返す。次の呼び出しで `input()` は `EOFError` を送出し、`read_line()` は `null` を返す。
 
 ```basic
 try
@@ -46,19 +50,23 @@ endwhile
 
 ### 1.2 型変換
 
-`int(x)`、`float(x)`、`bool(x)`、`str(x)` は明示変換の関数。`int(float値)` は有限値の端数をゼロ方向に切り捨てる。`NaN` または符号付きの無限大には `ValueError`、有限だが切り捨て後の値が `int` の範囲外になる場合は `OverflowError` を送出する。床・天井・丸めには `math.floor()`、`math.ceil()`、`math.round()` を使う。
+`int(x)`、`float(x)`、`bool(x)`、`str(x)` で明示的に型を変換する。
+
+`int(float値)` は有限値の端数をゼロ方向に切り捨てる。`NaN` または符号付きの無限大には `ValueError`、有限だが切り捨て後の値が `int` の範囲外になる場合は `OverflowError` を送出する。床・天井・丸めには `math.floor()`、`math.ceil()`、`math.round()` を使う。
 
 `int` から `byte` への変換は `byte(n)` と書き、`n` が `0`〜`255` の範囲外なら `ValueError` を送出する。
 
-`int(string値)` と `float(string値)` は前後の ASCII 空白を取り除き、残りの文字列全体を数値として読む。`int()` は符号付き十進整数を受け付ける。`float()` は符号付き十進数を受け付け、整数表記、小数点、指数を使える。文字列が不正、整数が `int` の範囲外、または変換結果が有限の `float` にならない場合は `ValueError` を送出する。
+`int(string値)` と `float(string値)` は前後の ASCII 空白を取り除き、残りの文字列全体を数値として読む。`int()` は符号付き十進整数を受け付ける。`float()` は符号付き十進数を受け付け、整数表記、小数点、指数を使える。書式が不正な文字列には `ValueError` を送出する。整数が `int` の範囲外の場合や、`float` の変換結果が有限でない場合も同じ例外を送出する。
 
 | 式 | 結果 |
 | --- | --- |
 | `int("  -42 ")` | `-42` |
-| `int("0xFF")`、`int("12abc")` | `ValueError` |
+| `int("0xFF")` | `ValueError` |
+| `int("12abc")` | `ValueError` |
 | `float("3")` | `3.0` |
 | `float("1.25e-3")` | `0.00125` |
-| `float("NaN")`、`float("1e400")` | `ValueError` |
+| `float("NaN")` | `ValueError` |
+| `float("1e400")` | `ValueError` |
 
 `bool(x)` は次の規則に従う。空配列を直接渡すときも要素型の指定が必要。
 
@@ -74,7 +82,7 @@ endwhile
 
 `len(s)` は Unicode コードポイント数、`bytelen(s)` は UTF-8 のバイト数を返す案を基本とする。文字の取り出しは `charat(s, index)`、部分文字列は `substr(s, start, count)` を用いる方針。例の `charat("ABCあいう", 3)` は `"あ"`、`substr("ABCあいう", 3, 2)` は `"あい"`。コードポイント数は書記素クラスタ数と一致するとは限らない。
 
-`charat(s, index)` と `substr(s, start, count)` は Unicode コードポイントを `0` から数える。`charat()` は `0 <= index < len(s)` の位置にある1コードポイントを文字列として返す。`substr()` は `0 <= start <= len(s)` かつ `0 <= count <= len(s) - start` を満たす範囲を返す。`count` が `0` なら空文字列を返す。条件を満たさない位置や文字数には `IndexError` を送出する。
+`charat(s, index)` と `substr(s, start, count)` は Unicode コードポイントを `0` から数える。`charat()` は `0 <= index < len(s)` の位置にある1コードポイントを文字列として返す。`substr()` は `0 <= start <= len(s)` かつ `0 <= count <= len(s) - start` を満たす範囲を返す。`count` が `0` なら空文字列を返す。位置や文字数が範囲外なら `IndexError` を送出する。
 
 | 式 | 結果 |
 | --- | --- |
@@ -95,7 +103,7 @@ print(format("円周率: {:.2f}", pi))  ' 円周率: 3.14
 
 一次元配列には `append(a, value)`、`remove_at(a, i)`、`len(a)` を使う。
 
-`array(初期値, 次元1, 次元2, ...)` で矩形配列を生成する。第1引数で全要素の初期値を指定し、残りの引数で各次元の長さを順に指定する。初期値の式は次元の長さの式より先に一度だけ評価する。
+`array(初期値, 次元1, 次元2, ...)` で矩形配列を生成する。第1引数は全要素の初期値。残りの引数で各次元の長さを順に指定する。初期値の式は次元の長さの式より先に一度だけ評価する。
 
 ```basic
 let matrix = array(0, 3, 4)    ' 3×4 の int[,] を 0 で初期化
@@ -104,13 +112,17 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 各次元の長さは `int`。`0` は有効な長さで、負の長さには `ValueError` を送出する。総要素数が `int` の範囲を超える場合は `OverflowError` を送出する。初期値が参照型なら、すべての要素が同じ参照先を共有する。
 
-`len(matrix)` は総要素数を返す。`len(matrix, dimension)` は指定した次元の長さを返す。次元番号は `0` 始まりで、範囲外なら `IndexError` を送出する。たとえば `array(0, 3, 4)` で作った配列では、`len(matrix)` は `12`、`len(matrix, 0)` は `3`、`len(matrix, 1)` は `4`。
+`len(matrix)` は総要素数を返す。`len(matrix, dimension)` は指定した次元の長さを返す。次元番号は `0` 始まり。範囲外なら `IndexError` を送出する。
+
+たとえば `array(0, 3, 4)` で作った配列では、`len(matrix)` は `12`、`len(matrix, 0)` は `3`、`len(matrix, 1)` は `4`。
 
 ### 1.5 バイト列
 
 `len(data)` はバイト数を返す。`append(data, value)` は `byte` と `int` を受け付ける。`int` が `0`〜`255` の範囲外と静的に分かる場合はコンパイルエラーとし、実行時に判明した場合は `ValueError` を送出する。
 
-`slice(data, start, count)` で指定範囲のバイト列を取得する。`encode(text)` / `decode(data)` の文字コードは UTF-8 固定。`decode()` に不正な UTF-8 を渡すと例外を送出する。
+`slice(data, start, count)` は指定範囲のバイト列を返す。
+
+`encode(text)` / `decode(data)` の文字コードは UTF-8 固定。`decode()` に不正な UTF-8 を渡すと例外を送出する。
 
 ### 1.6 辞書と集合
 
@@ -122,7 +134,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 ## 2. 標準モジュール
 
-標準ライブラリには次のモジュールがある。標準モジュールは `import files` のように読み込み、`files.read_text()` のようにモジュール名を付けて呼び出す。
+標準モジュールは `import files` のように読み込む。関数は `files.read_text()` のようにモジュール名を付けて呼び出す。
 
 | モジュール | 主な機能 |
 | --- | --- |
@@ -141,14 +153,18 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 ### 2.1 `files` — ファイルとディレクトリ
 
-モジュール名は `files`。テキスト、バイナリ、ディレクトリ操作を対象とする。通常の関数 API を使い、テキストとバイナリの一括読み書き、およびバイナリストリームを扱う。ファイルは明示的に閉じられ、自動クローズにも対応する。
+`files` はテキストとバイナリの一括読み書き、バイナリストリーム、ディレクトリ操作を扱う。ファイルは明示的に閉じられ、自動クローズにも対応する。
 
 | 用途 | 関数 |
 | --- | --- |
-| テキストの一括読み書き | `files.read_text(path)`、`files.write_text(path, text)` |
-| バイナリの一括読み書き | `files.read_bytes(path)`、`files.write_bytes(path, data)` |
-| ファイルを開く・閉じる | `files.open(path, mode)`、`files.close(handle)` |
-| 開いているファイルの読み書き | `files.read(handle, count)` は `bytes` を返し、`files.write(handle, data)` は `bytes` を受け取る |
+| テキストを一括で読む | `files.read_text(path)` |
+| テキストを一括で書く | `files.write_text(path, text)` |
+| バイナリを一括で読む | `files.read_bytes(path)` |
+| バイナリを一括で書く | `files.write_bytes(path, data)` |
+| ファイルを開く | `files.open(path, mode)` |
+| ファイルを閉じる | `files.close(handle)` |
+| 開いたファイルから `bytes` を読む | `files.read(handle, count)` |
+| 開いたファイルに `bytes` を書く | `files.write(handle, data)` |
 
 `files.open(path, mode)` は次のオープンモードを受け付ける。
 
@@ -160,11 +176,15 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 `files.open()` は `files.File` 型のハンドルを返す。代入で同じハンドルを共有し、ファイル位置も共有する。
 
-`files.close(handle)` を呼ぶと、そのハンドルを共有するすべての変数から見て閉じた状態になる。閉じたハンドルの読み書きは `FileError` を送出する。閉じたハンドルへの `close()` は何もせず正常に終わる。`close()` は `finally` からも呼べる。明示的に閉じていない場合は、最後の参照がなくなった時点で自動的に閉じる。
+`files.close(handle)` を呼ぶと、そのハンドルを共有するすべての変数から見て閉じた状態になる。閉じたハンドルの読み書きは `FileError` を送出する。閉じたハンドルへの `close()` は何もせず正常に終わる。`close()` は `finally` からも呼べる。
+
+明示的に閉じなければ、最後の参照がなくなった時点で自動的に閉じる。
 
 `files.read(handle, count)` は最大 `count` バイトを返す。残りが `count` より少なければ残りのバイトだけを返し、EOF なら空の `bytes` を返す。`count` が `0` ならファイル位置を変えず、空の `bytes` を返す。負の `count` には `ValueError` を送出する。
 
-`files.write(handle, data)` は `data` の全バイトを書き込めば正常終了し、失敗時は `FileError` を送出する。途中で失敗した場合、それまでに書いたデータは残ることがある。モードに合わない操作や OS による読み書きの失敗にも `FileError` を送出する。
+`files.write(handle, data)` は `data` の全バイトを書き込んで正常終了する。書き込みに失敗すると `FileError` を送出し、それまでに書いたデータは残ることがある。
+
+モードに合わない操作や OS による読み書きの失敗も `FileError` になる。
 
 `files.read_text(path)` はファイルを UTF-8 として読み、LF・CRLF や末尾の改行をそのまま返す。先頭の UTF-8 BOM は、文字列の先頭の `U+FEFF` として保持する。不正な UTF-8 には `ValueError` を送出する。
 
@@ -179,7 +199,9 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | `files.list_dir(path) -> string[]` | 直下の項目名を返す。`.` と `..` を除き、Unicode コードポイント順に並べる |
 | `files.create_dir(path)` | 指定したディレクトリを1つ作成する |
 
-`files.exists()` と `files.is_dir()` は、パスが存在しなければ `false` を返す。シンボリックリンクの場合は参照先を調べるため、リンク切れも `false` を返す。権限不足などで確認できない場合は `FileError` を送出する。`files.list_dir()` は、パスが存在しない場合やディレクトリでない場合に `FileError` を送出する。`files.create_dir()` は、親ディレクトリが存在しない場合や同名の項目が存在する場合に `FileError` を送出する。
+`files.exists()` と `files.is_dir()` は、パスが存在しなければ `false` を返す。シンボリックリンクの場合は参照先を調べるため、リンク切れも `false` を返す。権限不足などで確認できない場合は `FileError` を送出する。
+
+`files.list_dir()` は、パスが存在しない場合やディレクトリでない場合に `FileError` を送出する。`files.create_dir()` は、親ディレクトリが存在しない場合や同名の項目が存在する場合に `FileError` を送出する。
 
 ### 2.2 `path` — パス操作
 
@@ -195,16 +217,25 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 たとえば `path.extension("report.txt")` は `"txt"` を返す。
 
-`path.join(base, part)` で `part` が絶対パスなら `part` を返す。相対パスの結合では `..` をそのまま保持する。`path.dirname("report.txt")` は `"."` を返し、ルートパスの親はルート自身とする。`path.extension(".gitignore")` と `path.extension("report.")` は `null`、`path.extension("archive.tar.gz")` は `"gz"` を返す。
+`path.join(base, part)` は `part` が絶対パスなら `part` を返す。相対パスを結合するときは `..` をそのまま保つ。
+
+`path.dirname("report.txt")` は `"."` を返す。ルートパスの親はルート自身とする。
+
+`path.extension(".gitignore")` と `path.extension("report.")` は `null` を返す。`path.extension("archive.tar.gz")` は `"gz"` を返す。
 
 ### 2.3 `datetime` — 日時
 
-- `datetime` は `Date`、`Time`、`DateTime`、`Duration` を提供する。`Date`、`Time`、`DateTime` は不変の値型。存在しない日付は例外。例として `datetime.today()`、`datetime.now()`、`datetime.now_utc()`、`datetime.date(2000, 9, 22)`、`datetime.datetime(2026, 12, 1, 10, 30, 0)` がある。日付の `year`、`month`、`day` を参照できる。
-- `DateTime` は時点を表す。既定の表示は OS ローカル時刻。`datetime.format(value, pattern)` は OS ローカル時刻で書式化し、`datetime.format_utc(value, pattern)` は同じ時点を UTC で書式化する。任意の IANA タイムゾーンは将来の対象とする。
-- `Duration` は秒とナノ秒の精度を基本とする。日時への加減算や、日時同士の差に用いる。会話の API 例は `datetime.days(1)`、`datetime.hours(3)`、`datetime.total_seconds(elapsed)`。`total_seconds()` などの操作はモジュールの通常関数として呼び出す。
-- `datetime.days(1)` は固定の86,400秒を表す。`DateTime` に加えると時点が24時間進む。途中で OS ローカルの UTC オフセットが変わる場合、翌日の同じ現地時刻になるとは限らない。
-- `datetime.datetime(year, month, day, hour, minute, second)` は指定された年月日と時刻を OS ローカルの時刻として解釈する。`datetime.datetime_utc(year, month, day, hour, minute, second)` は同じ引数を UTC の時刻として解釈する。OS ローカルの UTC オフセットの切り替えにより、指定時刻に対応する時点が存在しない場合や、複数の時点に対応する場合は `ValueError` を送出する。
-- `datetime.date()`、`datetime.time()`、`datetime.datetime()`、`datetime.datetime_utc()` の日付・時刻の引数には共通の有効範囲を適用する。日付はグレゴリオ暦で年を `1`〜`9999` とし、うるう年を考慮する。時刻の時は `0`〜`23`、分と秒は `0`〜`59`。存在しない日付や範囲外の時刻には `ValueError` を送出する。
+`datetime` は `Date`、`Time`、`DateTime`、`Duration` を提供する。`Date`、`Time`、`DateTime` は不変の値型。日付の `year`、`month`、`day` を参照できる。現在の日付や時刻は `datetime.today()`、`datetime.now()`、`datetime.now_utc()` で取得する。
+
+`DateTime` は時点を表し、既定では OS ローカル時刻で表示する。`datetime.format(value, pattern)` も OS ローカル時刻を使う。`datetime.format_utc(value, pattern)` は同じ時点を UTC で書式化する。任意の IANA タイムゾーンは将来の対象とする。
+
+`datetime.datetime(year, month, day, hour, minute, second)` は指定の年月日と時刻を OS ローカル時刻として解釈する。`datetime.datetime_utc(year, month, day, hour, minute, second)` は同じ引数を UTC として解釈する。OS ローカルの UTC オフセットの切り替えで、指定時刻に対応する時点が存在しない場合や、複数の時点に対応する場合は `ValueError` を送出する。
+
+`datetime.date()`、`datetime.time()`、`datetime.datetime()`、`datetime.datetime_utc()` には、日付と時刻の共通範囲を適用する。日付はグレゴリオ暦で、年は `1`〜`9999` とし、うるう年を考慮する。時は `0`〜`23`、分と秒は `0`〜`59`。存在しない日付や範囲外の時刻には `ValueError` を送出する。日付と日時の指定例は `datetime.date(2000, 9, 22)` と `datetime.datetime(2026, 12, 1, 10, 30, 0)`。
+
+`Duration` は秒とナノ秒の精度を基本とし、日時への加減算や日時同士の差に使う。たとえば `datetime.days(1)`、`datetime.hours(3)`、`datetime.total_seconds(elapsed)` が使える。`total_seconds()` などはモジュールの通常関数として呼び出す。
+
+`datetime.days(1)` は固定の86,400秒を表す。`DateTime` に加えると時点が24時間進む。途中で OS ローカルの UTC オフセットが変わると、翌日の同じ現地時刻になるとは限らない。
 
 #### 日時の書式
 
@@ -213,8 +244,11 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | 指定子 | 意味 |
 | --- | --- |
 | `%Y` | 4桁の年 |
-| `%m`、`%d` | 2桁の月、日 |
-| `%H`、`%M`、`%S` | 2桁の時、分、秒 |
+| `%m` | 2桁の月 |
+| `%d` | 2桁の日 |
+| `%H` | 2桁の時 |
+| `%M` | 2桁の分 |
+| `%S` | 2桁の秒 |
 | `%%` | `%` そのもの |
 
 たとえば書式 `"%Y-%m-%d %H:%M:%S"` では、`2026-12-01 10:30:00` のような文字列を返す。
@@ -235,8 +269,13 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | --- | --- |
 | `math.abs(x)` | 絶対値を引数と同じ型で返す。`int` の最小値には `OverflowError` を送出する |
 | `math.sqrt(x)` | 平方根を `float` で返す。負の値には `NaN` を返す |
-| `math.sin(x)`、`math.cos(x)`、`math.tan(x)` | ラジアンで指定した角度の三角関数を `float` で返す |
-| `math.PI`、`math.E` | 円周率と自然対数の底を `float` 定数として提供する |
+| `math.sin(x)` | 正弦を `float` で返す |
+| `math.cos(x)` | 余弦を `float` で返す |
+| `math.tan(x)` | 正接を `float` で返す |
+| `math.PI` | 円周率を `float` 定数として提供する |
+| `math.E` | 自然対数の底を `float` 定数として提供する |
+
+三角関数の角度はラジアンで指定する。
 
 ### 2.5 `random` — 乱数
 
@@ -262,14 +301,18 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 不正なパターンには `ValueError` を送出する。
 
-正規表現の基本構文は次のとおり。大文字と小文字を区別する。後方参照、先読み、後読みは 対象外。
+正規表現の基本構文は次のとおり。大文字と小文字を区別する。後方参照、先読み、後読みは対象外。
 
 | パターン | 意味 |
 | --- | --- |
 | `.` | LF を除く1 Unicode コードポイント |
-| `[abc]`、`[a-z]`、`[^abc]` | 文字の集合、範囲、否定 |
-| `^`、`$` | 入力全体の先頭、末尾 |
-| `()`、`\|` | グループ化、選択 |
+| `[abc]` | 文字の集合 |
+| `[a-z]` | 文字の範囲 |
+| `[^abc]` | 文字集合の否定 |
+| `^` | 入力全体の先頭 |
+| `$` | 入力全体の末尾 |
+| `()` | グループ化 |
+| `\|` | 選択 |
 | `*`、`+`、`?`、`{n}`、`{n,m}` | 繰り返し |
 
 たとえば `regex.find("[0-9]+", "id=42")` は `"42"` を返す。
@@ -282,12 +325,13 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 `json.Json` は JSON の null、真偽値、数値、文字列、配列、オブジェクトを保持する専用型。`dict`、配列、構造体などとの変換は明示的に行う。構造体などの自動シリアライズは初期版の対象外。
 
-JSON から読み込んだ数値は、小数点も指数もなければ `int`、いずれかがあれば `float` として保持する。`int` の範囲外の整数や、変換結果が有限の `float` にならない数値には `ValueError` を送出する。
+JSON の数値は、小数点と指数のどちらもなければ `int` として保持する。どちらかを含む数値は `float` として保持する。`int` の範囲外の整数や、変換結果が有限の `float` にならない数値には `ValueError` を送出する。
 
 | JSON の数値 | 結果 |
 | --- | --- |
 | `9007199254740993` | `int` として正確に保持 |
-| `3.0`、`3e0` | `float` として保持 |
+| `3.0` | `float` として保持 |
+| `3e0` | `float` として保持 |
 | `9223372036854775808` | `ValueError` |
 | `1e400` | `ValueError` |
 
@@ -295,7 +339,8 @@ JSON から読み込んだ数値は、小数点も指数もなければ `int`、
 
 | 状況 | 例外 |
 | --- | --- |
-| `json.parse()` で構文が不正、または同じオブジェクト内にキーが重複している | `ValueError` |
+| `json.parse()` への入力の構文が不正 | `ValueError` |
+| `json.parse()` への入力に、同じオブジェクト内で重複するキーがある | `ValueError` |
 | JSON オブジェクトで存在しないキーを添字で参照する | `KeyError` |
 | JSON 配列で範囲外の添字を使う | `IndexError` |
 | 配列に文字列キーを使う、数値を `json.as_string()` に渡すなど、値の種類が操作に合わない | `ValueError` |
@@ -314,24 +359,39 @@ print(json.stringify(output))
 
 ### 2.8 `system` — OS とプロセス
 
-- `system.os()` は実行中の OS を `"linux"`、`"windows"`、`"macos"` のいずれかの `string` で返す。`system.monotonic_ns()` はプログラム起動からの経過時間をナノ秒単位の `int` で返す。OS の時計を変更しても値は逆戻りせず、2回の呼び出しの差で経過時間を計測できる。
-- `system.exit(code)` は `0`〜`255` の終了コードを指定してプログラムの終了処理を開始する。範囲外の値には `ValueError` を送出する。終了処理では実行中の `try` の `finally` を内側から順に実行する。終了要求自体は `catch` では捕捉できない。`finally` の外へ例外が伝播した場合は、その例外を終了要求より優先する。
-- `system.run(program, args)` は実行ファイル名と文字列の引数配列を別々に受け取り、外部プロセスをシェルを経由せず直接起動して同期実行する。第3引数に `bytes` を渡すと、子プロセスの標準入力にそのバイト列を送る。第3引数を省略した場合は、子プロセスの標準入力にすぐ EOF を通知する。結果は `exit_code: int?`、`stdout: bytes`、`stderr: bytes` を持つ。終了コードが `0` 以外でも結果を返し、取得できない場合は `exit_code` を `null` とする。実行ファイルが見つからない、OS が起動を拒否する、子プロセスとの入出力に失敗するなどの場合は `ProcessError` を送出する。
+`system.os()` は実行中の OS を `"linux"`、`"windows"`、`"macos"` のいずれかの `string` で返す。
+
+`system.monotonic_ns()` はプログラム起動からの経過時間をナノ秒単位の `int` で返す。OS の時計を変更しても値は逆戻りしない。2回の呼び出しの差で経過時間を計測できる。
+
+`system.exit(code)` は `0`〜`255` の終了コードでプログラムの終了処理を開始する。範囲外の値には `ValueError` を送出する。終了処理では実行中の `try` の `finally` を内側から順に実行する。`catch` で終了要求を捕捉することはできない。`finally` の外へ例外が伝播した場合は、その例外を終了要求より優先する。
+
+`system.run(program, args)` は実行ファイル名と文字列の引数配列を別々に受け取る。シェルを経由せず子プロセスを起動し、同期実行する。第3引数に `bytes` を渡すと、そのバイト列を子プロセスの標準入力に送る。省略した場合は、子プロセスの標準入力にすぐ EOF を通知する。
+
+結果は `exit_code: int?`、`stdout: bytes`、`stderr: bytes` を持つ。終了コードが `0` 以外でも結果を返す。終了コードを取得できなければ `exit_code` は `null`。実行ファイルが見つからない場合、OS が起動を拒否した場合、子プロセスとの入出力に失敗した場合などは `ProcessError` を送出する。
 
 ### 2.9 `env` — 環境変数とコマンドライン引数
 
-- `env.get(name)` は環境変数の値を `string?` で返す。未設定なら `null`、空の値が設定されていれば `""` を返す。`env.set(name, value)` は現在のプロセスの環境変数を設定し、`env.unset(name)` は削除する。未設定の名前を削除しても正常に終了する。
-- `env.args()` は、実行ファイル名を除いたコマンドライン引数を渡された順に `string[]` で返す。引数がなければ空の配列を返す。呼び出すたびに新しい配列を返し、返された配列の変更は後続の呼び出しに影響しない。
+`env.get(name)` は環境変数の値を `string?` で返す。未設定なら `null`、空の値が設定されていれば `""` を返す。`env.set(name, value)` は現在のプロセスの環境変数を設定し、`env.unset(name)` は削除する。未設定の名前を削除しても正常に終了する。
+
+`env.args()` は、実行ファイル名を除いたコマンドライン引数を渡された順に `string[]` で返す。引数がなければ空の配列を返す。呼び出すたびに新しい配列を返し、返された配列の変更は後続の呼び出しに影響しない。
 
 ### 2.10 `http` — HTTP クライアント
 
-- `http` は HTTP/HTTPS クライアントを提供する。メソッドは `get()`、`post()`、`put()`、`patch()`、`delete()`。応答は `status: int`、`headers: dict[string, string[]]`、`body: string?`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトは例外とする。
-- `headers` のキーにはヘッダー名を小文字にしたものを使い、同名のヘッダーの値を受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取り出せる。`body_bytes` は本文のバイト列を返す。`body` は、有効な UTF-8 の本文ならその文字列、本文が空なら `""`、不正な UTF-8 を含む本文なら `null`。
-- HTTPS の TLS 証明書を検証し、初期版では検証を無効化する設定を提供しない。
-- `GET` の応答が `301`、`302`、`303`、`307`、`308` で `Location` があれば、自動で最大10回まで追跡する。`POST`、`PUT`、`PATCH`、`DELETE` ではリダイレクト応答をそのまま返す。11回目の追跡が必要な場合や、追跡先が HTTPS から HTTP に切り替わる場合は `NetworkError` を送出する。
-- リダイレクト時に `options.headers` を引き継ぐのは、追跡前後の URL のスキーム・ホスト・ポートがすべて一致する場合に限る。どれかが変わる場合は指定されたヘッダーをすべて外す。後続のリダイレクトで元の接続先へ戻っても、外したヘッダーは復元しない。
-- タイムアウトは `http.default_options()` が返す設定の `timeout` フィールドに、秒単位の `float` で指定する。既定値は `30.0`。たとえば `options.timeout = 10.0` と設定して `http.get(url, options)` に渡す。タイムアウトは接続開始からリダイレクトや本文の受信完了までのリクエスト全体に適用する。`0` 以下や非有限の設定値には `ValueError`、時間切れには `NetworkError` を送出する。
-- リクエストのヘッダーは `options.headers` にヘッダー名と値を文字列で指定する。`get()` と `delete()` では URL の次に `options` を渡せる。`post()`、`put()`、`patch()` では URL の次に本文を渡し、その後に `options` を渡せる。本文は `string` または `bytes`。`string` は UTF-8 に変換し、`bytes` はそのまま送信する。`options` を省略すると既定の設定を使う。
+`http` は HTTP/HTTPS クライアントを提供する。メソッドは `get()`、`post()`、`put()`、`patch()`、`delete()`。
+
+`get()` と `delete()` は URL の後に `options` を渡せる。`post()`、`put()`、`patch()` の引数は URL、本文、省略可能な `options` の順。本文には `string` または `bytes` を渡す。`string` は UTF-8 に変換し、`bytes` はそのまま送信する。`options` を省略すると既定の設定を使う。リクエストのヘッダー名と値は `options.headers` に文字列で指定する。
+
+タイムアウトは `http.default_options()` が返す設定の `timeout` に、秒単位の `float` で指定する。既定値は `30.0`。たとえば `options.timeout = 10.0` と設定し、`http.get(url, options)` に渡す。タイムアウトはリクエスト全体に適用する。接続開始から本文をすべて受信するまでを計測し、リダイレクトも含める。`0` 以下や非有限の設定値には `ValueError`、時間切れには `NetworkError` を送出する。
+
+`GET` では、応答が `301`、`302`、`303`、`307`、`308` のいずれかで `Location` があれば、最大10回、自動で追跡する。`POST`、`PUT`、`PATCH`、`DELETE` はリダイレクト応答をそのまま返す。11回目の追跡が必要な場合や、追跡先が HTTPS から HTTP に切り替わる場合は `NetworkError` を送出する。
+
+追跡前後で URL のスキーム・ホスト・ポートがすべて一致する場合に限り、`options.headers` を引き継ぐ。どれかが変われば、指定されたヘッダーをすべて外す。後続のリダイレクトで元の接続先に戻っても、外したヘッダーは復元しない。
+
+HTTPS では TLS 証明書を検証する。初期版では検証を無効化する設定を提供しない。
+
+応答は `status: int`、`headers: dict[string, string[]]`、`body: string?`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトでは例外を送出する。
+
+`headers` のキーは小文字のヘッダー名。同名のヘッダーの値は受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取得できる。`body_bytes` は本文のバイト列。`body` は有効な UTF-8 の本文ならその文字列、空の本文なら `""`、不正な UTF-8 を含む本文なら `null`。
 
 ```basic
 let options = http.default_options()
@@ -343,7 +403,7 @@ let response = http.post(url, json.stringify(data), options)
 
 ### 2.11 `net` — TCP と UDP
 
-`net` は TCP・UDP 通信を提供する。この節の関数は `import net` で利用する。接続や通信に失敗した場合は `NetworkError` を送出する。
+`net` は TCP・UDP 通信を提供する。この節の関数は `import net` で利用する。接続や通信に失敗すると `NetworkError` を送出する。
 
 #### TCP 接続と読み書き
 
@@ -367,15 +427,19 @@ let response = http.post(url, json.stringify(data), options)
 
 #### UDP の送受信
 
-UDP では1回の送受信で1つのデータグラムを扱う。空のデータグラムも有効な受信結果とする。通信に失敗した場合は `NetworkError` を送出する。
+UDP では1回の送受信で1つのデータグラムを扱う。空のデータグラムも有効な受信結果とする。
 
 | 関数 | 動作 |
 | --- | --- |
-| `net.udp_bind(host, port) -> net.UdpSocket` | 指定したアドレスとポートを使う。ポート `0` なら OS が空きポートを割り当てる |
+| `net.udp_bind(host, port) -> net.UdpSocket` | 指定したアドレスとポートを使う |
 | `net.udp_local_port(socket) -> int` | 実際のローカルポート番号を返す |
 | `net.udp_send(socket, host, port, data)` | `bytes` を1つのデータグラムとして送る |
-| `net.udp_recv(socket) -> net.Datagram` | データグラムの受信まで待ち、`data: bytes`、`sender_host: string`、`sender_port: int` を持つ結果を返す |
+| `net.udp_recv(socket) -> net.Datagram` | データグラムの受信を待ち、結果を返す |
 | `net.udp_close(socket)` | ソケットを閉じる |
+
+`net.udp_bind()` にポート `0` を指定すると、OS が空きポートを割り当てる。
+
+`net.Datagram` は `data: bytes`、`sender_host: string`、`sender_port: int` を持つ。
 
 #### ネットワークハンドルの共有とクローズ
 
@@ -391,17 +455,27 @@ TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じ�
 
 ### 2.12 `test` — アサーション
 
-`import test` で利用する。3関数とも戻り値を持たず、成功時は関数自身による出力はない。リリースビルドでも有効。検証に失敗すると呼び出し位置を持つ `AssertionError` を送出し、未捕捉時の終了コードは `1`。実引数は左から右に一度ずつ評価する。実引数の評価が例外で終わった場合、その例外を伝播する。
+`import test` で利用する。3関数とも戻り値を持たず、成功時に関数自体は出力しない。リリースビルドでも有効。検証に失敗すると呼び出し位置を持つ `AssertionError` を送出する。未捕捉時の終了コードは `1`。
 
-| 関数 | 動作 |
+実引数は左から右に一度ずつ評価する。評価中に例外が発生した場合は、その例外を伝播する。
+
+| 関数 | 検証内容 |
 | --- | --- |
-| `test.assert(condition: bool, fail_msg: string? = null)` | `true` を要求する。失敗メッセージの既定値は `アサーションに失敗しました` |
-| `test.assert_equal(actual, expected, fail_msg: string? = null)` | 通常の `==` の規則で比較する。失敗時は `値が一致しません` または指定メッセージに、比較前の値の表示を添える。文字列は引用符とエスケープで表す |
-| `test.assert_throws[E](action: func(), fail_msg: string? = null)` | `action` を一度呼び出し、明示した標準例外型 `E` を照合する。`Error` はすべての標準例外型に一致する。正常終了と型の不一致は検証失敗となる。失敗時は `期待した例外が送出されませんでした` または指定メッセージに、期待した型と実際の結果を添える |
+| `test.assert` | 条件が `true` になること |
+| `test.assert_equal` | 通常の `==` の規則で値が等しいこと |
+| `test.assert_throws` | コールバックから伝播した例外が指定型に一致すること |
 
-`assert_equal` は `byte`、`int`、`float`、`bool`、`string`、これらの Optional と、Optional と比較する `null` を扱う。比較可能な型の組み合わせ、混合数値の暗黙変換、NaN の比較は通常の `==` の規則に従う。
+`test.assert(condition: bool, fail_msg: string? = null)` の失敗メッセージの既定値は `アサーションに失敗しました`。
 
-`fail_msg` の省略と `null` は既定メッセージを選ぶ。空文字列では既定メッセージを付けず、`assert_equal` と `assert_throws` は実際値と期待値などの詳細だけを記録する。`assert_throws` はコールバックから伝播した例外を検証し、`system.exit()` の終了要求は通常の終了経路へ伝える。
+`test.assert_equal(actual, expected, fail_msg: string? = null)` は2つの値を比較する。対象は `byte`、`int`、`float`、`bool`、`string` と、それらの Optional。Optional は `null` とも比較できる。比較可能な型の組み合わせ、混合数値の暗黙変換、NaN の比較は通常の `==` の規則に従う。
+
+`assert_equal` に失敗すると、既定の `値が一致しません` または指定メッセージに比較前の値の表示を添える。文字列は引用符とエスケープで表す。
+
+`test.assert_throws[E](action: func(), fail_msg: string? = null)` は `action` を一度呼び出す。伝播した例外を、明示した標準例外型 `E` と照合する。`Error` はすべての標準例外型に一致する。`action` が正常終了するか、例外型が一致しなければ検証に失敗する。`system.exit()` の終了要求は通常の終了経路へ伝える。
+
+`assert_throws` に失敗すると、既定の `期待した例外が送出されませんでした` または指定メッセージに、期待した型と実際の結果を添える。
+
+`fail_msg` を省略するか `null` を指定すると既定メッセージを使う。空文字列を指定すると既定メッセージを付けず、`assert_equal` と `assert_throws` は実際値と期待値などの詳細だけを記録する。
 
 ## 3. 詳細仕様が残る項目
 
