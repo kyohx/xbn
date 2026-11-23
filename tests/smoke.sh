@@ -83,6 +83,8 @@ cmp "$workdir/expected" "$workdir/stdout"
 check_runtime_diagnostic '実行時エラー: int の加算がオーバーフローしました'
 printf 'Native smoke tests passed\n'
 
+. ./tests/run-smoke.sh
+
 build "$fixtures/m5/control-flow.xbn"
 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
