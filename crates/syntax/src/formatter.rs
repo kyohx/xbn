@@ -1,0 +1,251 @@
+use crate::lexer::{Kind, lex_for_format};
+use crate::{Diagnostic, parse};
+
+/// Formats a single syntactically valid source file without resolving imports.
+pub fn format_source(source: &str) -> Result<String, Diagnostic> {
+    parse(source)?;
+    let mut formatter = Formatter {
+        output: String::with_capacity(source.len()),
+        statement_start: true,
+        line_start: true,
+        ..Formatter::default()
+    };
+    let mut end = 0;
+    for token in lex_for_format(source)? {
+        formatter.whitespace(&source[end..token.span.start]);
+        if token.kind != Kind::Eof {
+            formatter.token(token.kind, &source[token.span.start..token.span.end]);
+        }
+        end = token.span.end;
+    }
+    Ok(formatter.output)
+}
+
+#[derive(Default)]
+struct Formatter {
+    output: String,
+    block_depth: usize,
+    line_depth: usize,
+    delimiter_depth: usize,
+    switch_has_case: Vec<bool>,
+    statement_start: bool,
+    line_start: bool,
+    previous: Option<Kind>,
+    previous_prefix: bool,
+    after_comment: bool,
+}
+
+impl Formatter {
+    fn whitespace(&mut self, text: &str) {
+        for (index, _) in text.match_indices('\n') {
+            if text[..index].ends_with('\r') {
+                self.output.push('\r');
+            }
+            self.output.push('\n');
+            self.line_start = true;
+            self.after_comment = false;
+            if self.delimiter_depth == 0 {
+                self.statement_start = true;
+            }
+        }
+    }
+
+    fn token(&mut self, kind: Kind, text: &str) {
+        let comment = matches!(kind, Kind::LineComment | Kind::BlockComment);
+        if self.statement_start && !comment {
+            self.start_statement(kind);
+        }
+
+        let closes_delimiter = matches!(
+            kind,
+            Kind::RightParen | Kind::RightBracket | Kind::RightBrace
+        );
+        if closes_delimiter {
+            self.delimiter_depth -= 1;
+        }
+        let prefix = matches!(kind, Kind::Plus | Kind::Minus | Kind::BitNot)
+            && !self.previous.is_some_and(ends_expression);
+
+        if self.line_start {
+            let depth = if self.statement_start {
+                self.block_depth
+            } else {
+                self.line_depth
+            };
+            for _ in 0..depth + self.delimiter_depth {
+                self.output.push_str("    ");
+            }
+        } else if comment
+            || self.after_comment
+            || self
+                .previous
+                .is_some_and(|previous| needs_space(previous, kind, self.previous_prefix))
+        {
+            self.output.push(' ');
+        }
+        self.output.push_str(text);
+        self.line_start = false;
+        self.after_comment = comment;
+        if comment {
+            // A block comment can end a statement while still sharing its final
+            // physical line with the first token of the next statement.
+            if kind == Kind::BlockComment && self.delimiter_depth == 0 && text.contains('\n') {
+                self.statement_start = true;
+            }
+            return;
+        }
+
+        if self.previous == Some(Kind::Pub) && matches!(kind, Kind::Func | Kind::Struct) {
+            self.block_depth += 1;
+        }
+        if matches!(kind, Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace) {
+            self.delimiter_depth += 1;
+        }
+        self.previous = Some(kind);
+        self.previous_prefix = prefix;
+    }
+
+    fn start_statement(&mut self, kind: Kind) {
+        use Kind::*;
+
+        match kind {
+            EndFunc | EndStruct | EndEnum | EndIf | EndWhile | Next | EndTry | Else | Catch
+            | Finally => self.block_depth -= 1,
+            Case => {
+                let has_case = self.switch_has_case.last_mut().expect("case inside switch");
+                self.block_depth -= usize::from(*has_case);
+                *has_case = true;
+            }
+            EndSwitch => {
+                let has_case = self.switch_has_case.pop().expect("end of switch");
+                self.block_depth -= 1 + usize::from(has_case);
+            }
+            _ => {}
+        }
+        self.line_depth = self.block_depth;
+        match kind {
+            Func | Struct | Enum | If | Else | While | For | Try | Catch | Finally | Case => {
+                self.block_depth += 1;
+            }
+            Switch => {
+                self.block_depth += 1;
+                self.switch_has_case.push(false);
+            }
+            _ => {}
+        }
+        self.statement_start = false;
+        self.previous = None;
+    }
+}
+
+fn ends_expression(kind: Kind) -> bool {
+    use Kind::*;
+    matches!(
+        kind,
+        Ident
+            | Integer
+            | Decimal
+            | TextLiteral
+            | BytesLiteral
+            | InterpolatedLiteral
+            | True
+            | False
+            | Null
+            | RightParen
+            | RightBracket
+            | RightBrace
+            | Int
+            | Float
+            | Bool
+            | Byte
+            | String
+            | Bytes
+            | Dict
+            | Set
+    )
+}
+
+fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
+    use Kind::*;
+
+    match (previous, next) {
+        (Question, Question) => true,
+        (_, RightParen | RightBracket | RightBrace | Comma | Colon | Dot | Question)
+        | (LeftParen | LeftBracket | LeftBrace | Dot, _) => false,
+        (Comma, _) => true,
+        (_, LeftParen) if ends_expression(previous) || matches!(previous, Func | Print) => false,
+        (_, LeftBracket) if ends_expression(previous) || previous == Question => false,
+        _ => !previous_prefix,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    fn assert_format(source: &str, expected: &str) {
+        let formatted = format_source(source).unwrap();
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted).unwrap(), formatted);
+        let tokens = |text: &str| {
+            lex(text)
+                .unwrap()
+                .into_iter()
+                .map(|token| {
+                    (
+                        token.kind,
+                        text[token.span.start..token.span.end].to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tokens(source), tokens(&formatted));
+    }
+
+    #[test]
+    fn indents_blocks_and_normalizes_horizontal_spacing() {
+        let source = concat!(
+            "pub alias Name=string\n",
+            "pub struct Box[T]\n\tvalue : T\nendstruct\n",
+            "pub /* exported */ func main ( )\n",
+            "switch (1+2)\ncase 3,4\n",
+            "try\nif not false then\nprint (+1- -2)\nelse\nprint (0)\nendif\n",
+            "catch e:Error\nthrow e\nfinally\nprint (1)\nendtry\n",
+            "case else\nprint (2)\nendswitch\nendfunc\n"
+        );
+        let expected = concat!(
+            "pub alias Name = string\n",
+            "pub struct Box[T]\n    value: T\nendstruct\n",
+            "pub /* exported */ func main()\n",
+            "    switch (1 + 2)\n        case 3, 4\n",
+            "            try\n                if not false then\n",
+            "                    print(+1 - -2)\n                else\n",
+            "                    print(0)\n                endif\n",
+            "            catch e: Error\n                throw e\n",
+            "            finally\n                print(1)\n            endtry\n",
+            "        case else\n            print(2)\n    endswitch\nendfunc\n"
+        );
+        assert_format(source, expected);
+    }
+
+    #[test]
+    fn preserves_comment_and_literal_contents_and_line_endings() {
+        let source = concat!(
+            "func main()\r\n  ' 字句はそのまま  \r\n",
+            "let text=\"\"\"\r\n\t本文  \r\n \"\"\"\r\n",
+            "let total=(\r\n  1 /* 内部\r\n  コメント */\r\n+2\r\n)\r\n",
+            "print(f\" total {total+1} \",b\"a b\")/* 外部\r\n  コメント */print(text)\r\n",
+            "\t\r\nendfunc"
+        );
+        let expected = concat!(
+            "func main()\r\n    ' 字句はそのまま  \r\n",
+            "    let text = \"\"\"\r\n\t本文  \r\n \"\"\"\r\n",
+            "    let total = (\r\n        1 /* 内部\r\n  コメント */\r\n",
+            "        + 2\r\n    )\r\n",
+            "    print(f\" total {total+1} \", b\"a b\") /* 外部\r\n  コメント */ print(text)\r\n",
+            "\r\nendfunc"
+        );
+        assert_format(source, expected);
+    }
+}

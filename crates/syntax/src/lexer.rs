@@ -91,6 +91,8 @@ pub(crate) enum Kind {
     LessEqual,
     Greater,
     GreaterEqual,
+    LineComment,
+    BlockComment,
     Newline,
     Eof,
 }
@@ -102,28 +104,49 @@ pub(crate) struct Token {
 }
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    tokenize(source, false)
+}
+
+pub(crate) fn lex_for_format(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    tokenize(source, true)
+}
+
+fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnostic> {
     let mut chars = source.char_indices().peekable();
     let mut tokens = Vec::new();
     let mut depth: usize = 0;
     while let Some((start, ch)) = chars.next() {
         let kind = match ch {
-            '\n' if depth == 0 => Kind::Newline,
+            '\n' if depth == 0 && !preserve_comments => Kind::Newline,
             ch if ch.is_ascii_whitespace() => continue,
             '\'' => {
                 while chars.next_if(|(_, ch)| *ch != '\n').is_some() {}
+                if !preserve_comments {
+                    continue;
+                }
+                let mut end = chars.peek().map_or(source.len(), |(offset, _)| *offset);
+                if end < source.len() && source.as_bytes()[end - 1] == b'\r' {
+                    end -= 1;
+                }
+                tokens.push(Token {
+                    kind: Kind::LineComment,
+                    span: Span { start, end },
+                });
                 continue;
             }
             '/' if chars.next_if(|(_, ch)| *ch == '*').is_some() => {
                 loop {
                     match chars.next() {
                         Some((_, '*')) if chars.next_if(|(_, ch)| *ch == '/').is_some() => break,
-                        Some((start, '\n')) if depth == 0 => tokens.push(Token {
-                            kind: Kind::Newline,
-                            span: Span {
-                                start,
-                                end: start + 1,
-                            },
-                        }),
+                        Some((start, '\n')) if depth == 0 && !preserve_comments => {
+                            tokens.push(Token {
+                                kind: Kind::Newline,
+                                span: Span {
+                                    start,
+                                    end: start + 1,
+                                },
+                            })
+                        }
                         Some(_) => {}
                         None => {
                             return Err(Diagnostic {
@@ -136,7 +159,10 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                         }
                     }
                 }
-                continue;
+                if !preserve_comments {
+                    continue;
+                }
+                Kind::BlockComment
             }
             '/' if chars.next_if(|(_, ch)| *ch == '/').is_some() => Kind::IntegerDivide,
             '/' if chars.next_if(|(_, ch)| *ch == '=').is_some() => Kind::SlashEqual,

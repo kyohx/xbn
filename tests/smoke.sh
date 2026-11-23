@@ -44,6 +44,22 @@ check_runtime_diagnostic() {
     test -z "$(awk 'NR > 1 && !/^  (例外型|発生位置|呼び出し位置): /' "$workdir/stderr")"
 }
 
+printf 'func main ( )\n\tprint(10+20)\nendfunc\n' > "$workdir/format.xbn"
+"$workdir/target/release/xbc" fmt "$workdir/format.xbn"
+printf 'func main()\n    print(10 + 20)\nendfunc\n' > "$workdir/expected"
+cmp "$workdir/expected" "$workdir/format.xbn"
+build "$workdir/format.xbn"
+test "$("$workdir/program")" = 30
+
+printf 'func main()\nprint(\n' > "$workdir/invalid-format.xbn"
+cp "$workdir/invalid-format.xbn" "$workdir/expected"
+status=0
+"$workdir/target/release/xbc" fmt "$workdir/invalid-format.xbn" \
+    2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+test -s "$workdir/stderr"
+cmp "$workdir/expected" "$workdir/invalid-format.xbn"
+
 build examples/hello.xbn
 "$workdir/program" > "$workdir/stdout"
 printf '30\n' > "$workdir/expected"

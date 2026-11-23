@@ -1,3 +1,4 @@
+mod format;
 mod project;
 
 use std::env;
@@ -9,7 +10,7 @@ use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbc build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbc --version";
+const USAGE: &str = "使い方: xbc build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbc fmt <入力.xbn>\n        xbc --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -21,7 +22,11 @@ fn main() -> ExitCode {
         println!("XBN {VERSION}");
         return ExitCode::SUCCESS;
     }
-    match build(&args) {
+    let result = match args.as_slice() {
+        [command, input] if command == "fmt" => format::file(Path::new(input)),
+        _ => build(&args),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -44,12 +49,7 @@ fn build(args: &[OsString]) -> Result<(), String> {
         _ => return Err(USAGE.into()),
     };
 
-    if input.extension() != Some(OsStr::new(SOURCE_EXTENSION)) {
-        return Err(format!(
-            "{}: XBN ソースの拡張子は .{SOURCE_EXTENSION} です",
-            input.display()
-        ));
-    }
+    check_source_extension(input)?;
     if input == output || same_file(input, &output) {
         return Err("入力と出力には異なるファイルを指定してください".into());
     }
@@ -68,6 +68,16 @@ fn build(args: &[OsString]) -> Result<(), String> {
         .map_err(|error| format!("オブジェクトの生成に失敗しました: {error}"))?;
     fs::write(&output, object)
         .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
+}
+
+fn check_source_extension(input: &Path) -> Result<(), String> {
+    if input.extension() != Some(OsStr::new(SOURCE_EXTENSION)) {
+        return Err(format!(
+            "{}: XBN ソースの拡張子は .{SOURCE_EXTENSION} です",
+            input.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

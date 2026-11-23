@@ -1,8 +1,10 @@
 pub use xb_abi::ExceptionKind;
 
+mod formatter;
 mod lexer;
 mod parser;
 
+pub use formatter::format_source;
 pub use parser::parse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
