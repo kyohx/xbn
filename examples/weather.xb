@@ -1,0 +1,97 @@
+' 気象庁の府県天気予報を予報エリアコードで取得する。
+' 実行例: ./weather 130000
+import env
+import http
+import json
+import regex
+import system
+
+func usage(exit_code: int = 0)
+    print("使い方: weather <予報エリアコード>")
+    print("例: 130000（東京都）、270000（大阪府）、340000（広島県）")
+    print("エリアコード一覧: https://www.jma.go.jp/bosai/common/const/area.json の offices")
+    system.exit(exit_code)
+endfunc
+
+func array_item(items: json.Json, index: int) -> json.Json?
+    ' JSON 配列は添字が範囲外になると IndexError を送出する。
+    try
+        return items[index]
+    catch e: IndexError
+        return null
+    endtry
+endfunc
+
+func print_series(series: json.Json, field: string, title: string, unit: string, date_length: int)
+    let times = series["timeDefines"]
+    let areas = series["areas"]
+    print()
+    print(title)
+    let area_index = 0
+    while true
+        let area = array_item(areas, area_index)
+        if area == null then
+            break
+        endif
+        let name = json.as_string(area["area"]["name"])
+        let values = area[field]
+        print(f"  {name}")
+        let time_index = 0
+        while true
+            let time = array_item(times, time_index)
+            if time == null then
+                break
+            endif
+            let label = substr(json.as_string(time), 0, date_length)
+            let value = json.as_string(values[time_index])
+            if value == "" then
+                print(f"    {label}  —")
+            else
+                print(f"    {label}  {value}{unit}")
+            endif
+            time_index = time_index + 1
+        endwhile
+        area_index = area_index + 1
+    endwhile
+endfunc
+
+func show_forecast(code: string)
+    let options = http.default_options()
+    options.timeout = 10.0
+    let response = http.get(f"https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json", options)
+    if response.status == 404 then
+        throw ValueError(f"エリアコード {code} の予報が見つかりません")
+    endif
+    if response.status != 200 then
+        throw NetworkError(f"気象庁の予報を取得できませんでした（HTTP {response.status}）")
+    endif
+    let body = response.body
+    if body == null then
+        throw ValueError("気象庁の応答を UTF-8 として読み込めませんでした")
+    endif
+
+    ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
+    let forecast = json.parse(body)[0]
+    let office = json.as_string(forecast["publishingOffice"])
+    let issued_at = json.as_string(forecast["reportDatetime"])
+    let series = forecast["timeSeries"]
+    print(f"{office}  {issued_at} 発表")
+    print_series(series[0], "weathers", "天気", "", 10)
+    let precipitation = array_item(series, 1)
+    if precipitation != null then
+        print_series(precipitation, "pops", "降水確率（日本時間・6時間ごと）", "%", 16)
+    endif
+endfunc
+
+func main()
+    let args = env.args()
+    if len(args) == 1 and (args[0] == "--help" or args[0] == "-h") then
+        usage()
+        return
+    endif
+    if len(args) != 1 or not regex.is_match("^[0-9]{6}$", args[0]) then
+        usage(2)
+        return
+    endif
+    show_forecast(args[0])
+endfunc
