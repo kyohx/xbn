@@ -44,6 +44,12 @@ endfunc
 Linux GNU または macOS で Rust 1.100.0 と C ツールチェーン（`cc`）を使います。macOS では Xcode Command Line Tools の `cc` と SDK を使います。リポジトリのルートで [最小サンプル](examples/hello.xbn) をビルドすると、実行結果は `30` になります。
 
 ```sh
+# macOS では Rust と cc が同じ最小 OS バージョンを使うようにします。
+if [ "$(uname -s)" = Darwin ]; then
+    deployment_target=$(rustc --print deployment-target)
+    export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
+fi
+
 cargo build --locked -p xbc
 runtime_build=$(cargo rustc --locked -p xb-runtime -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2

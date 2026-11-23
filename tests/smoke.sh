@@ -6,6 +6,12 @@ workdir=$(mktemp -d)
 fixtures=tests/fixtures/smoke
 trap 'rm -rf "$workdir"' EXIT
 
+# Keep C dependencies and the final link on Rust's deployment target.
+if [ "$(uname -s)" = Darwin ]; then
+    deployment_target=$(rustc --print deployment-target)
+    export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
+fi
+
 cargo build --locked --target-dir "$workdir/target" -p xbc --release
 runtime_build=$(cargo rustc --locked --target-dir "$workdir/target" -p xb-runtime --features track-allocations --release -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
