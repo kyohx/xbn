@@ -1,4 +1,4 @@
-# Sourced by linux-smoke.sh with a runtime that checks remaining allocations.
+# Sourced by smoke.sh with a runtime that checks remaining allocations.
 
 check_collections_output() {
     build "$fixtures/m7/$1"

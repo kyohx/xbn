@@ -1,6 +1,6 @@
-# XBN 処理系実装設計書 v0.1.3（ベータ）
+# XBN 処理系実装設計書 v0.1.4（ベータ）
 
-XBN のコンパイラとランタイムの設計、配布要件、ロードマップを記載する。M1〜M9 の実装範囲と検証手順は第5章と第7〜11章を参照。現在のベータ版は v0.1.3。v1.0 は正式版の目標を示す。[言語仕様 v0.1.3](XBN-LANGUAGE-SPEC.md) · [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md)
+XBN のコンパイラとランタイムの設計、配布要件、ロードマップを記載する。M1〜M9 の実装範囲と検証手順は第5章と第7〜11章を参照。現在のベータ版は v0.1.4。v1.0 は正式版の目標を示す。[言語仕様 v0.1.4](XBN-LANGUAGE-SPEC.md) · [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md)
 
 ## 1. ビルド・開発支援
 
@@ -30,6 +30,8 @@ XBN のコンパイラとランタイムの設計、配布要件、ロードマ�
 | Linux | ELF | `main` |
 | Windows | COFF オブジェクト → PE 実行ファイル | `main.exe` |
 | macOS | Mach-O | `main` |
+
+現行のベータ版では、`xbc build --emit=obj` が Linux GNU 向けに ELF、macOS 向けに Mach-O の再配置可能オブジェクトを生成する。CPU は `xbc` をビルドした環境と同じ ARM64 または x86-64 で、同じ OS・CPU 向けのランタイムを外部の `cc` でリンクする。GitHub Actions の `macOS CI` を手動実行すると、Apple Silicon と Intel の両方で [ネイティブスモークテスト](../tests/smoke.sh) を実行する。
 
 ### 2.2 リンカとランタイムの組み込み
 

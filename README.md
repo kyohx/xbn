@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.3 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.4 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -41,25 +41,35 @@ endfunc
 
 ## コンパイラのビルドと実行
 
-Linux GNU 環境で Rust 1.100.0 と C ツールチェーン（`cc`）を使います。リポジトリのルートで [最小サンプル](examples/hello.xbn) をビルドすると、実行結果は `30` になります。
+Linux GNU または macOS で Rust 1.100.0 と C ツールチェーン（`cc`）を使います。macOS では Xcode Command Line Tools の `cc` と SDK を使います。リポジトリのルートで [最小サンプル](examples/hello.xbn) をビルドすると、実行結果は `30` になります。
 
 ```sh
+# macOS では Rust と cc が同じ最小 OS バージョンを使うようにします。
+if [ "$(uname -s)" = Darwin ]; then
+    deployment_target=$(rustc --print deployment-target)
+    export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
+fi
+
 cargo build --locked -p xbc
 runtime_build=$(cargo rustc --locked -p xb-runtime -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
 }
 native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p')
+# macOS の cc は libSystem を自動でリンクします。
+if [ "$(uname -s)" = Darwin ]; then
+    native_libs=$(printf '%s\n' "$native_libs" | sed -E 's/(^| )-lSystem( |$)/ /')
+fi
 target/debug/xbc build --emit=obj examples/hello.xbn -o target/hello.o
 cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 ./target/hello
 ```
 
-Docker Compose を使う場合は、`docker compose run --rm -T test` で Linux ARM64 のワークスペーステストとスモークテストを実行できます。
+macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のワークスペーステストとスモークテストは `docker compose run --rm -T test` でも実行できます。
 
 ## ベータ版の制限
 
-- **対象環境**: `xbc` の出力は Linux GNU 向けの ELF オブジェクトです。CPU は `xbc` をビルドした環境の ARM64 または x86-64 で、CI は Linux ARM64 で実行しています。クロスコンパイルと Windows・macOS 向けの実行ファイル生成は未対応です。
+- **対象環境**: `xbc` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbc` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbc` からのクロスコンパイルは未対応です。
 - **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、`xbc fmt`、`xbc test`、パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
