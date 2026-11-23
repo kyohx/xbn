@@ -65,7 +65,7 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 ./target/hello
 ```
 
-macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のワークスペーステストとスモークテストは `docker compose run --rm -T test` でも実行できます。
+macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のテストは `docker compose run --rm -T test`、Linux x86-64 のテストは `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` で実行できます。
 
 ## ベータ版の制限
 

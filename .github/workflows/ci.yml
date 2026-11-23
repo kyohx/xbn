@@ -3,24 +3,50 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**/*.md'
+    paths:
+      - '.github/workflows/ci.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'compose.yaml'
+      - 'crates/**'
+      - 'examples/**'
+      - 'tests/**'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**/*.md'
+    paths:
+      - '.github/workflows/ci.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'compose.yaml'
+      - 'crates/**'
+      - 'examples/**'
+      - 'tests/**'
 
 permissions:
   contents: read
 
 jobs:
-  linux-arm64:
-    name: Linux ARM64 tests
-    runs-on: ubuntu-24.04-arm
+  linux:
+    name: Linux ${{ matrix.arch }} tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+            docker_arch: arm64
+          - arch: x86-64
+            runner: ubuntu-24.04
+            docker_arch: amd64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Run workspace and smoke tests
+        env:
+          XBN_TEST_ARCH: ${{ matrix.docker_arch }}
         run: docker compose run --rm -T test
