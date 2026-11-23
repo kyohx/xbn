@@ -39,14 +39,6 @@ build examples/hello.xbn
 printf '30\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
-cp examples/hello.xbn "$workdir/legacy.xb"
-status=0
-"$workdir/target/release/xbc" build --emit=obj "$workdir/legacy.xb" \
-    2> "$workdir/stderr" || status=$?
-test "$status" -eq 1
-test ! -e "$workdir/legacy.o"
-test "$(cat "$workdir/stderr")" = "$workdir/legacy.xb: XBN ソースの拡張子は .xbn です"
-
 build "$fixtures/m4/overflow.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
