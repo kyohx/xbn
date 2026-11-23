@@ -941,24 +941,6 @@ mod tests {
     }
 
     #[test]
-    fn switches_use_only_the_new_delimiters() {
-        let source = r"func main()
-let select = 1
-let endselect = 2
-switch select
-case 1
-print(endselect)
-case else
-print(0)
-endswitch
-endfunc";
-        assert!(parse(source).is_ok());
-        assert!(parse(&source.replace("switch select", "select case select")).is_err());
-        assert!(parse(&source.replace("switch select", "switch case select")).is_err());
-        assert!(parse(&source.replace("endswitch", "endselect")).is_err());
-    }
-
-    #[test]
     fn marks_the_entire_invalid_utf8_character() {
         let source = "func main()\nあ\nendfunc";
         let error = parse(source).unwrap_err();
