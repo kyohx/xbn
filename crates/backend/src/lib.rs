@@ -9,8 +9,9 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use std::error::Error;
 use xb_middle::{
-    CallTarget, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, FailureCode, Instruction, MirFunction,
-    MirProgram, Operation, SourceFile, Span, Terminator, ValueId,
+    CallTarget, CheckedArithmetic, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, FailureCode,
+    Instruction, IntegerBinary, MirFunction, MirProgram, Operation, SourceFile, Span, Terminator,
+    ValueId,
 };
 
 type BackendResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -353,6 +354,24 @@ fn define_body(
                     );
                     (dst, builder.ins().uextend(types::I64, result))
                 }
+                Instruction::IntegerBinary { dst, op, lhs, rhs } => {
+                    let lhs = read_value(&values, lhs);
+                    let rhs = read_value(&values, rhs);
+                    let ins = builder.ins();
+                    let result = match op {
+                        IntegerBinary::Divide => ins.sdiv(lhs, rhs),
+                        IntegerBinary::Remainder => ins.srem(lhs, rhs),
+                        IntegerBinary::BitAnd => ins.band(lhs, rhs),
+                        IntegerBinary::BitOr => ins.bor(lhs, rhs),
+                        IntegerBinary::BitXor => ins.bxor(lhs, rhs),
+                        IntegerBinary::ShiftLeft => ins.ishl(lhs, rhs),
+                        IntegerBinary::ShiftRight => ins.sshr(lhs, rhs),
+                    };
+                    (dst, result)
+                }
+                Instruction::BitNot { dst, operand } => {
+                    (dst, builder.ins().bnot(read_value(&values, operand)))
+                }
                 Instruction::Select {
                     dst,
                     condition,
@@ -450,8 +469,9 @@ fn define_body(
                     &[],
                 );
             }
-            Terminator::CheckedAdd {
+            Terminator::CheckedBinary {
                 dst,
+                op,
                 lhs,
                 rhs,
                 next,
@@ -459,15 +479,12 @@ fn define_body(
             } => {
                 let lhs = read_value(&values, lhs);
                 let rhs = read_value(&values, rhs);
-                let sum = builder.ins().iadd(lhs, rhs);
-                // Signed overflow flips the sign of the result relative to both operands.
-                let lhs_changed = builder.ins().bxor(lhs, sum);
-                let rhs_changed = builder.ins().bxor(rhs, sum);
-                let both_changed = builder.ins().band(lhs_changed, rhs_changed);
-                let failed = builder
-                    .ins()
-                    .icmp_imm(IntCC::SignedLessThan, both_changed, 0);
-                values[dst.0] = Some(sum);
+                let (result, failed) = match op {
+                    CheckedArithmetic::Add => builder.ins().sadd_overflow(lhs, rhs),
+                    CheckedArithmetic::Subtract => builder.ins().ssub_overflow(lhs, rhs),
+                    CheckedArithmetic::Multiply => builder.ins().smul_overflow(lhs, rhs),
+                };
+                values[dst.0] = Some(result);
                 builder
                     .ins()
                     .brif(failed, blocks[overflow.0], &[], blocks[next.0], &[]);
@@ -695,4 +712,29 @@ mod tests {
             assert_eq!(symbol.is_undefined(), undefined);
         }
     }
+
+    #[test]
+    fn emits_integer_operators_without_numeric_runtime_calls() {
+        let source = r#"
+func arithmetic(a: int, b: int) -> int
+    let values = [a]
+    values[0] -= b
+    values[0] *= b
+    return a + b - a * b // b % a + (~a & b | a ^ b) + (a << b) + (a >> b)
+endfunc
+
+func main()
+    print(arithmetic(8, 2))
+endfunc
+"#;
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+
+        assert!(
+            !file.symbols().any(|symbol| symbol.name().ok() == Some("xb_numeric_op")),
+        );
+    }
+
 }
