@@ -100,7 +100,7 @@ fn statement_flow(statement: &HirStmt) -> Flow {
             }
             ordinary()
         }
-        HirStmt::Select {
+        HirStmt::Switch {
             target,
             cases,
             fallback,

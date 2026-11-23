@@ -22,12 +22,12 @@ func main()
     let messages = ["OK"]
     messages[0] += "!"
     print(messages[0])
-    select case text
+    switch text
         case "x", EXPECTED
             print("match")
         case else
             print("bad")
-    endselect
+    endswitch
 endfunc
 
 

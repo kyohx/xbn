@@ -1,4 +1,4 @@
-' コメントと改行、分岐での変数更新、ループの境界値と break、短絡評価、select case を確認する。
+' コメントと改行、分岐での変数更新、ループの境界値と break、短絡評価、switch を確認する。
 /* Multiple statements are separated by newlines, including through a comment. */
 func main() ' entry point
     let total: int = 0 /* next statement
@@ -88,7 +88,7 @@ func main() ' entry point
     const FIRST = 1
     const SECOND: int = FIRST + 1
     let status = 1
-    select case status + 1
+    switch status + 1
         case FIRST, SECOND
             let status = status + 39
             print(status)
@@ -96,16 +96,16 @@ func main() ' entry point
             print(99)
         case else
             print(99)
-    endselect
-    select case status
+    endswitch
+    switch status
         case SECOND
             print(99)
         case else
             print(41)
-    endselect
-    select case status
+    endswitch
+    switch status
         case SECOND
             print(99)
-    endselect
+    endswitch
     print(42)
 endfunc

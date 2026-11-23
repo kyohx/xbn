@@ -50,9 +50,9 @@ pub(crate) enum Kind {
     Step,
     Next,
     Break,
-    Select,
+    Switch,
     Case,
-    EndSelect,
+    EndSwitch,
     Ident,
     Integer,
     Decimal,
@@ -346,9 +346,9 @@ fn keyword(word: &str) -> Kind {
         "step" => Kind::Step,
         "next" => Kind::Next,
         "break" => Kind::Break,
-        "select" => Kind::Select,
+        "switch" => Kind::Switch,
         "case" => Kind::Case,
-        "endselect" => Kind::EndSelect,
+        "endswitch" => Kind::EndSwitch,
         _ => Kind::Ident,
     }
 }

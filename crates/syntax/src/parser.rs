@@ -394,7 +394,7 @@ impl Parser<'_> {
                 self.cursor += 1;
                 StmtKind::Break
             }
-            Kind::Select => self.select()?,
+            Kind::Switch => self.switch_statement()?,
             _ => return Err(self.expected("文")),
         };
         Ok(Stmt {
@@ -436,9 +436,8 @@ impl Parser<'_> {
         })
     }
 
-    fn select(&mut self) -> Result<StmtKind, Diagnostic> {
-        self.expect(Kind::Select, "`select`")?;
-        self.expect(Kind::Case, "`case`")?;
+    fn switch_statement(&mut self) -> Result<StmtKind, Diagnostic> {
+        self.expect(Kind::Switch, "`switch`")?;
         let target = self.expression(0)?;
         self.line_end()?;
         let mut cases = Vec::new();
@@ -446,7 +445,7 @@ impl Parser<'_> {
         while self.take(Kind::Case) {
             if self.take(Kind::Else) {
                 self.line_end()?;
-                fallback = self.body(&[Kind::Case, Kind::EndSelect])?;
+                fallback = self.body(&[Kind::Case, Kind::EndSwitch])?;
                 break;
             }
             let mut candidates = vec![self.expression(0)?];
@@ -454,11 +453,11 @@ impl Parser<'_> {
                 candidates.push(self.expression(0)?);
             }
             self.line_end()?;
-            let body = self.body(&[Kind::Case, Kind::EndSelect])?;
+            let body = self.body(&[Kind::Case, Kind::EndSwitch])?;
             cases.push(Case { candidates, body });
         }
-        self.expect(Kind::EndSelect, "`endselect`")?;
-        Ok(StmtKind::Select {
+        self.expect(Kind::EndSwitch, "`endswitch`")?;
+        Ok(StmtKind::Switch {
             target,
             cases,
             fallback,
@@ -939,6 +938,24 @@ mod tests {
         assert!(parse("func main()\nendfunc print(1)").is_err());
         assert!(parse("func main()\nprint(1) print(2)\nendfunc").is_err());
         assert!(parse("func main()\nlet x = true == false == true\nendfunc").is_err());
+    }
+
+    #[test]
+    fn switches_use_only_the_new_delimiters() {
+        let source = r"func main()
+let select = 1
+let endselect = 2
+switch select
+case 1
+print(endselect)
+case else
+print(0)
+endswitch
+endfunc";
+        assert!(parse(source).is_ok());
+        assert!(parse(&source.replace("switch select", "select case select")).is_err());
+        assert!(parse(&source.replace("switch select", "switch case select")).is_err());
+        assert!(parse(&source.replace("endswitch", "endselect")).is_err());
     }
 
     #[test]

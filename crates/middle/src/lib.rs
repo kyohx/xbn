@@ -531,11 +531,11 @@ impl Builder {
                         depth,
                     );
                 }
-                HirStmt::Select {
+                HirStmt::Switch {
                     target,
                     cases,
                     fallback,
-                } => self.select_statement(target, cases, fallback),
+                } => self.switch_statement(target, cases, fallback),
             }
             self.clear_temporaries(temps);
             self.mark_safepoint();
@@ -773,7 +773,7 @@ impl Builder {
         self.start(exit);
     }
 
-    fn select_statement(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
+    fn switch_statement(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
         let float = target.ty == Type::Float;
         let target = self.expression(target);
         let join = self.new_block();

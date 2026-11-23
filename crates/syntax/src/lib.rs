@@ -124,7 +124,7 @@ pub enum StmtKind {
         body: Vec<Stmt>,
     },
     Break,
-    Select {
+    Switch {
         target: Expr,
         cases: Vec<Case>,
         fallback: Vec<Stmt>,
