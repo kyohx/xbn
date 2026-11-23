@@ -37,4 +37,4 @@ check_compile_failure "$suite/invalid-equal.xbn" "$suite/invalid-equal.xbn:4:" '
 check_compile_failure "$suite/invalid-type-argument.xbn" "$suite/invalid-type-argument.xbn:6:" '標準例外型'
 check_compile_failure "$suite/invalid-action.xbn" "$suite/invalid-action.xbn:8:" 'func()'
 
-printf 'v0.1.2 test module smoke tests passed\n'
+printf 'Test module smoke tests passed\n'
