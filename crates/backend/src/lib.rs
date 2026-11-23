@@ -6,7 +6,7 @@ use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{isa, settings};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
-use cranelift_object::{ObjectBuilder, ObjectModule};
+use cranelift_object::{ObjectBuilder, ObjectModule, object};
 use std::error::Error;
 use xb_middle::{
     CallTarget, CheckedArithmetic, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, FailureCode,
@@ -18,12 +18,15 @@ type BackendResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 const EXIT_OK: i64 = 0;
 
-/// Emits a Linux ELF relocatable object for the compiler's architecture.
+/// Emits a relocatable object for the compiler's operating system and architecture.
 pub fn emit_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
-    let target = match std::env::consts::ARCH {
-        "x86_64" => "x86_64-unknown-linux-gnu",
-        "aarch64" => "aarch64-unknown-linux-gnu",
-        arch => return Err(format!("未対応の CPU アーキテクチャです: {arch}").into()),
+    let (target, macos_minimum) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", None),
+        ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", None),
+        // These are the minimum deployment targets of the Rust runtime targets.
+        ("macos", "x86_64") => ("x86_64-apple-darwin", Some((10, 12))),
+        ("macos", "aarch64") => ("aarch64-apple-darwin", Some((11, 0))),
+        (os, arch) => return Err(format!("未対応のプラットフォームです: {os}/{arch}").into()),
     };
     let mut flags = settings::builder();
     flags.set("is_pic", "true")?;
@@ -188,7 +191,14 @@ pub fn emit_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
     }
     module.define_function(main, &mut context)?;
 
-    Ok(module.finish().emit()?)
+    let mut product = module.finish();
+    if let Some((major, minor)) = macos_minimum {
+        let mut version = object::write::MachOBuildVersion::default();
+        version.platform = object::macho::PLATFORM_MACOS;
+        version.minos = (major << 16) | (minor << 8);
+        product.object.set_macho_build_version(version);
+    }
+    Ok(product.emit()?)
 }
 
 const GLOBAL_INITIALIZED: i32 = 8;
@@ -680,18 +690,30 @@ fn read_value(values: &[Option<Value>], id: ValueId) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cranelift_object::object::{self, Object, ObjectSymbol};
+    use object::{Object, ObjectSymbol};
 
     #[test]
-    fn emits_elf_and_runtime_symbols() {
+    fn emits_native_object_and_runtime_symbols() {
         let source = "func main()\nlet a: int = 10\nprint((a + 20) + 1)\nendfunc";
         let ast = xb_syntax::parse(source).unwrap();
         let hir = xb_semantic::analyze(&ast).unwrap();
         let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
 
-        assert_eq!(file.format(), object::BinaryFormat::Elf);
+        let format = if cfg!(target_os = "macos") {
+            object::BinaryFormat::MachO
+        } else {
+            object::BinaryFormat::Elf
+        };
+        assert_eq!(file.format(), format);
         assert_eq!(file.kind(), object::ObjectKind::Relocatable);
+        if let object::File::MachO64(macho) = &file {
+            let version = macho.build_version().unwrap().unwrap();
+            assert_eq!(
+                version.platform.get(macho.endian()),
+                object::macho::PLATFORM_MACOS,
+            );
+        }
         let arch = if cfg!(target_arch = "aarch64") {
             object::Architecture::Aarch64
         } else {
@@ -707,7 +729,7 @@ mod tests {
         ] {
             let symbol = file
                 .symbols()
-                .find(|symbol| symbol.name().ok() == Some(name))
+                .find(|symbol| symbol_name(symbol.name().ok(), name))
                 .unwrap();
             assert_eq!(symbol.is_undefined(), undefined);
         }
@@ -733,8 +755,18 @@ endfunc
         let file = object::File::parse(bytes.as_slice()).unwrap();
 
         assert!(
-            !file.symbols().any(|symbol| symbol.name().ok() == Some("xb_numeric_op")),
+            !file
+                .symbols()
+                .any(|symbol| symbol_name(symbol.name().ok(), "xb_numeric_op")),
         );
     }
 
+    fn symbol_name(actual: Option<&str>, expected: &str) -> bool {
+        let name = if cfg!(target_os = "macos") {
+            actual.and_then(|name| name.strip_prefix('_'))
+        } else {
+            actual
+        };
+        name == Some(expected)
+    }
 }

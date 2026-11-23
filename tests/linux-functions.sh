@@ -1,4 +1,4 @@
-# Sourced by linux-smoke.sh after building the compiler and runtime.
+# Sourced by smoke.sh after building the compiler and runtime.
 
 build "$fixtures/m6/modules/functions.xbn"
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"

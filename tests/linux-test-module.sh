@@ -1,4 +1,4 @@
-# Sourced by linux-smoke.sh.
+# Sourced by smoke.sh.
 suite="$fixtures/test-module"
 
 check_no_output "$suite/success.xbn"

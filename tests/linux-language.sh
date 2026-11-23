@@ -1,4 +1,4 @@
-# Sourced by linux-smoke.sh.
+# Sourced by smoke.sh.
 
 check_language_output() {
     build "$fixtures/m8/$1"

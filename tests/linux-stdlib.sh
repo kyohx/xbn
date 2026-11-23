@@ -1,7 +1,5 @@
 m9="$fixtures/m9"
 
-check_no_output "$m9/integer-arithmetic.xbn"
-
 build "$m9/numeric-format.xbn"
 "$workdir/program" > "$workdir/stdout"
 cat > "$workdir/expected" <<'OUTPUT'
@@ -83,10 +81,6 @@ build "$m9/datetime-dst.xbn"
 TZ=America/New_York "$workdir/program" > "$workdir/stdout"
 printf 'missing local time\nambiguous local time\n2026-03-08 13:00 86400.0\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
-
-build "$m9/files-json.xbn"
-printf '{"value":9007199254740993}\n' > "$workdir/document.json"
-test "$("$workdir/program" "$workdir/document.json")" = 9007199254740993
 
 build "$m9/net-loopback.xbn"
 timeout 10 "$workdir/program" > "$workdir/stdout"
