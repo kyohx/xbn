@@ -43,4 +43,5 @@ build() {
     standalone_build "$1" -o "$workdir/program"
 }
 . ./tests/linux-stdlib.sh
+. ./tests/standalone-execution.sh
 printf 'Standalone Linux build tests passed\n'

@@ -11,8 +11,6 @@ xbn --version
 
 ## 実行ファイルを生成する
 
-実行ファイルを生成する `xbn build` には、単体配布用の `xbn` を使います。
-
 ```sh
 xbn build examples/hello.xbn -o ./hello
 ./hello
@@ -22,7 +20,7 @@ xbn build examples/hello.xbn -o ./hello
 
 ## オブジェクトファイルを生成する
 
-`xbn build --emit=obj` は、Linux GNU では ELF、macOS では Mach-O のオブジェクトファイルを生成します。開発用と単体配布用の両方で使えます。`-o` を省くと、入力の拡張子を `.o` に変えた名前で保存します。
+`xbn build --emit=obj` は、Linux GNU では ELF、macOS では Mach-O のオブジェクトファイルを生成します。`-o` を省くと、入力の拡張子を `.o` に変えた名前で保存します。
 
 ```sh
 xbn build --emit=obj examples/hello.xbn -o ./hello.o
@@ -31,8 +29,6 @@ xbn build --emit=obj examples/hello.xbn -o ./hello.o
 [外部リンカを使う手順](BUILD.md#外部リンカでリンクする)も参照できます。
 
 ## ソースコードを検査・整形する
-
-`check` と `fmt` は、単体配布用の `xbn` でも使えます。
 
 ```sh
 xbn check examples/hello.xbn
@@ -49,7 +45,7 @@ xbn fmt examples/hello.xbn
 xbn run examples/hello.xbn
 ```
 
-ファイル名の後に渡した引数は `env.args()` で取得できます。 [実行・テストの準備](BUILD.md#開発用ビルド)
+ファイル名の後に渡した引数は `env.args()` で取得できます。`run` と `test` は通常、内蔵リンカとランタイムを使います。 [ビルド手順](BUILD.md#配布用ビルド)
 
 ## XBN のテストを実行する
 

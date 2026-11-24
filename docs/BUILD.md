@@ -4,28 +4,13 @@
 
 対象は Linux GNU と macOS の ARM64・x86-64 で、Rust 1.100.0 と C ツールチェーンを使います。macOS では Command Line Tools または Xcode を用意します。
 
-## 開発用ビルド
+## 配布用ビルド
 
-コンパイラとランタイムをビルドします。`xbn run` と `xbn test` は、リンク時に `cc` とこのランタイムを使います。
+配布する `xbn` にはリンカとランタイムを組み込みます。どちらの OS でも生成先は `target/standalone/xbn` です。
 
-```sh
-if [ "$(uname -s)" = Darwin ]; then
-    deployment_target=$(rustc --print deployment-target)
-    export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
-fi
+配布先で `xbn build`、`xbn run`、`xbn test` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。
 
-cargo build --locked -p xbn -p xb-runtime
-```
-
-生成先は `target/debug/xbn` と `target/debug/libxb_runtime.a` です。macOS では環境変数で Rust と `cc` の最小 OS バージョンを揃えます。
-
-`xbn run` と `xbn test` は、既定で `xbn` と同じディレクトリから `libxb_runtime.a` を読みます。別の場所に置く場合は、`XBN_RUNTIME` に `xbn` と同じバージョンのアーカイブのパスを指定します。
-
-## 単体配布用ビルド
-
-実行ファイルを生成する `xbn build` を使う場合は、内蔵リンカとランタイムを含む単体配布用のコンパイラを作ります。どちらの OS でも生成先は `target/standalone/xbn` です。
-
-配布先で `xbn build` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。内蔵リンカは実行可能な一時ディレクトリに展開します。
+`run` と `test` で内蔵ランタイムを使う場合は `XBN_RUNTIME` を未設定にします。内蔵リンカは実行可能な一時ディレクトリに展開します。
 
 ### Linux
 
@@ -49,18 +34,35 @@ sh scripts/build-macos-standalone.sh
 
 配布先は同じ CPU の Mac です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
 
+## 開発用ビルド
+
+開発用のコンパイラとランタイムをビルドします。開発用の `xbn run` と `xbn test` は、リンク時に `cc` とこのランタイムを使います。
+
+```sh
+if [ "$(uname -s)" = Darwin ]; then
+    deployment_target=$(rustc --print deployment-target)
+    export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
+fi
+
+cargo build --locked -p xbn -p xb-runtime
+```
+
+生成先は `target/debug/xbn` と `target/debug/libxb_runtime.a` です。macOS では環境変数で Rust と `cc` の最小 OS バージョンを揃えます。
+
+外部リンクでは、既定で `xbn` と同じディレクトリから `libxb_runtime.a` を読みます。`XBN_RUNTIME` に同じバージョンのアーカイブのパスを指定すると、配布用の `xbn` でも `run` と `test` は `cc` でリンクします。
+
 ## PATH の設定
+
+配布用のビルドを実行した場合は、リポジトリのルートで次を実行します。
+
+```sh
+export PATH="$PWD/target/standalone:$PATH"
+```
 
 開発用の `xbn` を使うシェルでは、リポジトリのルートで次を実行します。
 
 ```sh
 export PATH="$PWD/target/debug:$PATH"
-```
-
-単体配布用の `xbn` を使う場合は、リポジトリのルートで次を実行します。
-
-```sh
-export PATH="$PWD/target/standalone:$PATH"
 ```
 
 ## 外部リンカでリンクする
