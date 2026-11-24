@@ -38,30 +38,19 @@ fn exit_code(status: ExitStatus) -> ExitCode {
 }
 
 pub struct NativeProgram {
-    directory: PathBuf,
+    directory: TemporaryDirectory,
 }
 
 impl NativeProgram {
     pub fn new() -> Result<Self, String> {
-        let error = |error| format!("作業領域を作成できません: {error}");
-        let root = env::temp_dir().canonicalize().map_err(error)?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        let mut attempt = 0;
-        loop {
-            let path = root.join(format!("xbn-native-{}-{attempt}", std::process::id()));
-            match builder.create(&path) {
-                Ok(()) => return Ok(Self { directory: path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-                Err(cause) => return Err(error(cause)),
-            }
-        }
+        Ok(Self {
+            directory: TemporaryDirectory::new(&env::temp_dir())?,
+        })
     }
 
     pub fn build(&self, project: &Project, program: &HirProgram) -> Result<(), String> {
         let bytes = compile(project, program)?;
-        let object = self.directory.join("program.o");
+        let object = self.directory.path().join("program.o");
         fs::write(&object, bytes).map_err(|error| {
             format!(
                 "{}: オブジェクトを書き込めません: {error}",
@@ -76,13 +65,38 @@ impl NativeProgram {
     }
 
     fn executable(&self) -> PathBuf {
-        self.directory.join("program")
+        self.directory.path().join("program")
     }
 }
 
-impl Drop for NativeProgram {
+pub struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    pub fn new(root: &Path) -> Result<Self, String> {
+        let error = |error| format!("{}: 作業領域を作成できません: {error}", root.display());
+        let root = root.canonicalize().map_err(error)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        let mut attempt = 0;
+        loop {
+            let path = root.join(format!("xbn-native-{}-{attempt}", std::process::id()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(cause) => return Err(error(cause)),
+            }
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
+        let _ = fs::remove_dir_all(self.path());
     }
 }
 

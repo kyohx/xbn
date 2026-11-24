@@ -20,6 +20,15 @@ const EXIT_OK: i64 = 0;
 
 /// Emits a relocatable object for the compiler's operating system and architecture.
 pub fn emit_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
+    emit_with_entry(program, "main")
+}
+
+/// Emits an object whose entry point is called by the bundled Rust startup code.
+pub fn emit_standalone_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
+    emit_with_entry(program, "xb_native_main")
+}
+
+fn emit_with_entry(program: &MirProgram, entry_symbol: &str) -> BackendResult<Vec<u8>> {
     let (target, macos_minimum) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", None),
         ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", None),
@@ -134,7 +143,7 @@ pub fn emit_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
     } else {
         None
     };
-    let main = module.declare_function("main", Linkage::Export, &entry_sig)?;
+    let main = module.declare_function(entry_symbol, Linkage::Export, &entry_sig)?;
     let user_main = function_ids[program.entry.0];
 
     let mut context = module.make_context();
