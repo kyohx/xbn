@@ -32,13 +32,20 @@ codesign --verify --strict "$workdir/files and JSON"
 (
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
         -keyout "$workdir/leaf.key" -out "$workdir/leaf.pem" > "$workdir/openssl.log" 2>&1
-    python3 "$fixtures/m9/http-server.py" "$workdir/ports" "$workdir/leaf.pem" "$workdir/leaf.key" &
+    python3 "$fixtures/m9/http-server.py" "$workdir/ports" "$workdir/leaf.pem" "$workdir/leaf.key" \
+        > "$workdir/server.log" 2>&1 &
     server=$!
     trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
-    for attempt in 1 2 3 4 5 6 7 8 9 10
+    waited=0
+    until test -s "$workdir/ports"
     do
-        test -s "$workdir/ports" && break
-        sleep 0.1
+        if test "$waited" -ge 30 || ! kill -0 "$server" 2>/dev/null; then
+            printf 'HTTP test server did not become ready.\n' >&2
+            cat "$workdir/server.log" >&2
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
     done
     read -r http_port tls_port < "$workdir/ports"
     unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
