@@ -12,7 +12,7 @@ use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
+const USAGE: &str = "使い方: xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -26,6 +26,7 @@ fn main() -> ExitCode {
     }
     let success = |()| ExitCode::SUCCESS;
     let result = match args.as_slice() {
+        [command, input] if command == "check" => check(Path::new(input)).map(success),
         [command, input] if command == "fmt" => format::file(Path::new(input)).map(success),
         [command, input, args @ ..] if command == "run" => {
             let args = match args {
@@ -44,6 +45,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn check(input: &Path) -> Result<(), String> {
+    check_source_extension(input)?;
+    project::Project::load(input)?.analyze()?;
+    Ok(())
 }
 
 fn test(args: &[OsString]) -> Result<(), String> {

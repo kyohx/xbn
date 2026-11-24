@@ -13,6 +13,9 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 cargo build --locked --target-dir "$workdir/target" -p xbn --release
+
+. ./tests/check-smoke.sh
+
 runtime_build=$(cargo rustc --locked --target-dir "$workdir/target" -p xb-runtime --features track-allocations --release -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
