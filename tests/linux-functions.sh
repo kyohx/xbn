@@ -45,7 +45,7 @@ done
 
 check_compile_failure() {
     status=0
-    "$workdir/target/release/xbc" build --emit=obj "$1" -o "$workdir/rejected.o" \
+    "$workdir/target/release/xbn" build --emit=obj "$1" -o "$workdir/rejected.o" \
         > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
     test "$status" -eq 1
     test ! -e "$workdir/rejected.o"
@@ -72,7 +72,7 @@ cp -R "$fixtures/m6/modules" "$protected_dir"
 ln "$protected_dir/shared.xbn" "$protected_dir/shared.o"
 for output in "$protected_dir/shared.xbn" "$protected_dir/shared.o"; do
     status=0
-    "$workdir/target/release/xbc" build --emit=obj "$protected_dir/functions.xbn" -o "$output" \
+    "$workdir/target/release/xbn" build --emit=obj "$protected_dir/functions.xbn" -o "$output" \
         > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
     test "$status" -eq 1
     test "$(cat "$workdir/stderr")" = '入力と出力には異なるファイルを指定してください'

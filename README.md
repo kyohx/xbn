@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.16 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.17 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -50,7 +50,7 @@ if [ "$(uname -s)" = Darwin ]; then
     export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
 fi
 
-cargo build --locked -p xbc
+cargo build --locked -p xbn
 runtime_build=$(cargo rustc --locked -p xb-runtime -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
@@ -60,7 +60,7 @@ native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-li
 if [ "$(uname -s)" = Darwin ]; then
     native_libs=$(printf '%s\n' "$native_libs" | sed -E 's/(^| )-lSystem( |$)/ /')
 fi
-target/debug/xbc build --emit=obj examples/hello.xbn -o target/hello.o
+target/debug/xbn build --emit=obj examples/hello.xbn -o target/hello.o
 cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 ./target/hello
 ```
@@ -70,27 +70,27 @@ macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイ
 ### XBN プログラムをその場で実行
 
 ```sh
-cargo build --locked -p xbc -p xb-runtime
-target/debug/xbc run examples/hello.xbn
+cargo build --locked -p xbn -p xb-runtime
+target/debug/xbn run examples/hello.xbn
 ```
 
-`xbc run` は `func main()` を持つソースをコンパイルして実行します。ファイル名の後に渡した引数は `env.args()` で取得できます。標準入出力、作業ディレクトリ、環境変数を引き継ぎ、終了コードはプログラムと同じです。
+`xbn run` は `func main()` を持つソースをコンパイルして実行します。ファイル名の後に渡した引数は `env.args()` で取得できます。標準入出力、作業ディレクトリ、環境変数を引き継ぎ、終了コードはプログラムと同じです。
 
-リンクには `cc` と、`xbc` と同じバージョンの `libxb_runtime.a` が必要です。既定では実行中の `xbc` と同じディレクトリから読み込みます。別の場所にある場合は環境変数 `XBN_RUNTIME` でアーカイブのパスを指定します。
+リンクには `cc` と、`xbn` と同じバージョンの `libxb_runtime.a` が必要です。既定では実行中の `xbn` と同じディレクトリから読み込みます。別の場所にある場合は環境変数 `XBN_RUNTIME` でアーカイブのパスを指定します。
 
 ### ソースコードの整形
 
-`target/debug/xbc fmt examples/hello.xbn` は指定ファイルを整形して上書きします。インデントはスペース4文字です。構文エラーがある場合は位置を表示し、ファイルを変更せずに終了します。
+`target/debug/xbn fmt examples/hello.xbn` は指定ファイルを整形して上書きします。インデントはスペース4文字です。構文エラーがある場合は位置を表示し、ファイルを変更せずに終了します。
 
 ### XBN のテストを実行
 
 ```sh
-cargo build --locked -p xbc -p xb-runtime
-target/debug/xbc test tests/fixtures/smoke
-target/debug/xbc test tests/fixtures/smoke/test-module/test_assertions.xbn
+cargo build --locked -p xbn -p xb-runtime
+target/debug/xbn test tests/fixtures/smoke
+target/debug/xbn test tests/fixtures/smoke/test-module/test_assertions.xbn
 ```
 
-`xbc test` は `test_*.xbn` を対象にし、ディレクトリを指定すると配下を再帰的に探索します。引数を省略するとカレントディレクトリを探索します。各テストは引数のない `test_*` 関数として定義し、`import test` のアサーションで結果を検証します。
+`xbn test` は `test_*.xbn` を対象にし、ディレクトリを指定すると配下を再帰的に探索します。引数を省略するとカレントディレクトリを探索します。各テストは引数のない `test_*` 関数として定義し、`import test` のアサーションで結果を検証します。
 
 ```basic
 ' test_math.xbn
@@ -103,16 +103,16 @@ endfunc
 
 収集件数を表示し、ファイルごとに `.`（成功）、`F`（失敗）、`E`（エラー）と進捗率を表示します。テストは関数ごとに別プロセスで実行します。
 
-`xbc test --quiet [パス]` は収集件数と進捗を省き、失敗の診断と最終集計だけを表示します。
+`xbn test --quiet [パス]` は収集件数と進捗を省き、失敗の診断と最終集計だけを表示します。
 
 最後に失敗したテストの出力と集計結果を表示します。失敗やコンパイルエラーがあれば終了コードは `1` です。
 
-ランタイムとリンカの要件は `xbc run` と共通です。
+ランタイムとリンカの要件は `xbn run` と共通です。
 
 ## ベータ版の制限
 
-- **対象環境**: `xbc` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbc` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbc` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc check` とパッケージ管理は未実装です。
+- **対象環境**: `xbn` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbn` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbn` からのクロスコンパイルは未対応です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbn check` とパッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。

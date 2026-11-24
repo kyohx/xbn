@@ -1,8 +1,8 @@
 # Sourced by smoke.sh.
-xbc="$workdir/target/release/xbc"
+xbn="$workdir/target/release/xbn"
 suite="$workdir/runner-suite"
 mkdir -p "$suite/nested" "$suite/empty"
-test "$("$xbc" --version)" = 'XBN v0.1.16'
+test "$("$xbn" --version)" = 'XBN v0.1.17'
 
 cat > "$suite/test_state.xbn" <<'XBN'
 import env
@@ -51,21 +51,21 @@ XBN
 
 printf 'intentionally invalid XBN\n' > "$suite/nested/not_a_test.xbn"
 ln -s "$suite" "$suite/nested/loop"
-"$xbc" test "$suite" > "$workdir/stdout" 2> "$workdir/stderr"
+"$xbn" test "$suite" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"
 grep -Fxq 'collected 3 items' "$workdir/stdout"
 grep -Fxq "$suite/nested/test_state.xbn . [ 33%]" "$workdir/stdout"
 grep -Fxq "$suite/test_state.xbn .. [100%]" "$workdir/stdout"
 grep -Fxq '3 passed, 0 failed, 0 errors' "$workdir/stdout"
-(cd "$suite" && "$xbc" test > "$workdir/stdout" 2> "$workdir/stderr")
+(cd "$suite" && "$xbn" test > "$workdir/stdout" 2> "$workdir/stderr")
 grep -Fxq '3 passed, 0 failed, 0 errors' "$workdir/stdout"
 
 check_xbn_test "$suite/nested/test_state.xbn"
 
-"$xbc" test --quiet "$suite/nested/test_state.xbn" > "$workdir/stdout" 2> "$workdir/stderr"
+"$xbn" test --quiet "$suite/nested/test_state.xbn" > "$workdir/stdout" 2> "$workdir/stderr"
 printf '1 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
 test ! -s "$workdir/stderr"
-(cd "$suite" && "$xbc" test --quiet > "$workdir/stdout" 2> "$workdir/stderr")
+(cd "$suite" && "$xbn" test --quiet > "$workdir/stdout" 2> "$workdir/stderr")
 printf '3 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
 test ! -s "$workdir/stderr"
 
@@ -93,7 +93,7 @@ endfunc
 XBN
 
 status=0
-"$xbc" test "$suite" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+"$xbn" test "$suite" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 grep -Fxq 'collected 6 items / 1 collection errors' "$workdir/stdout"
 grep -Fxq "$suite/test_failure.xbn FF. [ 57%]" "$workdir/stdout"
@@ -108,18 +108,18 @@ grep -Fq "$suite/test_invalid.xbn:1:6" "$workdir/stderr"
 
 cp "$workdir/stderr" "$workdir/expected"
 status=0
-"$xbc" test "$suite" --quiet > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+"$xbn" test "$suite" --quiet > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 printf '4 passed, 2 failed, 1 errors\n' | cmp - "$workdir/stdout"
 cmp "$workdir/expected" "$workdir/stderr"
 
 status=0
-"$xbc" test "$suite/empty" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+"$xbn" test "$suite/empty" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 grep -Fq 'テスト関数が見つかりません' "$workdir/stderr"
 
 status=0
-"$xbc" test "$suite/nested/not_a_test.xbn" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+"$xbn" test "$suite/nested/not_a_test.xbn" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 grep -Fq 'test_*.xbn' "$workdir/stderr"
 

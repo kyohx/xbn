@@ -1,5 +1,5 @@
 # Sourced by smoke.sh.
-run_xbc="$workdir/target/release/xbc"
+run_xbn="$workdir/target/release/xbn"
 run_dir="$workdir/run"
 run_temp="$run_dir/temp"
 mkdir -p "$run_dir/source" "$run_temp"
@@ -32,7 +32,7 @@ status=0
     cd "$run_dir"
     TMPDIR="$run_temp" XBN_RUN_SAMPLE=environment \
         XBN_RUNTIME="$workdir/target/release/libxb_runtime.a" \
-        "$run_xbc" run 'source/run program.xbn' -- 'two words' --flag \
+        "$run_xbn" run 'source/run program.xbn' -- 'two words' --flag \
         < input > "$workdir/stdout" 2> "$workdir/stderr"
 ) || status=$?
 test "$status" -eq 19
@@ -40,10 +40,10 @@ printf '2 two words --flag\nstdin environment\nimported working directory\n' | c
 test ! -s "$workdir/stderr"
 test -z "$(ls -A "$run_temp")"
 
-test "$("$run_xbc" run examples/hello.xbn)" = 30
+test "$("$run_xbn" run examples/hello.xbn)" = 30
 
 status=0
-TMPDIR="$run_temp" "$run_xbc" run "$fixtures/m4/overflow.xbn" \
+TMPDIR="$run_temp" "$run_xbn" run "$fixtures/m4/overflow.xbn" \
     > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 printf '7\n' | cmp - "$workdir/stdout"
@@ -51,7 +51,7 @@ check_runtime_diagnostic '実行時エラー: int の加算がオーバーフロ
 test -z "$(ls -A "$run_temp")"
 
 status=0
-TMPDIR="$run_temp" "$run_xbc" run "$fixtures/m5/invalid-condition.xbn" \
+TMPDIR="$run_temp" "$run_xbn" run "$fixtures/m5/invalid-condition.xbn" \
     > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 test ! -s "$workdir/stdout"

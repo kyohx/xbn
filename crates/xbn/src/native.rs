@@ -50,7 +50,7 @@ impl NativeProgram {
         builder.mode(0o700);
         let mut attempt = 0;
         loop {
-            let path = root.join(format!("xbc-native-{}-{attempt}", std::process::id()));
+            let path = root.join(format!("xbn-native-{}-{attempt}", std::process::id()));
             match builder.create(&path) {
                 Ok(()) => return Ok(Self { directory: path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
@@ -90,7 +90,7 @@ fn link(object: &Path, executable: &Path) -> Result<(), String> {
     let runtime = match env::var_os("XBN_RUNTIME") {
         Some(path) => PathBuf::from(path),
         None => env::current_exe()
-            .map_err(|error| format!("xbc の場所を取得できません: {error}"))?
+            .map_err(|error| format!("xbn の場所を取得できません: {error}"))?
             .with_file_name("libxb_runtime.a"),
     };
     if !runtime.is_file() {
