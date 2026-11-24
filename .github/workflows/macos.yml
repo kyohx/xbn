@@ -28,3 +28,7 @@ jobs:
           test "$(uname -sm)" = "Darwin ${{ matrix.arch }}"
           cargo test --workspace --locked
           sh tests/smoke.sh
+      - name: Test standalone build
+        run: |
+          sh scripts/build-macos-standalone.sh
+          sh tests/macos-standalone.sh target/standalone/xbn
