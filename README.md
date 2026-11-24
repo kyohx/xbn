@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.18 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.19 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -86,6 +86,18 @@ target/standalone/xbn build examples/hello.xbn -o ./hello
 
 `-o` を省くと、入力ファイルと同じディレクトリに拡張子を除いた名前で実行ファイルを保存します。生成物は musl と XBN ランタイムを静的にリンクします。`--emit=obj` も引き続き使えます。
 
+### macOS で単体配布用の xbn をビルド
+
+Apple Silicon または Intel Mac で、対応する Rust ツールチェーン、Command Line Tools または Xcode、Python 3 を用意します。
+
+```sh
+sh scripts/build-macos-standalone.sh
+target/standalone/xbn build examples/hello.xbn -o ./hello
+./hello
+```
+
+生成した `target/standalone/xbn` を同じ CPU の Mac に配布します。配布先では SDK、Command Line Tools、Rust、別置きの XBN ランタイムは不要です。`xbn build` は内蔵リンカを一時ディレクトリで実行します。生成物には XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
+
 ### ソースコードを検査
 
 ```sh
@@ -139,7 +151,7 @@ endfunc
 ## ベータ版の制限
 
 - **対象環境**: `xbn` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbn` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbn` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 単体配布用の Linux 版は `xbn build` で実行ファイルを生成できます。`xbn run`、`xbn test`、macOS の手動リンクには外部の `cc` が必要です。パッケージ管理は未実装です。
+- **ビルドツール**: 単体配布用の Linux・macOS 版は `xbn build` で実行ファイルを生成できます。`xbn run`、`xbn test` には外部の `cc` が必要です。パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
