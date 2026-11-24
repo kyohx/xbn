@@ -65,4 +65,4 @@ offset=$(wc -c < "$bundle/xbn")
     printf '%020dXBN-LINUX-BUNDLE-v1' "$offset"
 } >> "$bundle/xbn"
 mv -fT "$bundle/xbn" "$output_dir/xbn"
-printf 'Standalone compiler: %s/xbn\n' "$output_dir"
+printf 'Built xbn: %s/xbn\n' "$output_dir"

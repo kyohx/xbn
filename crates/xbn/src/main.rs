@@ -16,7 +16,7 @@ use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>] (単体配布用の Linux・macOS 版)\n        xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
+const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>] (Linux・macOS)\n        xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();

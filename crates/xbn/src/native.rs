@@ -20,8 +20,9 @@ use crate::standalone_macos::BundledLinker;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> Result<(), String> {
-    let linker = BundledLinker::open()?
-        .ok_or("実行ファイルの生成には単体配布用の Linux・macOS 版 xbn が必要です")?;
+    let linker = BundledLinker::open()?.ok_or(
+        "内蔵リンカが見つかりません。配布用ビルドの手順は docs/BUILD.md を参照してください",
+    )?;
     build_bundled(&linker, project, hir, output)
 }
 
@@ -31,7 +32,7 @@ pub fn build_executable(
     _hir: &HirProgram,
     _output: &Path,
 ) -> Result<(), String> {
-    Err("実行ファイルの生成には単体配布用の Linux・macOS 版 xbn が必要です".into())
+    Err("実行ファイルの生成は Linux と macOS に対応しています".into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
