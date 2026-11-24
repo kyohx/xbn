@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.15 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.16 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -67,6 +67,17 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 
 macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のテストは `docker compose run --rm -T test`、Linux x86-64 のテストは `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` で実行できます。
 
+### XBN プログラムをその場で実行
+
+```sh
+cargo build --locked -p xbc -p xb-runtime
+target/debug/xbc run examples/hello.xbn
+```
+
+`xbc run` は `func main()` を持つソースをコンパイルして実行します。ファイル名の後に渡した引数は `env.args()` で取得できます。標準入出力、作業ディレクトリ、環境変数を引き継ぎ、終了コードはプログラムと同じです。
+
+リンクには `cc` と、`xbc` と同じバージョンの `libxb_runtime.a` が必要です。既定では実行中の `xbc` と同じディレクトリから読み込みます。別の場所にある場合は環境変数 `XBN_RUNTIME` でアーカイブのパスを指定します。
+
 ### ソースコードの整形
 
 `target/debug/xbc fmt examples/hello.xbn` は指定ファイルを整形して上書きします。インデントはスペース4文字です。構文エラーがある場合は位置を表示し、ファイルを変更せずに終了します。
@@ -96,12 +107,12 @@ endfunc
 
 最後に失敗したテストの出力と集計結果を表示します。失敗やコンパイルエラーがあれば終了コードは `1` です。
 
-リンクには `cc` と、`xbc` と同じバージョンの `libxb_runtime.a` が必要です。既定では実行中の `xbc` と同じディレクトリから読み込みます。別の場所にある場合は環境変数 `XBN_RUNTIME` でアーカイブのパスを指定します。
+ランタイムとリンカの要件は `xbc run` と共通です。
 
 ## ベータ版の制限
 
 - **対象環境**: `xbc` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbc` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbc` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc run`、`xbc check`、パッケージ管理は未実装です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbc check` とパッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
