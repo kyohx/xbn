@@ -23,6 +23,12 @@ services:
         if [ "$${RUSTC_WRAPPER:-}" = /usr/local/bin/sccache ]; then
           trap 'sccache --show-stats || true' EXIT
         fi
-        cp -R /source/Cargo.toml /source/Cargo.lock /source/crates /source/examples /source/tests .
+        cp -R /source/Cargo.toml /source/Cargo.lock /source/crates /source/examples /source/scripts /source/tests .
         cargo test --workspace --locked
         sh tests/linux-smoke.sh
+        apt-get update -qq
+        apt-get install -y -qq musl-tools
+        host=$$(rustc -vV | sed -n 's/^host: //p')
+        rustup target add "$${host%-gnu}-musl"
+        sh scripts/build-linux-standalone.sh
+        sh tests/linux-standalone.sh "target/standalone/xbn"

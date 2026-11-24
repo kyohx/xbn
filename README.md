@@ -67,6 +67,25 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 
 macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のテストは `docker compose run --rm -T test`、Linux x86-64 のテストは `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` で実行できます。
 
+### Linux で単体配布用の xbn をビルド
+
+Linux の ARM64 または x86-64 で、Rust GNU ツールチェーンと `musl-gcc` を用意します。単体配布用の `xbn` は、Rust 付属の LLD と musl 向けの XBN ランタイムを埋め込みます。
+
+```sh
+host=$(rustc -vV | sed -n 's/^host: //p')
+rustup target add "${host%-gnu}-musl"
+sh scripts/build-linux-standalone.sh
+```
+
+`target/standalone/xbn` を同じ CPU の GNU/Linux 環境に配布します。配布先では Rust、C コンパイラ、リンカ、別置きの XBN ランタイムのインストールは不要です。配布用 `xbn` と内蔵リンカは GNU/Linux の共有ライブラリを使います。リンカは実行可能な一時ディレクトリに展開します。
+
+```sh
+target/standalone/xbn build examples/hello.xbn -o ./hello
+./hello
+```
+
+`-o` を省くと、入力ファイルと同じディレクトリに拡張子を除いた名前で実行ファイルを保存します。生成物は musl と XBN ランタイムを静的にリンクします。`--emit=obj` も引き続き使えます。
+
 ### ソースコードを検査
 
 ```sh
@@ -120,7 +139,7 @@ endfunc
 ## ベータ版の制限
 
 - **対象環境**: `xbn` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbn` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbn` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。パッケージ管理は未実装です。
+- **ビルドツール**: 単体配布用の Linux 版は `xbn build` で実行ファイルを生成できます。`xbn run`、`xbn test`、macOS の手動リンクには外部の `cc` が必要です。パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。

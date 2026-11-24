@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 workdir=$(mktemp -d)
 fixtures=tests/fixtures/smoke
+xbn="$workdir/target/release/xbn"
 trap 'rm -rf "$workdir"' EXIT
 
 # Keep C dependencies and the final link on Rust's deployment target.

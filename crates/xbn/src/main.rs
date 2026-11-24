@@ -1,6 +1,8 @@
 mod format;
 mod native;
 mod project;
+#[cfg(target_os = "linux")]
+mod standalone;
 mod testing;
 
 use std::env;
@@ -12,7 +14,7 @@ use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
+const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>] (内蔵リンカ付きの Linux 版)\n        xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -66,15 +68,22 @@ fn test(args: &[OsString]) -> Result<(), String> {
 }
 
 fn build(args: &[OsString]) -> Result<(), String> {
-    let (input, output) = match args {
+    let (input, output, emit_object) = match args {
         [command, emit, input] if command == "build" && emit == "--emit=obj" => {
             let input = Path::new(input);
-            (input, input.with_extension("o"))
+            (input, input.with_extension("o"), true)
         }
         [command, emit, input, option, output]
             if command == "build" && emit == "--emit=obj" && option == "-o" =>
         {
-            (Path::new(input), PathBuf::from(output))
+            (Path::new(input), PathBuf::from(output), true)
+        }
+        [command, input] if command == "build" && input != "--emit=obj" => {
+            let input = Path::new(input);
+            (input, input.with_extension(""), false)
+        }
+        [command, input, option, output] if command == "build" && option == "-o" => {
+            (Path::new(input), PathBuf::from(output), false)
         }
         _ => return Err(USAGE.into()),
     };
@@ -92,16 +101,48 @@ fn build(args: &[OsString]) -> Result<(), String> {
         return Err("入力と出力には異なるファイルを指定してください".into());
     }
     let hir = project.analyze()?;
-    let object = compile(&project, &hir)?;
-    fs::write(&output, object)
-        .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
+    if emit_object {
+        let object = compile(&project, &hir)?;
+        fs::write(&output, object)
+            .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
+    } else {
+        build_executable(&project, &hir, &output)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn build_executable(
+    project: &project::Project,
+    hir: &xb_semantic::HirProgram,
+    output: &Path,
+) -> Result<(), String> {
+    let object = compile_with(project, hir, xb_backend::emit_standalone_object)?;
+    standalone::link(&object, output)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn build_executable(
+    _project: &project::Project,
+    _hir: &xb_semantic::HirProgram,
+    _output: &Path,
+) -> Result<(), String> {
+    Err("実行ファイルの生成には単体配布用の Linux 版 xbn が必要です".into())
 }
 
 fn compile(project: &project::Project, hir: &xb_semantic::HirProgram) -> Result<Vec<u8>, String> {
+    compile_with(project, hir, xb_backend::emit_object)
+}
+
+fn compile_with(
+    project: &project::Project,
+    hir: &xb_semantic::HirProgram,
+    emit: impl FnOnce(
+        &xb_middle::MirProgram,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>,
+) -> Result<Vec<u8>, String> {
     let mut mir = xb_middle::lower(hir);
     mir.sources = project.source_files();
-    xb_backend::emit_object(&mir)
-        .map_err(|error| format!("オブジェクトの生成に失敗しました: {error}"))
+    emit(&mir).map_err(|error| format!("オブジェクトの生成に失敗しました: {error}"))
 }
 
 fn check_source_extension(input: &Path) -> Result<(), String> {
