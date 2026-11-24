@@ -19,6 +19,8 @@ cargo build --locked -p xbn -p xb-runtime
 
 生成先は `target/debug/xbn` と `target/debug/libxb_runtime.a` です。macOS では環境変数で Rust と `cc` の最小 OS バージョンを揃えます。
 
+`xbn run` と `xbn test` は、既定で `xbn` と同じディレクトリから `libxb_runtime.a` を読みます。別の場所に置く場合は、`XBN_RUNTIME` に `xbn` と同じバージョンのアーカイブのパスを指定します。
+
 ## 単体配布用ビルド
 
 実行ファイルを生成する `xbn build` を使う場合は、内蔵リンカとランタイムを含む単体配布用のコンパイラを作ります。どちらの OS でも生成先は `target/standalone/xbn` です。
