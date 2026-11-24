@@ -87,6 +87,20 @@ sh scripts/build-macos-standalone.sh
 
 配布先は同じ CPU の Mac です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
 
+### PATH の設定
+
+開発用の `xbn` を使うシェルでは、リポジトリのルートで次を実行します。
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+```
+
+単体配布用の `xbn` を使う場合は、リポジトリのルートで次を実行します。
+
+```sh
+export PATH="$PWD/target/standalone:$PATH"
+```
+
 ### 処理系のテスト
 
 - macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` を実行します。
@@ -95,11 +109,11 @@ sh scripts/build-macos-standalone.sh
 
 ## CLI の使い方
 
-例はリポジトリのルートで実行します。`xbn` のパスはビルドした場所に合わせます。各コマンドの引数は `--help`、コンパイラのバージョンは `--version` で確認できます。
+例はリポジトリのルートで実行します。使う `xbn` を [PATH に追加](#path-の設定) してから実行してください。各コマンドの引数は `--help`、コンパイラのバージョンは `--version` で確認できます。
 
 ```sh
-target/debug/xbn --help
-target/debug/xbn --version
+xbn --help
+xbn --version
 ```
 
 ### 実行ファイルを生成する
@@ -107,7 +121,7 @@ target/debug/xbn --version
 `xbn build` には単体配布用のコンパイラを使います。このビルド方法では、配布先で Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。内蔵リンカは実行可能な一時ディレクトリに展開します。
 
 ```sh
-target/standalone/xbn build examples/hello.xbn -o ./hello
+xbn build examples/hello.xbn -o ./hello
 ./hello
 ```
 
@@ -118,7 +132,7 @@ target/standalone/xbn build examples/hello.xbn -o ./hello
 `xbn build --emit=obj` は、Linux GNU では ELF、macOS では Mach-O のオブジェクトファイルを生成します。開発用と単体配布用の両方で使えます。`-o` を省くと、入力の拡張子を `.o` に変えた名前で保存します。
 
 ```sh
-target/debug/xbn build --emit=obj examples/hello.xbn -o target/hello.o
+xbn build --emit=obj examples/hello.xbn -o target/hello.o
 ```
 
 外部リンカで実行ファイルを作る場合は、開発用ビルドを実行したシェルで、オブジェクトとランタイムを `cc` に渡します。
@@ -140,8 +154,8 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 ### ソースコードを検査・整形する
 
 ```sh
-target/debug/xbn check examples/hello.xbn
-target/debug/xbn fmt examples/hello.xbn
+xbn check examples/hello.xbn
+xbn fmt examples/hello.xbn
 ```
 
 `check` は `func main()` を持つファイルと、そのファイルの依存先を検査します。成功時は何も表示せず、失敗時は最初の診断を標準エラーに表示して終了コード `1` を返します。
@@ -150,10 +164,10 @@ target/debug/xbn fmt examples/hello.xbn
 
 ### ソースをその場で実行する
 
-`run` と `test` のリンクには `cc` と、`xbn` と同じバージョンの `libxb_runtime.a` が必要です。既定では `xbn` と同じディレクトリのランタイムを読みます。別の場所にある場合は、環境変数 `XBN_RUNTIME` にアーカイブのパスを指定します。
+`run` と `test` の例では開発用の `xbn` を使います。リンクには `cc` と、`xbn` と同じバージョンの `libxb_runtime.a` が必要です。既定では `xbn` と同じディレクトリのランタイムを読みます。別の場所にある場合は、環境変数 `XBN_RUNTIME` にアーカイブのパスを指定します。
 
 ```sh
-target/debug/xbn run examples/hello.xbn
+xbn run examples/hello.xbn
 ```
 
 `run` は `func main()` を持つソースを一時ディレクトリでコンパイルして実行します。入力ファイルの後に渡した引数は `env.args()` で取得できます。子プロセスは標準入出力、作業ディレクトリ、環境変数を引き継ぎます。正常終了と `system.exit()` の終了コードは呼び出し元に返します。
@@ -161,8 +175,8 @@ target/debug/xbn run examples/hello.xbn
 ### XBN のテストを実行する
 
 ```sh
-target/debug/xbn test tests/fixtures/smoke
-target/debug/xbn test --quiet tests/fixtures/smoke/test-module/test_assertions.xbn
+xbn test tests/fixtures/smoke
+xbn test --quiet tests/fixtures/smoke/test-module/test_assertions.xbn
 ```
 
 `test` は `test_*.xbn` を対象にします。ディレクトリを指定すると配下を再帰的に探索し、パスを省くとカレントディレクトリを探索します。引数のない `test_*` 関数をテストとして定義します。
