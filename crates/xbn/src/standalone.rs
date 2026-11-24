@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use crate::native::TemporaryDirectory;
+use crate::native::{TemporaryDirectory, link_bundled_object};
 
 const BUNDLE_MAGIC: &[u8] = b"XBN-LINUX-BUNDLE-v1";
 const NUMBER_WIDTH: usize = 20;
@@ -20,65 +20,58 @@ const LINK_INPUTS: &[&str] = &[
     "startup.o",
 ];
 
-pub fn link(object: &[u8], output: &Path) -> Result<(), String> {
-    let mut bundle = Bundle::open()
-        .map_err(|error| format!("内蔵リンカを読み込めません: {error}"))?
-        .ok_or("実行ファイルの生成には単体配布用の Linux 版 xbn が必要です")?;
-    let scratch = TemporaryDirectory::new(&std::env::temp_dir())?;
-    let linker = scratch.path().join("rust-lld");
-    bundle.extract(scratch.path()).map_err(|error| {
-        format!(
-            "{}: リンク用ファイルを展開できません: {error}",
-            scratch.path().display()
-        )
-    })?;
-    fs::write(scratch.path().join("program.o"), object)
-        .map_err(|error| format!("オブジェクトを書き込めません: {error}"))?;
+pub struct BundledLinker {
+    scratch: TemporaryDirectory,
+}
 
-    // Keep the staged executable on the destination filesystem for an atomic rename.
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staged = TemporaryDirectory::new(parent)?;
-    let executable = staged.path().join("program");
-    let result = Command::new(linker)
-        .env("LD_LIBRARY_PATH", scratch.path())
-        .current_dir(scratch.path())
-        .args([
-            "-flavor",
-            "gnu",
-            "-static",
-            "-z",
-            "noexecstack",
-            "--eh-frame-hdr",
-        ])
-        .args(["crt1.o", "crti.o", "crtbegin.o", "startup.o", "program.o"])
-        .args([
-            "--start-group",
-            "libxb_runtime.a",
-            "libunwind.a",
-            "libc.a",
-            "--end-group",
-        ])
-        .args(["crtend.o", "crtn.o", "-o"])
-        .arg(&executable)
-        .output()
-        .map_err(|error| format!("内蔵リンカを起動できません: {error}"))?;
-    if !result.status.success() {
-        return Err(format!(
-            "実行ファイルをリンクできません: {}\n{}{}",
-            result.status,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
-        ));
+impl BundledLinker {
+    pub fn open() -> Result<Option<Self>, String> {
+        let Some(mut bundle) =
+            Bundle::open().map_err(|error| format!("内蔵リンカを読み込めません: {error}"))?
+        else {
+            return Ok(None);
+        };
+        let scratch = TemporaryDirectory::new(&std::env::temp_dir())?;
+        bundle.extract(scratch.path()).map_err(|error| {
+            format!(
+                "{}: リンク用ファイルを展開できません: {error}",
+                scratch.path().display()
+            )
+        })?;
+        Ok(Some(Self { scratch }))
     }
-    fs::rename(executable, output).map_err(|error| {
-        format!(
-            "{}: 実行ファイルを保存できません: {error}",
-            output.display()
+
+    pub fn link(&self, object: &[u8], output: &Path) -> Result<(), String> {
+        let scratch = self.scratch.path();
+        let mut command = Command::new(scratch.join("rust-lld"));
+        command
+            .env("LD_LIBRARY_PATH", scratch)
+            .current_dir(scratch)
+            .args([
+                "-flavor",
+                "gnu",
+                "-static",
+                "-z",
+                "noexecstack",
+                "--eh-frame-hdr",
+            ])
+            .args(["crt1.o", "crti.o", "crtbegin.o", "startup.o"]);
+        // The input object must precede the static libraries in the link.
+        link_bundled_object(
+            command,
+            object,
+            &[
+                "--start-group",
+                "libxb_runtime.a",
+                "libunwind.a",
+                "libc.a",
+                "--end-group",
+                "crtend.o",
+                "crtn.o",
+            ],
+            output,
         )
-    })
+    }
 }
 
 // After the ELF file, each payload field is a 20-digit byte count followed by

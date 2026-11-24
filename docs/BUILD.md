@@ -6,7 +6,7 @@
 
 ## 開発用ビルド
 
-コンパイラとランタイムをビルドします。`xbn run` と `xbn test` は、リンク時に `cc` とこのランタイムを使います。
+開発用のコンパイラとランタイムをビルドします。開発用の `xbn run` と `xbn test` は、リンク時に `cc` とこのランタイムを使います。
 
 ```sh
 if [ "$(uname -s)" = Darwin ]; then
@@ -19,13 +19,15 @@ cargo build --locked -p xbn -p xb-runtime
 
 生成先は `target/debug/xbn` と `target/debug/libxb_runtime.a` です。macOS では環境変数で Rust と `cc` の最小 OS バージョンを揃えます。
 
-`xbn run` と `xbn test` は、既定で `xbn` と同じディレクトリから `libxb_runtime.a` を読みます。別の場所に置く場合は、`XBN_RUNTIME` に `xbn` と同じバージョンのアーカイブのパスを指定します。
+外部リンクでは、既定で `xbn` と同じディレクトリから `libxb_runtime.a` を読みます。`XBN_RUNTIME` に同じバージョンのアーカイブのパスを指定すると、単体配布用でも `run` と `test` は `cc` でリンクします。
 
 ## 単体配布用ビルド
 
-実行ファイルを生成する `xbn build` を使う場合は、内蔵リンカとランタイムを含む単体配布用のコンパイラを作ります。どちらの OS でも生成先は `target/standalone/xbn` です。
+単体配布用のコンパイラにはリンカとランタイムを組み込みます。どちらの OS でも生成先は `target/standalone/xbn` です。
 
-配布先で `xbn build` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。内蔵リンカは実行可能な一時ディレクトリに展開します。
+配布先で `xbn build`、`xbn run`、`xbn test` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。
+
+`run` と `test` で内蔵ランタイムを使う場合は `XBN_RUNTIME` を未設定にします。内蔵リンカは実行可能な一時ディレクトリに展開します。
 
 ### Linux
 

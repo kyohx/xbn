@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use crate::native::TemporaryDirectory;
+use crate::native::{TemporaryDirectory, link_bundled_object};
 
 const MAGIC: &[u8] = b"XBN-MACOS-BUNDLE-v1";
 const INVALID_BUNDLE: &str = "不正な内蔵リンカデータ";
@@ -19,86 +19,78 @@ unsafe extern "C" {
     ) -> *const u8;
 }
 
-pub fn link(object: &[u8], output: &Path) -> Result<(), String> {
-    let bundle =
-        bundle_data().ok_or("実行ファイルの生成には単体配布用の macOS 版 xbn が必要です")?;
-    let mut bundle = bundle.strip_prefix(MAGIC).ok_or(INVALID_BUNDLE)?;
-    let minimum = version(&mut bundle)?;
-    let sdk = version(&mut bundle)?;
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
+pub struct BundledLinker {
+    scratch: TemporaryDirectory,
+    minimum: &'static str,
+    sdk: &'static str,
+    libraries: Vec<String>,
+}
 
-    let scratch = TemporaryDirectory::new(&std::env::temp_dir())?;
-    // Preserve the sysroot layout used by rust-lld's @loader_path rpath.
-    let linker_dir = scratch.path().join("lib/rustlib/host/bin");
-    fs::create_dir_all(&linker_dir)
-        .map_err(|error| format!("内蔵リンカの作業領域を作成できません: {error}"))?;
-    let linker = linker_dir.join("rust-lld");
-    write(&linker, field(&mut bundle)?)?;
-    fs::set_permissions(&linker, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("内蔵リンカに実行権限を設定できません: {error}"))?;
-    write(
-        &scratch.path().join("lib/libLLVM.dylib"),
-        field(&mut bundle)?,
-    )?;
-    write(&scratch.path().join("libxb_runtime.a"), field(&mut bundle)?)?;
-    write(&scratch.path().join("program.o"), object)?;
+impl BundledLinker {
+    pub fn open() -> Result<Option<Self>, String> {
+        let Some(bundle) = bundle_data() else {
+            return Ok(None);
+        };
+        let mut bundle = bundle.strip_prefix(MAGIC).ok_or(INVALID_BUNDLE)?;
+        let minimum = version(&mut bundle)?;
+        let sdk = version(&mut bundle)?;
+        let scratch = TemporaryDirectory::new(&std::env::temp_dir())?;
 
-    let mut command = Command::new(linker);
-    command
-        .current_dir(scratch.path())
-        .args([
-            "-flavor",
-            "darwin",
-            "-arch",
-            arch,
-            "-platform_version",
-            "macos",
+        // Preserve the sysroot layout used by rust-lld's @loader_path rpath.
+        let linker_dir = scratch.path().join("lib/rustlib/host/bin");
+        fs::create_dir_all(&linker_dir)
+            .map_err(|error| format!("内蔵リンカの作業領域を作成できません: {error}"))?;
+        let linker = linker_dir.join("rust-lld");
+        write(&linker, field(&mut bundle)?)?;
+        fs::set_permissions(&linker, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("内蔵リンカに実行権限を設定できません: {error}"))?;
+        write(
+            &scratch.path().join("lib/libLLVM.dylib"),
+            field(&mut bundle)?,
+        )?;
+        write(&scratch.path().join("libxb_runtime.a"), field(&mut bundle)?)?;
+
+        let mut libraries = vec![String::from("libxb_runtime.a")];
+        while !bundle.is_empty() {
+            let name = format!("system-{}.tbd", libraries.len() - 1);
+            write(&scratch.path().join(&name), field(&mut bundle)?)?;
+            libraries.push(name);
+        }
+        Ok(Some(Self {
+            scratch,
             minimum,
             sdk,
-        ])
-        .args([
-            "-adhoc_codesign",
-            "-ignore_auto_link",
-            "-no_implicit_dylibs",
-        ])
-        .args(["program.o", "libxb_runtime.a"]);
-    let mut index = 0;
-    while !bundle.is_empty() {
-        let name = format!("system-{index}.tbd");
-        write(&scratch.path().join(&name), field(&mut bundle)?)?;
-        command.arg(name);
-        index += 1;
+            libraries,
+        }))
     }
 
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staged = TemporaryDirectory::new(parent)?;
-    let executable = staged.path().join("program");
-    let result = command
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .map_err(|error| format!("内蔵リンカを起動できません: {error}"))?;
-    if !result.status.success() {
-        return Err(format!(
-            "実行ファイルをリンクできません: {}\n{}{}",
-            result.status,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        ));
+    pub fn link(&self, object: &[u8], output: &Path) -> Result<(), String> {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        let scratch = self.scratch.path();
+        let mut command = Command::new(scratch.join("lib/rustlib/host/bin/rust-lld"));
+        command
+            .current_dir(scratch)
+            .args([
+                "-flavor",
+                "darwin",
+                "-arch",
+                arch,
+                "-platform_version",
+                "macos",
+                self.minimum,
+                self.sdk,
+            ])
+            .args([
+                "-adhoc_codesign",
+                "-ignore_auto_link",
+                "-no_implicit_dylibs",
+            ]);
+        link_bundled_object(command, object, &self.libraries, output)
     }
-    fs::rename(executable, output).map_err(|error| {
-        format!(
-            "{}: 実行ファイルを保存できません: {error}",
-            output.display()
-        )
-    })
 }
 
 fn bundle_data() -> Option<&'static [u8]> {

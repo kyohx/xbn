@@ -108,36 +108,8 @@ fn build(args: &[OsString]) -> Result<(), String> {
         fs::write(&output, object)
             .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
     } else {
-        build_executable(&project, &hir, &output)
+        native::build_executable(&project, &hir, &output)
     }
-}
-
-#[cfg(target_os = "linux")]
-fn build_executable(
-    project: &project::Project,
-    hir: &xb_semantic::HirProgram,
-    output: &Path,
-) -> Result<(), String> {
-    let object = compile_with(project, hir, xb_backend::emit_standalone_object)?;
-    standalone::link(&object, output)
-}
-
-#[cfg(target_os = "macos")]
-fn build_executable(
-    project: &project::Project,
-    hir: &xb_semantic::HirProgram,
-    output: &Path,
-) -> Result<(), String> {
-    standalone_macos::link(&compile(project, hir)?, output)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn build_executable(
-    _project: &project::Project,
-    _hir: &xb_semantic::HirProgram,
-    _output: &Path,
-) -> Result<(), String> {
-    Err("実行ファイルの生成には単体配布用の Linux・macOS 版 xbn が必要です".into())
 }
 
 fn compile(project: &project::Project, hir: &xb_semantic::HirProgram) -> Result<Vec<u8>, String> {

@@ -49,7 +49,7 @@ xbn fmt examples/hello.xbn
 xbn run examples/hello.xbn
 ```
 
-ファイル名の後に渡した引数は `env.args()` で取得できます。 [実行・テストの準備](BUILD.md#開発用ビルド)
+ファイル名の後に渡した引数は `env.args()` で取得できます。単体配布用の `xbn` で `run` と `test` を使う場合は、`XBN_RUNTIME` を未設定にすると内蔵リンカとランタイムを使えます。 [ビルド手順](BUILD.md#単体配布用ビルド)
 
 ## XBN のテストを実行する
 
