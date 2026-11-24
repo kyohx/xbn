@@ -1,14 +1,11 @@
-use std::env;
 use std::fs;
 use std::io::{self, Write};
-#[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use xb_semantic::{HirProgram, TEST_FUNCTION_ENV};
 
-use crate::{compile, project::Project};
+use crate::{native::NativeProgram, project::Project};
 
 struct Suite {
     project: Project,
@@ -118,8 +115,7 @@ pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
         }
     }
 
-    let workspace = TempDir::new().map_err(|error| format!("作業領域を作成できません: {error}"))?;
-    let executable = workspace.0.join("xbn-tests");
+    let executable = NativeProgram::new()?;
     let mut report = Report {
         quiet,
         ..Report::default()
@@ -132,7 +128,7 @@ pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
             progress(&format!("{} ", file.display()))?;
         }
         match suite {
-            Ok(suite) => match prepare(&suite, &workspace.0, &executable) {
+            Ok(suite) => match executable.build(&suite.project, &suite.program) {
                 Ok(()) => run_suite(&file, suite.tests, &executable, &mut report)?,
                 Err(error) => report.error(&file, error, suite.tests.len())?,
             },
@@ -149,12 +145,13 @@ pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
 fn run_suite(
     file: &Path,
     tests: Vec<String>,
-    executable: &Path,
+    executable: &NativeProgram,
     report: &mut Report,
 ) -> Result<(), String> {
     for test in tests {
         let label = format!("{}::{test}", file.display());
-        let marker = match Command::new(executable)
+        let marker = match executable
+            .command()
             .env(TEST_FUNCTION_ENV, test)
             .stdin(Stdio::null())
             .output()
@@ -234,94 +231,4 @@ fn is_test_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         name.as_encoded_bytes().starts_with(b"test_") && name.as_encoded_bytes().ends_with(b".xbn")
     })
-}
-
-fn prepare(suite: &Suite, directory: &Path, executable: &Path) -> Result<(), String> {
-    let object = directory.join("xbn-tests.o");
-    let bytes = compile(&suite.project, &suite.program)?;
-    fs::write(&object, bytes).map_err(|error| {
-        format!(
-            "{}: オブジェクトを書き込めません: {error}",
-            object.display()
-        )
-    })?;
-    link(&object, executable)
-}
-
-fn link(object: &Path, executable: &Path) -> Result<(), String> {
-    let runtime = match env::var_os("XBN_RUNTIME") {
-        Some(path) => PathBuf::from(path),
-        None => env::current_exe()
-            .map_err(|error| format!("xbn の場所を取得できません: {error}"))?
-            .with_file_name("libxb_runtime.a"),
-    };
-    if !runtime.is_file() {
-        return Err(format!(
-            "{}: ランタイムが見つかりません。xb-runtime をビルドするか、XBN_RUNTIME でアーカイブを指定してください",
-            runtime.display()
-        ));
-    }
-
-    let native_libraries = match env::consts::OS {
-        "linux" => &[
-            "-lgcc_s",
-            "-lutil",
-            "-lrt",
-            "-lpthread",
-            "-lm",
-            "-ldl",
-            "-lc",
-        ][..],
-        "macos" => &[
-            "-framework",
-            "Security",
-            "-framework",
-            "CoreFoundation",
-            "-liconv",
-        ],
-        os => return Err(format!("テスト実行に未対応の OS です: {os}")),
-    };
-    let output = Command::new("cc")
-        .arg(object)
-        .arg(runtime)
-        .args(native_libraries)
-        .arg("-o")
-        .arg(executable)
-        .output()
-        .map_err(|error| format!("cc を起動できません: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "テスト実行ファイルをリンクできません: {}\n{}{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        ));
-    }
-    Ok(())
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> io::Result<Self> {
-        let root = env::temp_dir().canonicalize()?;
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        let mut attempt = 0;
-        loop {
-            let path = root.join(format!("xbn-test-{}-{attempt}", std::process::id()));
-            match builder.create(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
