@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.17 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.18 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## コード例
 
@@ -67,6 +67,14 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 
 macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` でネイティブビルドを検証できます。Linux ARM64 のテストは `docker compose run --rm -T test`、Linux x86-64 のテストは `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` で実行できます。
 
+### ソースコードを検査
+
+```sh
+target/debug/xbn check examples/hello.xbn
+```
+
+`xbn check` は、`func main()` を持つファイルと、そのファイルから `import` でたどれる依存先の構文と型を検査し、名前を解決します。検査が通れば何も出力せずに終了します。エラーがあれば、最初の診断を標準エラーに表示して終了コード `1` を返します。
+
 ### XBN プログラムをその場で実行
 
 ```sh
@@ -112,7 +120,7 @@ endfunc
 ## ベータ版の制限
 
 - **対象環境**: `xbn` は Linux GNU 向けに ELF、macOS 向けに Mach-O のオブジェクトを出力します。CPU は `xbn` をビルドした環境の ARM64 または x86-64 です。Windows 向けの実行ファイル生成と、`xbn` からのクロスコンパイルは未対応です。
-- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。`xbn check` とパッケージ管理は未実装です。
+- **ビルドツール**: 実行ファイルのリンクには外部の `cc` が必要です。パッケージ管理は未実装です。
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
