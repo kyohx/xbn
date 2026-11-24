@@ -12,7 +12,7 @@ if [ "$(uname -s)" = Darwin ]; then
     export MACOSX_DEPLOYMENT_TARGET="${deployment_target#MACOSX_DEPLOYMENT_TARGET=}"
 fi
 
-cargo build --locked --target-dir "$workdir/target" -p xbc --release
+cargo build --locked --target-dir "$workdir/target" -p xbn --release
 runtime_build=$(cargo rustc --locked --target-dir "$workdir/target" -p xb-runtime --features track-allocations --release -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
@@ -24,7 +24,7 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 build() {
-    "$workdir/target/release/xbc" build --emit=obj "$1" -o "$workdir/program.o"
+    "$workdir/target/release/xbn" build --emit=obj "$1" -o "$workdir/program.o"
     # rustc reports a space-separated list of linker flags.
     cc "$workdir/program.o" "$workdir/target/release/libxb_runtime.a" $native_libs -o "$workdir/program"
 }
@@ -40,7 +40,7 @@ check_no_output() {
 }
 
 check_xbn_test() {
-    "$workdir/target/release/xbc" test "$1" > "$workdir/stdout" 2> "$workdir/stderr" || {
+    "$workdir/target/release/xbn" test "$1" > "$workdir/stdout" 2> "$workdir/stderr" || {
         cat "$workdir/stdout" "$workdir/stderr" >&2
         return 1
     }
@@ -54,7 +54,7 @@ check_runtime_diagnostic() {
 }
 
 printf 'func main ( )\n\tprint(10+20)\nendfunc\n' > "$workdir/format.xbn"
-"$workdir/target/release/xbc" fmt "$workdir/format.xbn"
+"$workdir/target/release/xbn" fmt "$workdir/format.xbn"
 printf 'func main()\n    print(10 + 20)\nendfunc\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/format.xbn"
 build "$workdir/format.xbn"
@@ -63,7 +63,7 @@ test "$("$workdir/program")" = 30
 printf 'func main()\nprint(\n' > "$workdir/invalid-format.xbn"
 cp "$workdir/invalid-format.xbn" "$workdir/expected"
 status=0
-"$workdir/target/release/xbc" fmt "$workdir/invalid-format.xbn" \
+"$workdir/target/release/xbn" fmt "$workdir/invalid-format.xbn" \
     2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 test -s "$workdir/stderr"
@@ -132,7 +132,7 @@ check_runtime_failure "$fixtures/m5/zero-step.xbn" '実行時エラー: ValueErr
 check_runtime_failure "$fixtures/m5/negation.xbn" '実行時エラー: int の単項マイナスがオーバーフローしました'
 
 status=0
-"$workdir/target/release/xbc" build --emit=obj "$fixtures/m5/invalid-condition.xbn" \
+"$workdir/target/release/xbn" build --emit=obj "$fixtures/m5/invalid-condition.xbn" \
     -o "$workdir/invalid.o" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 test ! -e "$workdir/invalid.o"

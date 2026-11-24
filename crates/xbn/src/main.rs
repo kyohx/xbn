@@ -11,7 +11,7 @@ use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbc build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbc fmt <入力.xbn>\n        xbc test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbc --version";
+const USAGE: &str = "使い方: xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn fmt <入力.xbn>\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();

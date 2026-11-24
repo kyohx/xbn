@@ -60,7 +60,7 @@ fn temporary_file(directory: &Path) -> io::Result<(PathBuf, File)> {
     options.mode(0o600);
     let mut attempt = 0;
     loop {
-        let path = directory.join(format!(".xbc-fmt-{}-{attempt}.tmp", std::process::id()));
+        let path = directory.join(format!(".xbn-fmt-{}-{attempt}.tmp", std::process::id()));
         match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,

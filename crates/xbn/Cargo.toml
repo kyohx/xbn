@@ -1,5 +1,5 @@
 [package]
-name = "xbc"
+name = "xbn"
 description = "XBN compiler"
 version.workspace = true
 edition.workspace = true

@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
     "crates/abi",
-    "crates/xbc",
+    "crates/xbn",
     "crates/syntax",
     "crates/semantic",
     "crates/middle",
@@ -12,7 +12,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.1.15"
+version = "0.1.16"
 rust-version = "1.100.0"
 
 [workspace.dependencies]

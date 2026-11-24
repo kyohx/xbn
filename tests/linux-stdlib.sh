@@ -97,7 +97,7 @@ test "$("$workdir/program")" = 'local path linux'
 for fixture in invalid-format invalid-format-dynamic
 do
     status=0
-    "$workdir/target/release/xbc" build --emit=obj "$m9/$fixture.xbn"         -o "$workdir/invalid-format.o" 2> "$workdir/stderr" || status=$?
+    "$workdir/target/release/xbn" build --emit=obj "$m9/$fixture.xbn"         -o "$workdir/invalid-format.o" 2> "$workdir/stderr" || status=$?
     test "$status" -eq 1
     test ! -e "$workdir/invalid-format.o"
     case "$fixture" in
