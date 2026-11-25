@@ -67,10 +67,12 @@ endfunc
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md) · [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
 - [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
 - [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
-- [挿入ソート](examples/insertion-sort.xbn) · [気象庁の天気予報 CLI](examples/weather.xbn)
 
 ### サンプルの実行
 
+- [整数の足し算](examples/hello.xbn)は、10と20を足す最小例です。`xbn run examples/hello.xbn` は `30` と表示します。
+- [挿入ソート](examples/insertion-sort.xbn)は、負数や重複を含む整数の配列を昇順に並べ替えます。`xbn run examples/insertion-sort.xbn` で結果を表示します。
+- [気象庁の天気予報 CLI](examples/weather.xbn)は、指定した地域の天気予報を取得します。`xbn run examples/weather.xbn -- 130000` は東京都の例です。
 - [ハイ＆ロー](examples/high-low.xbn)は、上か下かのヒントを頼りに、1〜100の隠された数字を当てます。`xbn run examples/high-low.xbn` で遊べます。
 - [フィボナッチ数](examples/fibonacci.xbn)は再帰で計算します。`xbn run examples/fibonacci.xbn -- 10` は `F(10) = 55` と表示します。
 - [チンチロリン](examples/chinchirorin.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。`xbn run examples/chinchirorin.xbn` で遊べます。
