@@ -1,49 +1,42 @@
 import random
 
+struct Role
+    points: int
+    name: string
+endstruct
+
+struct Score
+    wins: int
+    losses: int
+    draws: int
+endstruct
+
 ' 点数が大きい役が勝つ。役が付かない出目は0点。
-func score(a: int, b: int, c: int) -> int
+func judge_roll(a: int, b: int, c: int) -> Role
     if a == b and b == c then
         if a == 1 then
-            return 15
+            return Role(15, "ピンゾロ")
         endif
-        return 8 + a
+        return Role(8 + a, f"ゾロ目（{a}）")
     endif
     if a == b then
-        return c
+        return Role(c, f"{c}の目")
     endif
     if b == c then
-        return a
+        return Role(a, f"{a}の目")
     endif
     if c == a then
-        return b
+        return Role(b, f"{b}の目")
     endif
     ' 3個がすべて異なるとき、和で1・2・3と4・5・6を判定できる。
-    if a + b + c == 6 then
-        return -1
-    endif
-    if a + b + c == 15 then
-        return 8
-    endif
-    return 0
-endfunc
-
-func role_name(points: int) -> string
-    if points == 15 then
-        return "ピンゾロ"
-    endif
-    if points > 8 then
-        return f"ゾロ目（{points - 8}）"
-    endif
-    if points == 8 then
-        return "シゴロ"
-    endif
-    if points == -1 then
-        return "ヒフミ"
-    endif
-    if points == 0 then
-        return "役なし"
-    endif
-    return f"{points}の目"
+    switch a + b + c
+        case 6
+            return Role(-1, "ヒフミ")
+        case 15
+            return Role(8, "シゴロ")
+        case else
+            return Role(0, "役なし")
+    endswitch
 endfunc
 
 func take_turn(player: string) -> int
@@ -51,18 +44,17 @@ func take_turn(player: string) -> int
         let a = random.int(1, 6)
         let b = random.int(1, 6)
         let c = random.int(1, 6)
-        let points = score(a, b, c)
-        print(f"{player}（{turn}投目）: {a}・{b}・{c} → {role_name(points)}")
-        if points != 0 then
-            return points
+        let role = judge_roll(a, b, c)
+        print(f"{player}（{turn}投目）: {a}・{b}・{c} → {role.name}")
+        if role.points != 0 then
+            return role.points
         endif
     next
     return 0
 endfunc
 
 func main()
-    let wins = 0
-    let losses = 0
+    let score = Score(0, 0, 0)
     print("チンチロリン。コンピューターと3ラウンド対戦します。")
     print("各手番は最大3投。強い順にピンゾロ、ゾロ目、シゴロ、1〜6の目、役なし、ヒフミです。")
     try
@@ -74,18 +66,20 @@ func main()
             let player = take_turn("あなた")
             let cpu = take_turn("コンピューター")
             if player > cpu then
-                wins = wins + 1
+                score.wins += 1
                 print("あなたの勝ち！")
             else
                 if player < cpu then
-                    losses = losses + 1
+                    score.losses += 1
                     print("コンピューターの勝ち。")
                 else
+                    score.draws += 1
                     print("引き分け。")
                 endif
             endif
+            print(f"スコア: あなた {score.wins} - {score.losses} コンピューター（引き分け {score.draws}）")
         next
-        print(f"結果: {wins}勝 {losses}敗 {3 - wins - losses}分")
+        print(f"結果: {score.wins}勝 {score.losses}敗 {score.draws}分")
     catch e: EOFError
         print("ゲームを終了します。")
     endtry
