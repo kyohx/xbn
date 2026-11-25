@@ -1,0 +1,26 @@
+import env
+import system
+
+func fibonacci(n: int) -> int
+    if n < 2 then
+        return n
+    endif
+    return fibonacci(n - 1) + fibonacci(n - 2)
+endfunc
+
+func main()
+    let args = env.args()
+    try
+        if len(args) == 1 then
+            let n = int(args[0])
+            if 0 <= n and n <= 35 then
+                print(f"F({n}) = {fibonacci(n)}")
+                return
+            endif
+        endif
+    catch e: ValueError
+    endtry
+    ' 再帰の呼び出し回数が増えすぎないよう、入力の上限を設ける。
+    print("使い方: xbn run examples/fibonacci.xbn -- <0〜35の整数>")
+    system.exit(1)
+endfunc

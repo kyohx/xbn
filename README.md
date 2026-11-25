@@ -68,3 +68,15 @@ endfunc
 - [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
 - [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
 - [挿入ソート](examples/insertion-sort.xbn) · [気象庁の天気予報 CLI](examples/weather.xbn)
+
+### サンプルの実行
+
+- [ハイ＆ロー](examples/high-low.xbn)は、上か下かのヒントを頼りに、1〜100の隠された数字を当てます。`xbn run examples/high-low.xbn` で遊べます。
+- [フィボナッチ数](examples/fibonacci.xbn)は再帰で計算します。`xbn run examples/fibonacci.xbn -- 10` は `F(10) = 55` と表示します。
+- [チンチロリン](examples/chinchirorin.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。`xbn run examples/chinchirorin.xbn` で遊べます。
+- [TCP チャット](examples/tcp-chat.xbn)は、同じ PC の端末2つで交互にメッセージを送れます。
+
+チャットは片方の端末で `xbn run examples/tcp-chat.xbn -- listen` を実行します。
+接続待ちの表示が出たら、もう片方で `xbn run examples/tcp-chat.xbn -- connect` を実行します。
+接続側から送信し、`/quit` で終了します。既定のポートは `8765` です。
+ポートを変更する場合は両方のコマンドの末尾に同じ番号を指定します。
