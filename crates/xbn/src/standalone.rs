@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crate::native::{TemporaryDirectory, link_bundled_object};
 
-const BUNDLE_MAGIC: &[u8] = b"XBN-LINUX-BUNDLE-v1";
+const BUNDLE_MAGIC: &[u8] = b"XBN-LINUX-BUNDLE-v2";
 const NUMBER_WIDTH: usize = 20;
 const LINK_INPUTS: &[&str] = &[
     "crt1.o",
@@ -16,8 +16,7 @@ const LINK_INPUTS: &[&str] = &[
     "crtn.o",
     "libc.a",
     "libunwind.a",
-    "libxb_runtime.a",
-    "startup.o",
+    "runtime.o",
 ];
 
 pub struct BundledLinker {
@@ -54,15 +53,15 @@ impl BundledLinker {
                 "-z",
                 "noexecstack",
                 "--eh-frame-hdr",
+                "--gc-sections",
             ])
-            .args(["crt1.o", "crti.o", "crtbegin.o", "startup.o"]);
+            .args(["crt1.o", "crti.o", "crtbegin.o", "runtime.o"]);
         // The input object must precede the static libraries in the link.
         link_bundled_object(
             command,
             object,
             &[
                 "--start-group",
-                "libxb_runtime.a",
                 "libunwind.a",
                 "libc.a",
                 "--end-group",

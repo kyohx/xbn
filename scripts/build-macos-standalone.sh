@@ -25,9 +25,9 @@ output_dir="$target_dir/standalone"
 mkdir -p "$output_dir"
 bundle=$(mktemp -d "$output_dir/.macos-bundle.XXXXXXXX")
 trap 'rm -rf "$bundle"' EXIT
-runtime="$target_dir/$host/release/libxb_runtime.a"
+runtime="$target_dir/$host/distribution-runtime/libxb_runtime.a"
 runtime_build=$(cargo rustc --locked --target-dir "$target_dir" --target "$host" \
-    --release -p xb-runtime -- --print native-static-libs 2>&1) || {
+    --profile distribution-runtime -p xb-runtime -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
 }
