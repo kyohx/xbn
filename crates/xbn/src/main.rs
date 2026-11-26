@@ -5,6 +5,8 @@ mod project;
 mod standalone;
 #[cfg(target_os = "macos")]
 mod standalone_macos;
+#[cfg(xbn_windows_bundle)]
+mod standalone_windows;
 mod testing;
 
 use std::env;
@@ -15,8 +17,10 @@ use std::process::ExitCode;
 use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
+const OBJECT_EXTENSION: &str = if cfg!(windows) { "obj" } else { "o" };
+const EXECUTABLE_EXTENSION: &str = if cfg!(windows) { "exe" } else { "" };
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>] (Linux・macOS)\n        xbn build --emit=obj <入力.xbn> [-o <出力.o>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
+const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>]\n        xbn build --emit=obj <入力.xbn> [-o <オブジェクトファイル>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -73,7 +77,7 @@ fn build(args: &[OsString]) -> Result<(), String> {
     let (input, output, emit_object) = match args {
         [command, emit, input] if command == "build" && emit == "--emit=obj" => {
             let input = Path::new(input);
-            (input, input.with_extension("o"), true)
+            (input, input.with_extension(OBJECT_EXTENSION), true)
         }
         [command, emit, input, option, output]
             if command == "build" && emit == "--emit=obj" && option == "-o" =>
@@ -82,7 +86,7 @@ fn build(args: &[OsString]) -> Result<(), String> {
         }
         [command, input] if command == "build" && input != "--emit=obj" => {
             let input = Path::new(input);
-            (input, input.with_extension(""), false)
+            (input, input.with_extension(EXECUTABLE_EXTENSION), false)
         }
         [command, input, option, output] if command == "build" && option == "-o" => {
             (Path::new(input), PathBuf::from(output), false)

@@ -16,11 +16,11 @@ xbn build examples/hello.xbn -o ./hello
 ./hello
 ```
 
-[最小サンプル](../examples/hello.xbn)の出力は `30` です。`-o` を省くと、入力と同じディレクトリに拡張子を除いた名前で保存します。
+[最小サンプル](../examples/hello.xbn)の出力は `30` です。`-o` を省くと、入力と同じディレクトリに保存します。既定のファイル名は Linux と macOS では `hello`、Windows では `hello.exe` です。
 
 ## オブジェクトファイルを生成する
 
-`xbn build --emit=obj` は、Linux GNU では ELF、macOS では Mach-O のオブジェクトファイルを生成します。`-o` を省くと、入力の拡張子を `.o` に変えた名前で保存します。
+`xbn build --emit=obj` は、Linux GNU では ELF、macOS では Mach-O、Windows x86-64 では COFF のオブジェクトファイルを生成します。`-o` を省くと、入力の拡張子を `.o` に変えた名前で保存します。Windows の既定の拡張子は `.obj` です。
 
 ```sh
 xbn build --emit=obj examples/hello.xbn -o ./hello.o
@@ -45,7 +45,7 @@ xbn fmt examples/hello.xbn
 xbn run examples/hello.xbn
 ```
 
-ファイル名の後に渡した引数は `env.args()` で取得できます。`run` と `test` は通常、内蔵リンカとランタイムを使います。 [ビルド手順](BUILD.md#配布用ビルド)
+ファイル名の後に渡した引数は `env.args()` で取得できます。配布版では、`run` と `test` は通常、内蔵リンカとランタイムを使います。[ビルド手順](BUILD.md#開発用ビルド)
 
 ## XBN のテストを実行する
 
