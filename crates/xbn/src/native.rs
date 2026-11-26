@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 use std::cell::OnceCell;
 use std::env;
 use std::ffi::OsString;
@@ -19,8 +19,10 @@ use crate::{
 use crate::standalone::BundledLinker;
 #[cfg(target_os = "macos")]
 use crate::standalone_macos::BundledLinker;
+#[cfg(xbn_windows_bundle)]
+use crate::standalone_windows::BundledLinker;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> Result<(), String> {
     let linker = BundledLinker::open()?.ok_or(
         "内蔵リンカが見つかりません。配布用ビルドの手順は docs/BUILD.md を参照してください",
@@ -28,7 +30,12 @@ pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> R
     build_bundled(&linker, project, hir, output)
 }
 
-#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[cfg(all(
+    windows,
+    target_arch = "x86_64",
+    target_env = "msvc",
+    not(xbn_windows_bundle)
+))]
 pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> Result<(), String> {
     let object = compile(project, hir)?;
     stage_executable(output, |staged, executable| {
@@ -51,7 +58,7 @@ pub fn build_executable(
     Err("実行ファイルの生成は Linux、macOS、Windows x86-64 (MSVC) に対応しています".into())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 fn build_bundled(
     linker: &BundledLinker,
     project: &Project,
@@ -60,7 +67,7 @@ fn build_bundled(
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let object = crate::compile_with(project, hir, xb_backend::emit_standalone_object)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let object = compile(project, hir)?;
     linker.link(&object, output)
 }
@@ -91,7 +98,7 @@ pub fn link_bundled_object(
     target_os = "macos",
     all(windows, target_arch = "x86_64", target_env = "msvc"),
 ))]
-fn stage_executable(
+pub(super) fn stage_executable(
     output: &Path,
     link: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -114,7 +121,7 @@ fn stage_executable(
     })
 }
 
-fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes)
         .map_err(|error| format!("{}: オブジェクトを書き込めません: {error}", path.display()))
 }
@@ -147,7 +154,7 @@ fn exit_code(status: ExitStatus) -> ExitCode {
 
 pub struct NativeProgram {
     directory: TemporaryDirectory,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
     bundled: OnceCell<Result<Option<BundledLinker>, String>>,
 }
 
@@ -155,14 +162,14 @@ impl NativeProgram {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             directory: TemporaryDirectory::new(&env::temp_dir())?,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
             bundled: OnceCell::new(),
         })
     }
 
     pub fn build(&self, project: &Project, program: &HirProgram) -> Result<(), String> {
         // An explicit runtime path selects the external linker.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
         if env::var_os("XBN_RUNTIME").is_none() {
             let bundled = self.bundled.get_or_init(BundledLinker::open);
             if let Some(linker) = bundled.as_ref().map_err(Clone::clone)? {
@@ -325,7 +332,7 @@ fn external_linker(
     Ok(("link.exe", command))
 }
 
-fn check_link_result(output: std::process::Output) -> Result<(), String> {
+pub(super) fn check_link_result(output: std::process::Output) -> Result<(), String> {
     if !output.status.success() {
         return Err(format!(
             "実行ファイルをリンクできません: {}\n{}{}",

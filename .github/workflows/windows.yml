@@ -10,7 +10,7 @@ jobs:
   windows:
     name: Windows x86-64 (MSVC) tests
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: '0'
     steps:
@@ -23,3 +23,23 @@ jobs:
         run: cargo build --locked --release --target x86_64-pc-windows-msvc -p xbn -p xb-runtime --features xb-runtime/track-allocations
       - name: Run native smoke tests
         run: ./tests/windows-smoke.ps1 -Xbn ./target/x86_64-pc-windows-msvc/release/xbn.exe
+      - name: Set up MinGW-w64 for the bundled runtime
+        id: mingw
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lld
+      - name: Package standalone compiler
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
+        run: |
+          $env:Path = "$env:MSYS_ROOT\ucrt64\bin;$env:Path"
+          rustup target add x86_64-pc-windows-gnu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/build-windows-standalone.py
+      - name: Test standalone compiler without development tools on PATH
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
+          ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe

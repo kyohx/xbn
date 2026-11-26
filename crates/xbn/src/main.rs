@@ -5,6 +5,8 @@ mod project;
 mod standalone;
 #[cfg(target_os = "macos")]
 mod standalone_macos;
+#[cfg(xbn_windows_bundle)]
+mod standalone_windows;
 mod testing;
 
 use std::env;

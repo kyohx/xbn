@@ -6,7 +6,7 @@ Rust 1.100.0 と C ツールチェーンを使います。対象は Linux GNU �
 
 ## 配布用ビルド
 
-Linux と macOS で配布する `xbn` にはリンカとランタイムを組み込みます。生成先は `target/standalone/xbn` です。Windows では開発用ビルドを使います。
+各 OS で配布する `xbn` にはリンカとランタイムを組み込みます。生成先は `target/standalone/xbn` です。Windows での生成先は `target/standalone/xbn.exe` です。
 
 配布先で `xbn build`、`xbn run`、`xbn test` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。
 
@@ -33,6 +33,18 @@ sh scripts/build-macos-standalone.sh
 ```
 
 配布先は同じ CPU の Mac です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
+
+### Windows x86-64
+
+ビルド環境に x86-64 MSVC の Rust、Visual Studio Build Tools、Windows SDK、Python 3 を用意します。MSYS2 の UCRT64 環境で `mingw-w64-ucrt-x86_64-gcc` と `mingw-w64-ucrt-x86_64-lld` をインストールします。UCRT64 の `bin` を PowerShell の PATH の先頭に追加します。
+
+```powershell
+rustup target add x86_64-pc-windows-gnu
+python scripts/build-windows-standalone.py
+.\target\standalone\xbn.exe build examples/hello.xbn
+```
+
+配布するファイルは `xbn.exe` です。リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用側では Visual Studio Build Tools や Windows SDK のインストールは不要です。
 
 ## 開発用ビルド
 

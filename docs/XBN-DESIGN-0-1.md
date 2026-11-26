@@ -26,7 +26,7 @@
 
 収集件数を表示し、各テストプロセスの終了ステータスで成否を判定する。ファイルごとに成功・失敗・エラーと進捗率を表示し、最後に失敗時の出力と集計結果を表示する。失敗、コンパイルエラー、テスト0件のいずれかなら `xbn test` は終了コード `1` を返す。
 
-Linux・macOS の配布版で `XBN_RUNTIME` が未設定の場合、`xbn run` と `xbn test` は内蔵リンカとランタイムを使う。`xbn test` は展開したファイルをテストファイル間で再利用する。開発用ビルドや `XBN_RUNTIME` を指定した場合は外部リンカを使う。外部リンクでは、Linux・macOS は `cc` で `libxb_runtime.a` を、Windows x86-64 は `link.exe` で `xb_runtime.lib` をリンクする。ランタイムは `XBN_RUNTIME` に指定したパスか、コンパイラと同じディレクトリから読み込む。
+配布版で `XBN_RUNTIME` が未設定の場合、`xbn run` と `xbn test` は内蔵リンカとランタイムを使う。`xbn test` は展開したファイルをテストファイル間で再利用する。開発用ビルドや `XBN_RUNTIME` を指定した場合は外部リンカを使う。外部リンクでは、Linux・macOS は `cc` で `libxb_runtime.a` を、Windows x86-64 は `link.exe` で `xb_runtime.lib` をリンクする。ランタイムは `XBN_RUNTIME` に指定したパスか、コンパイラと同じディレクトリから読み込む。
 
 `--quiet` を指定すると収集件数と実行中の進捗を省き、失敗の診断と最終集計だけを表示する。
 
@@ -162,7 +162,7 @@ Linux と macOS では、`xbn build main.xbn` は入力と同じディレクト�
 
 - **Linux**では、現行の GNU ターゲットを起点に、開発パッケージなしでリンクするための入力と、生成物が動く最小 glibc バージョンを確認する。必要な入力の配布が難しい場合は、musl の静的リンクを比較する。
 - **macOS** では、Xcode と Command Line Tools がない環境で、`libSystem`、`Security`、`CoreFoundation` にリンクする方法を確認する。Apple Silicon では生成した実行ファイルの署名と起動を確認する。
-- **Windows x86-64** の開発用ビルドでは、MSVC の `link.exe` と Windows SDK で PE 実行ファイルを作る。[Windows CI](../.github/workflows/windows.yml) で生成物の起動、`run`、`test` を検証する。単一ファイルでの配布に必要な C ランタイムとインポートライブラリの用意は引き続き検討する。
+- **Windows x86-64** の開発用ビルドでは、MSVC の `link.exe` と Windows SDK で PE 実行ファイルを作る。[Windows CI](../.github/workflows/windows.yml) で生成物の起動、`run`、`test` を検証する。配布版には LLVM LLD と Windows GNU 向けのランタイムを組み込む。MinGW-w64 の起動コードとインポートライブラリも同梱し、配布先では Windows SDK を使わずにリンクする。
 
 試作では、開発ツールがない環境で [Hello World](../examples/hello.xbn) と [HTTPS クライアント](../tests/fixtures/smoke/m9/http-client.xbn) をビルドして実行する。前者で起動を確認し、後者で標準ライブラリと OS の証明書ストアを使う経路を確認する。 HTTPS の試験用サーバーと証明書は、第11.4節の条件に沿って用意する。
 
