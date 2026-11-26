@@ -26,17 +26,17 @@ CLI の処理は [`crates/xbn/src/main.rs`](crates/xbn/src/main.rs) からたど
 
 ## 開発と検証
 
-リポジトリのルートで実行します。Rust のバージョンは [`rust-toolchain.toml`](rust-toolchain.toml) で固定しています。
+開発環境は macOS を前提とします。以下のコマンドはリポジトリのルートで実行します。Rust のバージョンは [`rust-toolchain.toml`](rust-toolchain.toml) で固定しています。
 
 ```sh
 cargo test --workspace --locked
 cargo run --locked -p xbn -- check examples/hello.xbn
+sh tests/smoke.sh
 ```
 
 `check` は構文と型を検査し、成功時は何も出力しません。スモークテストの入力は [`tests/fixtures/smoke`](tests/fixtures/smoke)、期待する出力や診断は [`tests/`](tests) のスクリプトを参照してください。
 
-- macOS では `sh tests/smoke.sh` を実行します。
-- Linux ARM64 では `docker compose run --rm -T test` を実行します。x86-64 向けはコマンドの先頭に `XBN_TEST_ARCH=amd64` を付けます。
-- Windows x86-64 では [Windows CI](.github/workflows/windows.yml) を手動実行できます。
+- Linux ARM64 向けの検証は `docker compose run --rm -T test` を使います。x86-64 向けはコマンドの先頭に `XBN_TEST_ARCH=amd64` を付けます。
+- Windows x86-64 向けの検証は [Windows CI](.github/workflows/windows.yml) を手動実行できます。
 
 開発版の `run` と `test` を使うときは、`xbn` と `xb-runtime` をビルドします。外部リンカの要件と配布版の作り方は [ビルド手順](docs/BUILD.md)を参照してください。
