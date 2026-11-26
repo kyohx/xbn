@@ -1,0 +1,42 @@
+# AGENTS.md
+
+XBN は、X-BASIC を参考にした静的型付け言語です。このリポジトリは Rust 製のコンパイラ `xbn` とランタイムを含みます。コンパイラは `.xbn` ソースを Cranelift でネイティブコードに変換します。[README](README.md)
+
+## 実装の入口
+
+CLI の処理は [`crates/xbn/src/main.rs`](crates/xbn/src/main.rs) からたどれます。ローカルモジュールの読み込みは [`project.rs`](crates/xbn/src/project.rs)、実行ファイルのリンクは [`native.rs`](crates/xbn/src/native.rs) を確認してください。
+
+| ディレクトリ | 役割 |
+| --- | --- |
+| [`crates/syntax`](crates/syntax) | 字句・構文解析で構文木（AST）を作る |
+| [`crates/semantic`](crates/semantic) | 名前解決・型検査を行い、型付きの中間表現（HIR）を作る |
+| [`crates/middle`](crates/middle) | HIR を制御フローと後始末を明示した中間表現（MIR）に変換する |
+| [`crates/backend`](crates/backend) | MIR から Cranelift でオブジェクトファイルを生成する |
+| [`crates/runtime`](crates/runtime) | 実行ファイルにリンクするランタイムを実装する |
+| [`crates/abi`](crates/abi) | コンパイラとランタイムが共有する定義を持つ |
+
+構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/collections/standard)を照合してください。
+
+## 仕様の参照先
+
+- 構文、型、評価順序は [言語仕様](docs/XBN-LANGUAGE-SPEC.md)を参照してください。
+- 標準関数は [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md)、例外型と発生条件は [例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)を参照してください。
+- CLI の引数と動作は [CLI ガイド](docs/CLI.md)を参照してください。
+- 内部 ABI や参照カウントの設計は [v0.1 の実装設計書](docs/XBN-DESIGN-0-1.md)を参照してください。[v0.2 の機能設計案](docs/XBN-DESIGN-0-2.md)は将来の変更案です。
+
+## 開発と検証
+
+リポジトリのルートで実行します。Rust のバージョンは [`rust-toolchain.toml`](rust-toolchain.toml) で固定しています。
+
+```sh
+cargo test --workspace --locked
+cargo run --locked -p xbn -- check examples/hello.xbn
+```
+
+`check` は構文と型を検査し、成功時は何も出力しません。スモークテストの入力は [`tests/fixtures/smoke`](tests/fixtures/smoke)、期待する出力や診断は [`tests/`](tests) のスクリプトを参照してください。
+
+- macOS では `sh tests/smoke.sh` を実行します。
+- Linux ARM64 では `docker compose run --rm -T test` を実行します。x86-64 向けはコマンドの先頭に `XBN_TEST_ARCH=amd64` を付けます。
+- Windows x86-64 では [Windows CI](.github/workflows/windows.yml) を手動実行できます。
+
+開発版の `run` と `test` を使うときは、`xbn` と `xb-runtime` をビルドします。外部リンカの要件と配布版の作り方は [ビルド手順](docs/BUILD.md)を参照してください。
