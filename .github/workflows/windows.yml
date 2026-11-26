@@ -1,0 +1,25 @@
+name: Windows CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86-64 (MSVC) tests
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run workspace tests
+        run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
+      - name: Build the compiler and runtime
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p xbn -p xb-runtime --features xb-runtime/track-allocations
+      - name: Run native smoke tests
+        run: ./tests/windows-smoke.ps1 -Xbn ./target/x86_64-pc-windows-msvc/release/xbn.exe

@@ -11,3 +11,6 @@ xb-syntax = { path = "../syntax" }
 xb-semantic = { path = "../semantic" }
 xb-middle = { path = "../middle" }
 xb-backend = { path = "../backend" }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+find-msvc-tools = "0.1.15"

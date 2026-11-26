@@ -17,6 +17,7 @@ use xb_middle::{
 type BackendResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 const EXIT_OK: i64 = 0;
+const WINDOWS_X64_TARGET: &str = "x86_64-pc-windows-msvc";
 
 /// Emits a relocatable object for the compiler's operating system and architecture.
 pub fn emit_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
@@ -29,16 +30,35 @@ pub fn emit_standalone_object(program: &MirProgram) -> BackendResult<Vec<u8>> {
 }
 
 fn emit_with_entry(program: &MirProgram, entry_symbol: &str) -> BackendResult<Vec<u8>> {
-    let (target, macos_minimum) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", None),
-        ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", None),
+    let (target, macos_minimum) = match (
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(target_env = "msvc"),
+    ) {
+        ("linux", "x86_64", _) => ("x86_64-unknown-linux-gnu", None),
+        ("linux", "aarch64", _) => ("aarch64-unknown-linux-gnu", None),
         // These are the minimum deployment targets of the Rust runtime targets.
-        ("macos", "x86_64") => ("x86_64-apple-darwin", Some((10, 12))),
-        ("macos", "aarch64") => ("aarch64-apple-darwin", Some((11, 0))),
-        (os, arch) => return Err(format!("未対応のプラットフォームです: {os}/{arch}").into()),
+        ("macos", "x86_64", _) => ("x86_64-apple-darwin", Some((10, 12))),
+        ("macos", "aarch64", _) => ("aarch64-apple-darwin", Some((11, 0))),
+        ("windows", "x86_64", true) => (WINDOWS_X64_TARGET, None),
+        (os, arch, _) => return Err(format!("未対応のプラットフォームです: {os}/{arch}").into()),
     };
+    emit_for_target(program, entry_symbol, target, macos_minimum)
+}
+
+fn emit_for_target(
+    program: &MirProgram,
+    entry_symbol: &str,
+    target: &str,
+    macos_minimum: Option<(u32, u32)>,
+) -> BackendResult<Vec<u8>> {
     let mut flags = settings::builder();
     flags.set("is_pic", "true")?;
+    if target == WINDOWS_X64_TARGET {
+        // Touch each guard page when a frame spans multiple Windows stack pages.
+        flags.set("enable_probestack", "true")?;
+        flags.set("probestack_strategy", "inline")?;
+    }
     let triple = target
         .parse()
         .map_err(|error| format!("ターゲット {target} を解釈できません: {error}"))?;
@@ -707,10 +727,10 @@ mod tests {
         let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
 
-        let format = if cfg!(target_os = "macos") {
-            object::BinaryFormat::MachO
-        } else {
-            object::BinaryFormat::Elf
+        let format = match std::env::consts::OS {
+            "macos" => object::BinaryFormat::MachO,
+            "windows" => object::BinaryFormat::Coff,
+            _ => object::BinaryFormat::Elf,
         };
         assert_eq!(file.format(), format);
         assert_eq!(file.kind(), object::ObjectKind::Relocatable);
@@ -740,6 +760,32 @@ mod tests {
                 .unwrap();
             assert_eq!(symbol.is_undefined(), undefined);
         }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn emits_windows_coff_for_functions_with_values_and_runtime_calls() {
+        let source = "
+func make_array(a: int, b: int, c: int, d: int, e: int) -> int[]
+    return [a, b, c, d, e]
+endfunc
+
+func main()
+    let call = make_array
+    let values = call(1, 2, 3, 4, 5)
+    print(values[4])
+endfunc";
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes =
+            emit_for_target(&xb_middle::lower(&hir), "main", WINDOWS_X64_TARGET, None).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+        assert!(file.symbols().any(|symbol| {
+            symbol.name().ok() == Some("xb_report_runtime_error") && symbol.is_undefined()
+        }));
     }
 
     #[test]

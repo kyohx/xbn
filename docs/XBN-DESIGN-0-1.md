@@ -1,8 +1,8 @@
-# XBN 処理系実装設計書 v0.1.22（ベータ）
+# XBN 処理系実装設計書 v0.1.23（ベータ）
 
-現行のベータ版は v0.1.22。この設計書は処理系の構成、実装の経緯、v0.1.*（ベータ版）の配布要件を扱う。残る作業と M10 の完了条件は第4章を参照する。M1〜M9 の実装と検証は第5章と第7〜11章に記す。
+現行のベータ版は v0.1.23。この設計書は処理系の構成、実装の経緯、v0.1.*（ベータ版）の配布要件を扱う。残る作業と M10 の完了条件は第4章を参照する。M1〜M9 の実装と検証は第5章と第7〜11章に記す。
 
-言語と API の動作は、[言語仕様 v0.1.22](XBN-LANGUAGE-SPEC.md) と [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) を参照する。
+言語と API の動作は、[言語仕様 v0.1.23](XBN-LANGUAGE-SPEC.md) と [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) を参照する。
 
 ## 1. ビルド・開発支援
 
@@ -26,11 +26,11 @@
 
 収集件数を表示し、各テストプロセスの終了ステータスで成否を判定する。ファイルごとに成功・失敗・エラーと進捗率を表示し、最後に失敗時の出力と集計結果を表示する。失敗、コンパイルエラー、テスト0件のいずれかなら `xbn test` は終了コード `1` を返す。
 
-配布用の `xbn run` と `xbn test` は、`XBN_RUNTIME` が未設定なら内蔵リンカとランタイムを使う。`xbn test` は展開したファイルをテストファイル間で再利用する。開発用ビルドや `XBN_RUNTIME` を指定した場合は `cc` でリンクする。外部リンクでは、環境変数に指定したパスか、実行中の `xbn` と同じディレクトリの `libxb_runtime.a` を読み込む。
+Linux・macOS の配布版で `XBN_RUNTIME` が未設定の場合、`xbn run` と `xbn test` は内蔵リンカとランタイムを使う。`xbn test` は展開したファイルをテストファイル間で再利用する。開発用ビルドや `XBN_RUNTIME` を指定した場合は外部リンカを使う。外部リンクでは、Linux・macOS は `cc` で `libxb_runtime.a` を、Windows x86-64 は `link.exe` で `xb_runtime.lib` をリンクする。ランタイムは `XBN_RUNTIME` に指定したパスか、コンパイラと同じディレクトリから読み込む。
 
 `--quiet` を指定すると収集件数と実行中の進捗を省き、失敗の診断と最終集計だけを表示する。
 
-Linux・macOS 向けの配布版では `xbn build <入力.xbn> [-o <実行ファイル>]` でホスト向けの実行ファイルを生成する。`-o` を省略すると、入力と同じディレクトリに拡張子を除いた名前で保存する。`--emit=obj` は引き続きオブジェクトを生成する。
+`xbn build <入力.xbn> [-o <実行ファイル>]` はホスト向けの実行ファイルを生成する。`-o` を省略すると、入力と同じディレクトリに保存する。Linux と macOS の既定の出力名には拡張子がなく、Windows では `.exe` を付ける。`--emit=obj` はオブジェクトを生成する。
 
 リリースビルドで生成したプログラムでも、未捕捉例外の診断には発生位置と呼び出し履歴を含める。
 
@@ -53,7 +53,7 @@ v0.1.*（ベータ版）では `xbn` だけで実行ファイルを生成でき�
 | Windows | COFF オブジェクト → PE 実行ファイル | `main.exe` |
 | macOS | Mach-O | `main` |
 
-現行のベータ版では、`xbn build --emit=obj` が Linux GNU 向けに ELF、macOS 向けに Mach-O の再配置可能オブジェクトを生成する。CPU は `xbn` をビルドした環境と同じ ARM64 または x86-64 で、同じ OS・CPU 向けのランタイムを外部の `cc` でリンクする。GitHub Actions の `macOS CI` を手動実行すると、Apple Silicon と Intel の両方で [ネイティブスモークテスト](../tests/smoke.sh) を実行する。
+`xbn build --emit=obj` は再配置可能オブジェクトを生成する。形式は Linux GNU が ELF、macOS が Mach-O、Windows x86-64（MSVC）が COFF。外部リンカは同じ OS・CPU 向けのランタイムをリンクする。macOS CI と Windows CI は GitHub Actions から手動で実行する。
 
 ### 2.2 リンカとランタイムの組み込み
 
@@ -154,7 +154,7 @@ M1〜M4 は、第1〜2段階の範囲から整数プログラムを選び、処�
 
 M10 では、Linux・macOS・Windows の対応環境で、配布した `xbn` 単体からホスト向け実行ファイルを生成できるようにする。`xbn build`、`xbn run`、`xbn test` は第2.2節のリンク経路を共有する。
 
-Linux と macOS では、`xbn build main.xbn` は入力と同じディレクトリに `main` を生成する。`-o` で出力先を指定できる。`--emit=obj` はオブジェクトを出力する。Windows では `main.exe` と COFF の出力を計画する。
+Linux と macOS では、`xbn build main.xbn` は入力と同じディレクトリに `main` を生成する。Windows x86-64 の開発用ビルドでは `main.exe` を生成し、`--emit=obj` で COFF を出力する。
 
 #### 実装順と OS ごとの検証
 
@@ -162,7 +162,7 @@ Linux と macOS では、`xbn build main.xbn` は入力と同じディレクト�
 
 - **Linux**では、現行の GNU ターゲットを起点に、開発パッケージなしでリンクするための入力と、生成物が動く最小 glibc バージョンを確認する。必要な入力の配布が難しい場合は、musl の静的リンクを比較する。
 - **macOS** では、Xcode と Command Line Tools がない環境で、`libSystem`、`Security`、`CoreFoundation` にリンクする方法を確認する。Apple Silicon では生成した実行ファイルの署名と起動を確認する。
-- **Windows** では、最初の候補を x86-64 とし、COFF 出力から PE 実行ファイルの起動までを通す。MSVC 系と MinGW 系は、Windows SDK や Visual Studio がない環境で、C ランタイムとインポートライブラリをどう用意できるかで比較する。
+- **Windows x86-64** の開発用ビルドでは、MSVC の `link.exe` と Windows SDK で PE 実行ファイルを作る。[Windows CI](../.github/workflows/windows.yml) で生成物の起動、`run`、`test` を検証する。単一ファイルでの配布に必要な C ランタイムとインポートライブラリの用意は引き続き検討する。
 
 試作では、開発ツールがない環境で [Hello World](../examples/hello.xbn) と [HTTPS クライアント](../tests/fixtures/smoke/m9/http-client.xbn) をビルドして実行する。前者で起動を確認し、後者で標準ライブラリと OS の証明書ストアを使う経路を確認する。 HTTPS の試験用サーバーと証明書は、第11.4節の条件に沿って用意する。
 
@@ -324,7 +324,7 @@ cc target/hello.o target/debug/libxb_runtime.a -lgcc_s -lutil -lrt -lpthread -lm
 
 - **配布対象**として、OS ごとの CPU と最小 OS バージョンを決める。
 - **リンク方式**として、リンカの製品・バージョン・組み込み方式と、埋め込みランタイムの形式を決める。リンカ、起動用オブジェクト、OS ライブラリのリンク用ファイルは配布条件を確認する。
-- **CLI** では、Windows 向けの `xbn build` の出力規則を確定する。
+- **CLI** では、Windows 向けの出力名に実行ファイルなら `.exe`、オブジェクトなら `.obj` を付ける。`-o` を指定した場合は指定名を使う。
 
 ## 7. 制御構文の実装（M5）
 
