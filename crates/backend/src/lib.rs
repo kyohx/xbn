@@ -111,7 +111,7 @@ fn emit_with_entry(program: &MirProgram, entry_symbol: &str) -> BackendResult<Ve
         globals.push(id);
     }
 
-    let entry_sig = status_signature(&module, 0, false);
+    let entry_sig = status_signature(&module, 0);
     let check_allocations = if program
         .functions
         .iter()
@@ -212,15 +212,8 @@ fn emit_with_entry(program: &MirProgram, entry_symbol: &str) -> BackendResult<Ve
 
 const GLOBAL_INITIALIZED: i32 = 8;
 
-fn status_signature(
-    module: &ObjectModule,
-    parameter_count: usize,
-    returns_value: bool,
-) -> Signature {
+fn status_signature(module: &ObjectModule, parameter_count: usize) -> Signature {
     let mut signature = module.make_signature();
-    if returns_value {
-        signature.params.push(AbiParam::new(types::I64));
-    }
     signature
         .params
         .extend((0..parameter_count).map(|_| AbiParam::new(types::I64)));
@@ -233,7 +226,11 @@ fn language_signature(
     parameter_count: usize,
     returns_value: bool,
 ) -> Signature {
-    status_signature(module, parameter_count + 1, returns_value)
+    let mut signature = status_signature(module, parameter_count + 1);
+    if returns_value {
+        signature.returns.push(AbiParam::new(types::I64));
+    }
+    signature
 }
 
 struct RuntimeIds {
@@ -279,7 +276,6 @@ fn define_body(
     builder.append_block_params_for_function_params(blocks[0]);
     builder.switch_to_block(blocks[0]);
     let mut params = builder.block_params(blocks[0]).to_vec().into_iter();
-    let result_address = program.returns_value.then(|| params.next().unwrap());
     let transfer = params
         .next()
         .expect("language function has a transfer pointer");
@@ -545,29 +541,23 @@ fn define_body(
                 failure,
                 returns_value,
             } => {
-                let mut arguments = Vec::with_capacity(args.len() + usize::from(returns_value));
-                let result_slot =
-                    (returns_value || matches!(target, CallTarget::Runtime(_))).then(|| {
-                        let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            8,
-                            3,
-                        ));
-                        arguments.push(builder.ins().stack_addr(types::I64, slot, 0));
-                        slot
-                    });
-                if !matches!(target, CallTarget::Runtime(_)) {
-                    arguments.push(transfer);
-                }
+                let mut arguments = Vec::with_capacity(args.len() + 1);
+                arguments.push(transfer);
                 arguments.extend(args.iter().map(|&id| read_value(&values, id)));
-                let call = match target {
+                let (call, result_slot) = match target {
                     CallTarget::Runtime(op) => {
                         let runtime = module.declare_function(
                             op.runtime_symbol(),
                             Linkage::Import,
-                            &status_signature(module, 5, false),
+                            &status_signature(module, 5),
                         )?;
                         let runtime = module.declare_func_in_func(runtime, builder.func);
+                        let result_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            8,
+                            3,
+                        ));
+                        let result_address = builder.ins().stack_addr(types::I64, result_slot, 0);
                         let slot = builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
                             (args.len().max(1) * 8) as u32,
@@ -583,13 +573,14 @@ fn define_body(
                         let argv = builder.ins().stack_addr(types::I64, slot, 0);
                         let argc = builder.ins().iconst(types::I64, args.len() as i64);
                         let op = builder.ins().iconst(types::I64, op as i64);
-                        builder
+                        let call = builder
                             .ins()
-                            .call(runtime, &[op, argv, argc, arguments[0], transfer])
+                            .call(runtime, &[op, argv, argc, result_address, transfer]);
+                        (call, Some(result_slot))
                     }
                     CallTarget::Direct(id) => {
                         let function = module.declare_func_in_func(functions[id.0], builder.func);
-                        builder.ins().call(function, &arguments)
+                        (builder.ins().call(function, &arguments), None)
                     }
                     CallTarget::Indirect(id) => {
                         let signature = builder.import_signature(language_signature(
@@ -597,41 +588,38 @@ fn define_body(
                             args.len(),
                             returns_value,
                         ));
-                        builder
-                            .ins()
-                            .call_indirect(signature, read_value(&values, id), &arguments)
+                        let call = builder.ins().call_indirect(
+                            signature,
+                            read_value(&values, id),
+                            &arguments,
+                        );
+                        (call, None)
                     }
                 };
                 let code = builder.inst_results(call)[0];
                 values[status.0] = Some(code);
-                if let Some(result) = result {
+                if let (Some(result), Some(result_slot)) = (result, result_slot) {
+                    // Load the C runtime's out parameter only after a successful call.
                     let success = builder.create_block();
                     builder
                         .ins()
                         .brif(code, blocks[failure.0], &[], success, &[]);
                     builder.switch_to_block(success);
-                    values[result.0] = Some(builder.ins().stack_load(
-                        types::I64,
-                        result_slot.unwrap(),
-                        0,
-                    ));
+                    values[result.0] = Some(builder.ins().stack_load(types::I64, result_slot, 0));
                     builder.ins().jump(blocks[next.0], &[]);
                 } else {
+                    if let Some(result) = result {
+                        values[result.0] = Some(builder.inst_results(call)[1]);
+                    }
                     builder
                         .ins()
                         .brif(code, blocks[failure.0], &[], blocks[next.0], &[]);
                 }
             }
             Terminator::Return(value) => {
-                if let Some(value) = value {
-                    builder.ins().store(
-                        MemFlags::new(),
-                        read_value(&values, value),
-                        result_address.unwrap(),
-                        0,
-                    );
-                }
-                return_status(&mut builder, EXIT_OK);
+                let status = builder.ins().iconst(types::I32, EXIT_OK);
+                let value = value.map(|id| read_value(&values, id));
+                return_from_language_function(&mut builder, program.returns_value, status, value);
             }
             Terminator::Signal => {
                 let call = builder.ins().call(pending_kind, &[transfer]);
@@ -641,7 +629,7 @@ fn define_body(
                     .iconst(types::I32, i64::from(EXCEPTION_SIGNAL));
                 let exit_status = builder.ins().iconst(types::I32, i64::from(EXIT_SIGNAL));
                 let status = builder.ins().select(kind, exception_status, exit_status);
-                builder.ins().return_(&[status]);
+                return_from_language_function(&mut builder, program.returns_value, status, None);
             }
             Terminator::Unreachable => {
                 builder.ins().trap(TrapCode::unwrap_user(1));
@@ -676,9 +664,19 @@ fn emit_location(
     }
 }
 
-fn return_status(builder: &mut FunctionBuilder, status: i64) {
-    let status = builder.ins().iconst(types::I32, status);
-    builder.ins().return_(&[status]);
+fn return_from_language_function(
+    builder: &mut FunctionBuilder,
+    returns_value: bool,
+    status: Value,
+    value: Option<Value>,
+) {
+    if returns_value {
+        // The caller uses the result only when the status is zero.
+        let value = value.unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+        builder.ins().return_(&[status, value]);
+    } else {
+        builder.ins().return_(&[status]);
+    }
 }
 
 fn int_condition(op: Comparison) -> IntCC {
