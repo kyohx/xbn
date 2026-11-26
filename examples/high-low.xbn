@@ -1,0 +1,37 @@
+import random
+
+func read_guess() -> int
+    while true
+        try
+            let guess = int(input("予想> "))
+            if 1 <= guess and guess <= 100 then
+                return guess
+            endif
+        catch e: ValueError
+        endtry
+        print("1〜100の整数を入力してください。")
+    endwhile
+endfunc
+
+func main()
+    let answer = random.int(1, 100)
+    let attempts = 0
+    print("ハイ＆ロー。1〜100の隠された数字を当ててください。")
+    try
+        while true
+            let guess = read_guess()
+            attempts = attempts + 1
+            if guess == answer then
+                print(f"正解！ {attempts}回で当たりました。")
+                return
+            endif
+            if guess < answer then
+                print("正解はもっと上です。")
+            else
+                print("正解はもっと下です。")
+            endif
+        endwhile
+    catch e: EOFError
+        print("ゲームを終了します。")
+    endtry
+endfunc

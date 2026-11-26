@@ -67,4 +67,4 @@ endfunc
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md) · [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
 - [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
 - [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
-- [挿入ソート](examples/insertion-sort.xbn) · [気象庁の天気予報 CLI](examples/weather.xbn)
+- [サンプル一覧と実行方法](examples/README.md)

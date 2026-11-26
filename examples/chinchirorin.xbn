@@ -1,0 +1,86 @@
+import random
+
+struct Role
+    points: int
+    name: string
+endstruct
+
+struct Score
+    wins: int
+    losses: int
+    draws: int
+endstruct
+
+' 点数が大きい役が勝つ。役が付かない出目は0点。
+func judge_roll(a: int, b: int, c: int) -> Role
+    if a == b and b == c then
+        if a == 1 then
+            return Role(15, "ピンゾロ")
+        endif
+        return Role(8 + a, f"ゾロ目（{a}）")
+    endif
+    if a == b then
+        return Role(c, f"{c}の目")
+    endif
+    if b == c then
+        return Role(a, f"{a}の目")
+    endif
+    if c == a then
+        return Role(b, f"{b}の目")
+    endif
+    ' 3個がすべて異なるとき、和で1・2・3と4・5・6を判定できる。
+    switch a + b + c
+        case 6
+            return Role(-1, "ヒフミ")
+        case 15
+            return Role(8, "シゴロ")
+        case else
+            return Role(0, "役なし")
+    endswitch
+endfunc
+
+func take_turn(player: string) -> int
+    for turn = 1 to 3
+        let a = random.int(1, 6)
+        let b = random.int(1, 6)
+        let c = random.int(1, 6)
+        let role = judge_roll(a, b, c)
+        print(f"{player}（{turn}投目）: {a}・{b}・{c} → {role.name}")
+        if role.points != 0 then
+            return role.points
+        endif
+    next
+    return 0
+endfunc
+
+func main()
+    let score = Score(0, 0, 0)
+    print("チンチロリン。コンピューターと3ラウンド対戦します。")
+    print("各手番は最大3投。強い順にピンゾロ、ゾロ目、シゴロ、1〜6の目、役なし、ヒフミです。")
+    try
+        for round = 1 to 3
+            print(f"ラウンド {round}")
+            if input("Enterで振る（/quitで終了）> ") == "/quit" then
+                return
+            endif
+            let player = take_turn("あなた")
+            let cpu = take_turn("コンピューター")
+            if player > cpu then
+                score.wins += 1
+                print("あなたの勝ち！")
+            else
+                if player < cpu then
+                    score.losses += 1
+                    print("コンピューターの勝ち。")
+                else
+                    score.draws += 1
+                    print("引き分け。")
+                endif
+            endif
+            print(f"スコア: あなた {score.wins} - {score.losses} コンピューター（引き分け {score.draws}）")
+        next
+        print(f"結果: {score.wins}勝 {score.losses}敗 {score.draws}分")
+    catch e: EOFError
+        print("ゲームを終了します。")
+    endtry
+endfunc

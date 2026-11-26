@@ -1,0 +1,32 @@
+import env
+import system
+
+const MAX_N = 47
+
+func fibonacci(n: int) -> int
+    if n < 2 then
+        return n
+    endif
+    return fibonacci(n - 1) + fibonacci(n - 2)
+endfunc
+
+func main()
+    let args = env.args()
+    try
+        if len(args) == 1 then
+            let n = int(args[0])
+            if 0 <= n and n <= MAX_N then
+                let start = system.monotonic_ns()
+                let result = fibonacci(n)
+                let elapsed = system.monotonic_ns() - start
+                print(f"F({n}) = {result}")
+                print(f"計算時間: {elapsed} ns")
+                return
+            endif
+        endif
+    catch e: ValueError
+    endtry
+    ' 再帰の呼び出し回数が増えすぎないよう、入力の上限を設ける。
+    print(f"使い方: xbn run examples/fibonacci.xbn -- <0〜{MAX_N}の整数>")
+    system.exit(1)
+endfunc

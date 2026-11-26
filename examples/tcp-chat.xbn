@@ -1,0 +1,117 @@
+import env
+import net
+import system
+
+const HOST = "127.0.0.1"
+const DEFAULT_PORT = 8765
+const MAX_MESSAGE_BYTES = 4096
+
+func receive_message(stream: net.TcpStream) -> string?
+    ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
+    let message = b""
+    while true
+        let chunk = net.tcp_read(stream, 1)
+        if len(chunk) == 0 then
+            if len(message) != 0 then
+                throw ValueError("メッセージが途中で途切れました。")
+            endif
+            return null
+        endif
+        if chunk[0] == 10 then
+            return decode(message)
+        endif
+        if len(message) >= MAX_MESSAGE_BYTES then
+            throw ValueError("受信したメッセージが長すぎます。")
+        endif
+        append(message, chunk[0])
+    endwhile
+endfunc
+
+func prompt_message() -> string
+    try
+        return input("あなた> ")
+    catch e: EOFError
+        return "/quit"
+    endtry
+endfunc
+
+func chat(stream: net.TcpStream, sends_first: bool)
+    try
+        let send_turn = sends_first
+        print("接続しました。クライアントから送信します。/quit で終了します。")
+        while true
+            if send_turn then
+                let message = prompt_message()
+                let data = encode(message)
+                if len(data) <= MAX_MESSAGE_BYTES then
+                    append(data, 10)
+                    net.tcp_write(stream, data)
+                    if message == "/quit" then
+                        return
+                    endif
+                    send_turn = false
+                else
+                    print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
+                endif
+            else
+                let message = receive_message(stream)
+                if message == null or message == "/quit" then
+                    print("相手がチャットを終了しました。")
+                    return
+                endif
+                print(f"相手> {message}")
+                send_turn = true
+            endif
+        endwhile
+    finally
+        net.tcp_close(stream)
+    endtry
+endfunc
+
+func accept_peer(port: int) -> net.TcpStream
+    let listener = net.tcp_listen(HOST, port)
+    try
+        print(f"{HOST}:{port} で接続を待っています。")
+        return net.tcp_accept(listener)
+    finally
+        net.tcp_close(listener)
+    endtry
+endfunc
+
+func main()
+    let args = env.args()
+    if len(args) < 1 or len(args) > 2 then
+        print("使い方: xbn run examples/tcp-chat.xbn -- <listen|connect> [ポート番号]")
+        system.exit(1)
+    endif
+    let mode = args[0]
+    if mode != "listen" and mode != "connect" then
+        print("listen または connect を指定してください。")
+        system.exit(1)
+    endif
+    let port = DEFAULT_PORT
+    try
+        if len(args) == 2 then
+            port = int(args[1])
+        endif
+        if port < 1 or 65535 < port then
+            throw ValueError("ポート番号が範囲外です。")
+        endif
+    catch e: ValueError
+        print("ポート番号は1〜65535の整数で指定してください。")
+        system.exit(1)
+    endtry
+    try
+        if mode == "listen" then
+            chat(accept_peer(port), false)
+        else
+            chat(net.tcp_connect(HOST, port), true)
+        endif
+    catch e: NetworkError
+        print("通信に失敗しました。接続先の起動とポート番号を確認してください。")
+        system.exit(1)
+    catch e: ValueError
+        print("メッセージを読み取れませんでした。")
+        system.exit(1)
+    endtry
+endfunc
