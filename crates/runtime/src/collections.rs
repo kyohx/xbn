@@ -318,6 +318,14 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
     }
     let receiver = unsafe { object_at(&args[0]) };
     match operation {
+        Operation::IsClosed => Ok(Word::from(match &*receiver.borrow() {
+            Object::Stream(stream) => stream.is_closed(),
+            Object::File(file) => file.is_none(),
+            Object::TcpStream(socket) => socket.is_none(),
+            Object::TcpListener(socket) => socket.is_none(),
+            Object::UdpSocket(socket) => socket.is_none(),
+            _ => return Err(VALUE_ERROR),
+        })),
         Operation::OptionalValue => {
             let receiver = receiver.borrow();
             if !matches!(*receiver, Object::Optional(_)) {

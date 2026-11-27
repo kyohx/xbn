@@ -1775,6 +1775,8 @@ mod tests {
             ("let a: int = 4\nlet a: int = 5", "重複", "a"),
             ("if 1 then\nendif", "bool", "1"),
             ("let a = false and 10", "bool", "10"),
+            ("print(is_closed())", "引数が1つ必要です", "is_closed()"),
+            ("print(is_closed(1))", "引数の型は `int` です", "1"),
             ("break", "ループ", "break"),
             ("for a = 1 to 2\na += 1\nnext", "読み取り専用", "a"),
             ("const a = 4\na = 5", "読み取り専用", "a"),

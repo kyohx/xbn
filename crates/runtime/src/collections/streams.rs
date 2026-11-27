@@ -30,6 +30,13 @@ pub(super) struct Stream {
     active: bool,
 }
 
+impl Stream {
+    pub(super) fn is_closed(&self) -> bool {
+        // The frame is also absent while the resume function is running.
+        !self.active && self.frame.is_none()
+    }
+}
+
 /// The compiler supplies a native resume function, static slot metadata and live arguments.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xb_stream_new(

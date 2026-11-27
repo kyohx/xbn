@@ -2,7 +2,7 @@
 
 v0.2.0 では参照カウントを補う循環回収を提案する。言語機能の追加案は、構造体メソッド・プロパティ・非公開フィールド、構造体が実装するインターフェース、名前付きの関数内関数。構造体は引き続き値型とし、クラスは導入予定なし。外部モジュールの静的ライブラリ、プロジェクト設定、診断の拡充、最適化も v0.2.0 で扱う。
 
-構文、API 名、初期設定値は v0.2.0 の案で、サンプルの出力は期待値を示す。現行の仕様と実装は [v0.1.25 言語仕様](XBN-LANGUAGE-SPEC.md) と [処理系実装設計書](XBN-DESIGN-0-1.md) を参照する。
+構文、API 名、初期設定値は v0.2.0 の案で、サンプルの出力は期待値を示す。現行の仕様と実装は [v0.1.26 言語仕様](XBN-LANGUAGE-SPEC.md) と [処理系実装設計書](XBN-DESIGN-0-1.md) を参照する。
 
 ## 1. 軽量 GC
 
@@ -271,15 +271,16 @@ team:XBN
 
 ### `with` の終了処理
 
-v0.2.0 では、利用者が定義した構造体を `with` でも使えるようにする。処理系が提供する `Closeable` の契約は、引数と戻り値のない `close()` とする。
+v0.2.0 では、利用者が定義した構造体を `with` と `is_closed()` で使えるようにする。処理系が提供する `Closeable` は、終了処理の `close()` と状態を返す `is_closed()` を定める。
 
 ```basic
 interface Closeable
     func close()
+    func is_closed() -> bool
 endinterface
 ```
 
-構造体は `implements Closeable` を宣言し、`pub func close()` を定義する。次の例ではファイルを閉じた後にメッセージを表示する。
+構造体は `implements Closeable` を宣言し、両方の公開メソッドを定義する。次の例ではファイルを閉じた後にメッセージを表示する。
 
 ```basic
 import files
@@ -296,6 +297,10 @@ struct LoggedFile implements Closeable
         files.close(self.handle)
         print(f"closed: {self.name}")
     endfunc
+
+    pub func is_closed() -> bool
+        return is_closed(self.handle)
+    endfunc
 endstruct
 
 func main()
@@ -307,7 +312,9 @@ endfunc
 
 構文と終了条件は [v0.1 の `with` の規則](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ) を適用する。束縛した名前は具体型を持ち、変数自体の再代入を禁止する。メソッドによるフィールド更新を許し、終了処理は更新後の値に対して実行する。
 
-`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` の `Closeable` への適合は処理系が定義する。対応する既存のクローズ操作を `close()` の実装として使う。
+`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` の `Closeable` への適合は処理系が定義する。既存のクローズ操作と状態問い合わせを、それぞれのメソッドの実装に使う。
+
+`is_closed(value)` は `Closeable` に適合する型では、その型の `is_closed()` を呼び出す。メソッドは状態だけを返し、資源を閉じたり進めたりしない。型引数に `T: Closeable` を指定した関数でも同じ書式を使える。ストリームの状態は [v0.1 の規則](XBN-STANDARD-LIBRARY.md#17-クローズ状態) に従う。
 
 型引数に `T: Closeable` を指定したジェネリック関数でも `with` を使える。具体型が決まった時点で `close()` の実装を解決し、`finally` から直接呼び出す。`close()` が例外を送出した場合も、`finally` の例外伝播規則に従う。
 
