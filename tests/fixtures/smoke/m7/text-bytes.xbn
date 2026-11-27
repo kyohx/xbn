@@ -1,10 +1,23 @@
 ' UTF-8 の文字数とバイト数、文字列の内容比較、バイト列の共有と反復を確認する。
+import string
+
 const EXPECTED = "A" + "😀B"
 
 func main()
-    let text = "A" + "\u{1F600}" + "B"
-    print(len(text), bytelen(text), charat(text, 1))
-    print(substr(text, 1, 2), text == "A😀B", text != "abc")
+    let text: str = "A" + "\u{1F600}" + "B"
+    print(string.len(text), string.bytelen(text), string.charat(text, 1))
+    print(string.substr(text, 1, 2), text == "A😀B", text != "abc")
+    print(string.len(""), string.substr(text, 3, 0) == "")
+    try
+        string.charat(text, 3)
+    catch e: IndexError
+        print("charat: IndexError")
+    endtry
+    try
+        string.substr(text, 2, 2)
+    catch e: IndexError
+        print("substr: IndexError")
+    endtry
     let raw = """\n"""
     print(raw == "\\n")
     let data = b"\x00\xFF\x80"

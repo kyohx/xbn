@@ -2,7 +2,7 @@
 xbn="$workdir/target/release/xbn"
 suite="$workdir/runner-suite"
 mkdir -p "$suite/nested" "$suite/empty"
-test "$("$xbn" --version)" = 'XBN v0.1.23'
+test "$("$xbn" --version)" = 'XBN v0.1.24'
 
 cat > "$suite/test_state.xbn" <<'XBN'
 import env
@@ -33,7 +33,7 @@ cat > "$suite/nested/test_state.xbn" <<'XBN'
 import test
 import support
 
-func test_import() -> string
+func test_import() -> str
     test.assert_equal(support.value(20), 42)
     return "ignored"
 endfunc

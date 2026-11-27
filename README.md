@@ -2,7 +2,7 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.23 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は v0.1.24 のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
 
 ## CLI の使い方
 
@@ -21,7 +21,7 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 実行は `func main()` から始まります。次の例では、負の件数を `ValueError` として送出し、呼び出し元で捕捉します。
 
 ```basic
-func parse_count(text: string) -> int
+func parse_count(text: str) -> int
     let count = int(text)
     if count < 0 then
         throw ValueError("件数には0以上を指定してください")
@@ -42,11 +42,14 @@ endfunc
 
 ## 言語仕様の概要
 
+v0.1.24 へ移行するには、文字列の型注釈を `string` から `str` に書き換えます。
+`import string` を追加し、文字列に対する `len`、`bytelen`、`charat`、`substr` の呼び出しに `string.` を付けます。
+
 | 項目 | 概要 |
 | --- | --- |
 | 構文 | ソースファイルの拡張子は `.xbn`。文は原則として改行で区切ります。 |
 | 型と宣言 | `let` で変数、`const` でコンパイル時定数を宣言します。型注釈と型推論を使えます。 |
-| 基本型 | `int`、`float`、`bool`、`byte`、`string`、`bytes` を使えます。 |
+| 基本型 | `int`、`float`、`bool`、`byte`、`str`、`bytes` を使えます。 |
 | データ構造 | 配列、辞書、集合、構造体、列挙型、`T?` で表す Optional 型を使えます。 |
 | 関数 | 関数値、オーバーロード、デフォルト引数、ジェネリック関数を扱えます。 |
 | モジュール | `import 名前` でローカルの `名前.xbn` や標準モジュールを読み込みます。 |

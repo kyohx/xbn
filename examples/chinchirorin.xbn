@@ -2,7 +2,7 @@ import random
 
 struct Role
     points: int
-    name: string
+    name: str
 endstruct
 
 struct Score
@@ -39,7 +39,7 @@ func judge_roll(a: int, b: int, c: int) -> Role
     endswitch
 endfunc
 
-func take_turn(player: string) -> int
+func take_turn(player: str) -> int
     for turn = 1 to 3
         let a = random.int(1, 6)
         let b = random.int(1, 6)

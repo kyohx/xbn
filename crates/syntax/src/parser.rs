@@ -181,7 +181,7 @@ impl Parser<'_> {
             Type::Float
         } else if self.take(Kind::Bool) {
             Type::Bool
-        } else if self.take(Kind::String) {
+        } else if self.take(Kind::Str) {
             Type::String
         } else if self.take(Kind::Byte) {
             Type::Byte
@@ -283,7 +283,7 @@ impl Parser<'_> {
         let start = self.current().span;
         let kind = match self.current().kind {
             Kind::Let | Kind::Const => StmtKind::Declare(self.declaration()?),
-            Kind::Ident | Kind::Byte | Kind::LeftParen => {
+            Kind::Ident | Kind::Byte | Kind::Str | Kind::LeftParen => {
                 let expr = self.expression(0)?;
                 let operator = match self.current().kind {
                     Kind::PlusEqual => Some(BinaryOp::Add),
@@ -590,7 +590,7 @@ impl Parser<'_> {
                     ExprKind::String(value)
                 }
             }
-            Kind::Byte | Kind::Int | Kind::Float | Kind::Bool => {
+            Kind::Byte | Kind::Int | Kind::Float | Kind::Bool | Kind::Str => {
                 ExprKind::Name(self.member_name()?)
             }
             Kind::LeftBrace => {
@@ -748,7 +748,7 @@ impl Parser<'_> {
                 | Kind::Float
                 | Kind::Bool
                 | Kind::Byte
-                | Kind::String
+                | Kind::Str
                 | Kind::Bytes
                 | Kind::Null
                 | Kind::Set

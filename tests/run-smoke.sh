@@ -20,7 +20,7 @@ endfunc
 XBN
 
 cat > "$run_dir/source/support.xbn" <<'XBN'
-pub func label() -> string
+pub func label() -> str
     return "imported"
 endfunc
 XBN

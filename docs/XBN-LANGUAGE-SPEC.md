@@ -1,4 +1,4 @@
-# XBN 言語仕様 v0.1.23（ベータ）
+# XBN 言語仕様 v0.1.24（ベータ）
 
 XBN の構文、型、評価規則、例外処理を定める。利用できる API は [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) を参照。ベータ版の実装済み範囲と今後の計画は [処理系実装設計書](XBN-DESIGN-0-1.md) を参照。
 
@@ -45,7 +45,7 @@ endfunc
 
 識別子には ASCII 英字と `_` が使える。2文字目以降は ASCII 数字も使える。`count`、`_index`、`item2` は有効な識別子。
 
-組み込み型名 `int`、`float`、`bool`、`byte`、`string`、`bytes` は、ユーザー定義の変数・関数・型の宣言名として予約する。型注釈での使用、`int("10")` のような組み込み変換関数の呼び出し、`random.int(1, 6)` のような標準モジュールのメンバーの参照は許可する。`let int = 10` はコンパイルエラーとする。
+組み込み型名 `int`、`float`、`bool`、`byte`、`str`、`bytes` は、ユーザー定義の変数・関数・型の宣言名として予約する。型注釈での使用、`int("10")` のような組み込み変換関数の呼び出し、`random.int(1, 6)` のような標準モジュールのメンバーの参照は許可する。`let int = 10` はコンパイルエラーとする。
 
 ## 2. 宣言・型・変換
 
@@ -84,7 +84,7 @@ count += 1
 | `int` | 符号付き64ビット整数 |
 | `float` | IEEE 754 binary64（64ビット浮動小数点数） |
 | `bool` | 独立した真偽値型。`true` と `false` |
-| `string` | 不変の UTF-8 文字列。4バイト文字や絵文字を含められる |
+| `str` | 不変の UTF-8 文字列。4バイト文字や絵文字を含められる |
 | `byte` | 符号なし8ビット整数（0〜255） |
 | `bytes` | 可変長バイト列。UTF-8 として不正なバイト列も保持できる |
 
@@ -124,25 +124,25 @@ let too_big_hex = 0x8000000000000000  ' コンパイルエラー
 | --- | --- |
 | `let count = 10` | `int` |
 | `let rate = 0.5` | `float` |
-| `let name = "Alice"` | `string` |
+| `let name = "Alice"` | `str` |
 | `let active = true` | `bool` |
 | `let numbers = [1, 2, 3]` | `int[]` |
-| `let names = ["A", "B"]` | `string[]` |
-| `let scores = {"Alice": 90}` | `dict[string, int]` |
+| `let names = ["A", "B"]` | `str[]` |
+| `let scores = {"Alice": 90}` | `dict[str, int]` |
 | `let values = [1, 2.5, 3]` | `float[]`。整数の要素は `float` に変換する |
 
 配列の要素は単一の型に揃える。`[1, "ABC"]` のように互換性のない要素を混在させるとコンパイルエラーになる。空の配列・辞書・集合や `null` 単独の初期化式からは型を推論しない。次のように型を明示する。
 
 ```basic
 let numbers: int[] = []
-let scores: dict[string, int] = {}
-let names: set[string] = {}
+let scores: dict[str, int] = {}
+let names: set[str] = {}
 let result: int? = null
 ```
 
 ### 2.3 暗黙変換
 
-- `int → float` の暗黙変換を、混合数値演算や `float` への代入などで許可する。変換に伴う精度損失を許容する。`float → int`、数値と `string` の間、数値と `bool` の間には明示的な変換が必要。
+- `int → float` の暗黙変換を、混合数値演算や `float` への代入などで許可する。変換に伴う精度損失を許容する。`float → int`、数値と `str` の間、数値と `bool` の間には明示的な変換が必要。
 - `byte → int` は値を変えずに暗黙変換する。`let b: byte = 255` のように、`byte` を要求する位置では範囲内の整数リテラルを `byte` として使える。`bytes` の添字代入は第4.3節の規則に従う。
 - 条件式は `bool` 型とする。暗黙の真偽値変換は行わない。
 
@@ -186,7 +186,7 @@ print(age ?? 0)
 | --- | --- |
 | 両辺が `byte`、`int`、`float` のいずれかで、少なくとも一方が `float` | `float` に揃えて演算し、`float` を返す |
 | 両辺が `byte` または `int` | `int` に揃えて演算し、`int` を返す |
-| 両辺が `string` で、演算子が `+` | 連結した `string` を返す |
+| 両辺が `str` で、演算子が `+` | 連結した `str` を返す |
 
 表にない組み合わせはコンパイルエラーとする。たとえば `1 + 2.5` は `3.5`、`"A" + "B"` は `"AB"` になり、`"A" + 1` や `true + 1` はコンパイルエラーとなる。
 
@@ -246,7 +246,7 @@ print(age ?? 0)
 | `==` と `!=` の対象 | 規則 |
 | --- | --- |
 | `byte`、`int`、`float` | 共通の数値型に揃えて比較する |
-| `bool`、`string`、列挙型 | 同じ型の値同士を比較する |
+| `bool`、`str`、列挙型 | 同じ型の値同士を比較する |
 | Optional と `null` | `value == null` と `value != null` を許可する |
 | Optional 同士 | 両辺が同じ `T?` 型で、`T` を等価比較できる場合に許可する |
 | 配列、辞書、集合、`bytes`、構造体、関数値 | 等価比較の対象外 |
@@ -331,9 +331,9 @@ endswitch
 
 ### 4.1 文字列と書式
 
-`string` の内容は不変。再代入可能な変数に別の文字列を保存できる。`+` で連結する。内容の比較は `==` / `!=` による完全一致で、大文字・小文字を区別し、自動的な Unicode 正規化は行わない。
+`str` の内容は不変。再代入可能な変数に別の文字列を保存できる。`+` で連結する。内容の比較は `==` / `!=` による完全一致で、大文字・小文字を区別し、自動的な Unicode 正規化は行わない。
 
-文字列の直接の添字アクセスは初期版の対象外。長さの取得や部分文字列の操作は、[組み込み関数・標準ライブラリ仕様の第1.3節](XBN-STANDARD-LIBRARY.md) を参照。
+文字列の長さの取得や部分文字列の操作には `import string` で読み込む標準モジュールを使う。個々の関数は [`string` モジュールのリファレンス](XBN-LIBRARY-REFERENCE.md#string) を参照。文字列の直接の添字アクセスは初期版の対象外。
 
 - 複数行文字列には `"""..."""` を使う。開始と終了の `"""` の間の文字をそのまま保持し、先頭・末尾の改行やインデントも含める。エスケープと補間は行わない。たとえば次の `message` は、通常の文字列で書くと `"\n    Hello\n"` と同じ値になる。
 
@@ -383,13 +383,13 @@ endswitch
 
 `dict[K, V]` と `set[T]` を提供する。どちらも可変で、代入では参照を共有する。集合は重複を保持しない。
 
-辞書のキー型と集合の要素型は `int`、`byte`、`bool`、`string`、列挙型に限る。これらの型のエイリアスも使える。キーや要素の一致は、宣言された型の `==` の規則で判定する。関数値は辞書の値に格納できる。
+辞書のキー型と集合の要素型は `int`、`byte`、`bool`、`str`、列挙型に限る。これらの型のエイリアスも使える。キーや要素の一致は、宣言された型の `==` の規則で判定する。関数値は辞書の値に格納できる。
 
 辞書は挿入順に反復する。既存キーの値を更新しても位置は変わらない。削除したキーを再挿入すると末尾に追加する。
 
 辞書は `d[key]` で値を取得・設定する。存在しないキーを取得すると `KeyError` を送出する。
 
-辞書の例は `let scores: dict[string, int] = {"Alice": 90}`、集合の例は `let numbers: set[int] = {1, 2, 3}`。
+辞書の例は `let scores: dict[str, int] = {"Alice": 90}`、集合の例は `let numbers: set[int] = {1, 2, 3}`。
 
 空の辞書と空の集合には `{}` を使い、宣言の型で区別する。`let values = {}` のように型を指定しない場合はコンパイルエラーとする。
 
@@ -404,7 +404,7 @@ func add(a: int, b: int) -> int
     return a + b
 endfunc
 
-func greet(name: string = "World")
+func greet(name: str = "World")
     print("Hello, " + name)
 endfunc
 ```
@@ -422,7 +422,21 @@ endfunc
 | `f(int)` と `f(int, int = 0)` | `f(1)` | `f(int)` |
 | `f(int, float)` と `f(float, int)` | `f(1, 1)` | コンパイルエラー |
 
-デフォルト値を持つ仮引数は末尾にまとめ、呼び出しでは末尾の実引数を省略できる。呼び出すたびに、まず明示された実引数を左から右へ評価し、その後で省略された引数のデフォルト式を仮引数の宣言順に評価する。デフォルト式からは、関数の宣言側で見える名前と、それより前に宣言した仮引数を参照できる。たとえば `func repeat(text: string, count: int = len(text))` を `repeat("abc")` と呼ぶと、`count` は `3` になる。
+デフォルト値を持つ仮引数は末尾にまとめ、呼び出しでは末尾の実引数を省略できる。呼び出すたびに、まず明示された実引数を左から右へ評価し、その後で省略された引数のデフォルト式を仮引数の宣言順に評価する。デフォルト式からは、関数の宣言側で見える名前と、それより前に宣言した仮引数を参照できる。
+
+次の例では `repeat("abc")` の `count` に `3` が入る。
+
+```basic
+import string
+
+func repeat(text: str, count: int = string.len(text))
+    print(text, count)
+endfunc
+
+func main()
+    repeat("abc")
+endfunc
+```
 
 ### 5.2 第一級の関数値
 
@@ -435,7 +449,7 @@ endfunc
 ```basic
 let op: func(int, int) -> int = add
 let ops: (func(int, int) -> int)[] = [add]
-let handlers: dict[string, func(int, int) -> int] = {"add": add}
+let handlers: dict[str, func(int, int) -> int] = {"add": add}
 print(op(10, 20))
 print(ops[0](10, 20))
 print(handlers["add"](10, 20))
@@ -449,7 +463,7 @@ print(handlers["add"](10, 20))
 
 ```basic
 alias UserId = int
-alias Scores = dict[string, int]
+alias Scores = dict[str, int]
 alias Callback = func(int, int) -> int
 ```
 

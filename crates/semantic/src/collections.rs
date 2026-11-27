@@ -260,7 +260,7 @@ impl Analyzer<'_, '_> {
             if !matches!(index.ty, Type::Int | Type::String) {
                 return Err(Diagnostic {
                     span: index.span,
-                    message: "JSON の添字には int または string が必要です".into(),
+                    message: "JSON の添字には int または str が必要です".into(),
                 });
             }
             let ty = receiver.ty.clone();
@@ -409,24 +409,31 @@ impl Analyzer<'_, '_> {
                     span,
                 )
             }
-            "bytelen" | "charat" | "substr" | "encode" | "decode" | "slice" => {
-                let (op, input, output, arity) = match name.text.as_str() {
-                    "bytelen" => (Operation::Len, Type::String, Type::Int, 1),
-                    "charat" => (Operation::CharAt, Type::String, Type::String, 2),
-                    "substr" => (Operation::Substr, Type::String, Type::String, 3),
-                    "encode" => (Operation::Encode, Type::String, Type::Bytes, 1),
-                    "decode" => (Operation::Decode, Type::Bytes, Type::String, 1),
-                    "slice" => (Operation::Slice, Type::Bytes, Type::Bytes, 3),
-                    _ => unreachable!(),
-                };
-                if args.len() != arity {
+            "encode" | "decode" => {
+                let [value] = args else {
                     return Err(wrong_arity());
-                }
-                let mut values = vec![self.typed(&args[0], input)?];
-                for arg in &args[1..] {
-                    values.push(self.typed(arg, Type::Int)?);
-                }
-                builtin(op, values, output, span)
+                };
+                let (op, input, output) = if name.text == "encode" {
+                    (Operation::Encode, Type::String, Type::Bytes)
+                } else {
+                    (Operation::Decode, Type::Bytes, Type::String)
+                };
+                builtin(op, vec![self.typed(value, input)?], output, span)
+            }
+            "slice" => {
+                let [data, start, count] = args else {
+                    return Err(wrong_arity());
+                };
+                builtin(
+                    Operation::Slice,
+                    vec![
+                        self.typed(data, Type::Bytes)?,
+                        self.typed(start, Type::Int)?,
+                        self.typed(count, Type::Int)?,
+                    ],
+                    Type::Bytes,
+                    span,
+                )
             }
             "get" | "contains" | "remove" | "keys" | "values" | "add" | "union"
             | "intersection" => {
@@ -513,14 +520,6 @@ impl Analyzer<'_, '_> {
                     Type::Dict(..) | Type::Set(_) if name.text == "len" && tail.is_empty() => {
                         return Ok(Some(builtin(Operation::Len, vec![target], Type::Int, span)));
                     }
-                    Type::String if name.text == "len" && tail.is_empty() => {
-                        return Ok(Some(builtin(
-                            Operation::TextLen,
-                            vec![target],
-                            Type::Int,
-                            span,
-                        )));
-                    }
                     Type::Bytes => {
                         let result = match (name.text.as_str(), tail) {
                             ("len", []) => builtin(Operation::Len, vec![target], Type::Int, span),
@@ -536,9 +535,14 @@ impl Analyzer<'_, '_> {
                     }
                     Type::Array(element, rank) => (element.clone(), *rank),
                     _ => {
+                        let message = if name.text == "len" && tail.is_empty() {
+                            "`len()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です"
+                        } else {
+                            "配列が必要です"
+                        };
                         return Err(Diagnostic {
                             span: target.span,
-                            message: "配列が必要です".into(),
+                            message: message.into(),
                         });
                     }
                 };

@@ -1,4 +1,4 @@
-# XBN 組み込み関数・標準ライブラリリファレンス v0.1.23（ベータ）
+# XBN 組み込み関数・標準ライブラリリファレンス v0.1.24（ベータ）
 
 XBN の組み込み関数と標準モジュールの公開関数をまとめた。動作規則は [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) と [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。
 
@@ -10,6 +10,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 
 - [組み込み](#組み込み)
 - [標準例外リファレンス](XBN-EXCEPTION-REFERENCE.md)
+- [string](#string)
 - [math](#math)
 - [datetime](#datetime)
 - [random](#random)
@@ -39,7 +40,7 @@ print(value, ...) -> void
 
 **引数**
 
-- `value, ...` — 表示する値を0個以上指定する。int、byte、float、bool、string、null、および対応する Optional を渡せる。
+- `value, ...` — 表示する値を0個以上指定する。int、byte、float、bool、str、null、および対応する Optional を渡せる。
 
 **戻り値**　戻り値はない。
 
@@ -68,8 +69,8 @@ endfunc
 **関数の書式**
 
 ```text
-input() -> string
-input(prompt: string) -> string
+input() -> str
+input(prompt: str) -> str
 ```
 
 **引数**
@@ -106,7 +107,7 @@ endfunc
 **関数の書式**
 
 ```text
-read_line() -> string?
+read_line() -> str?
 ```
 
 **引数**
@@ -144,7 +145,7 @@ null
 **関数の書式**
 
 ```text
-int(value: int | byte | float | string) -> int
+int(value: int | byte | float | str) -> int
 ```
 
 **引数**
@@ -178,7 +179,7 @@ endfunc
 **関数の書式**
 
 ```text
-float(value: float | int | byte | string) -> float
+float(value: float | int | byte | str) -> float
 ```
 
 **引数**
@@ -187,7 +188,7 @@ float(value: float | int | byte | string) -> float
 
 **戻り値**　binary64 の浮動小数点数。
 
-**機能説明**　整数の変換では丸めが生じる場合がある。文字列は前後の ASCII 空白を除いて全体を読み、不正または有限にならない場合に ValueError を送出する。
+**機能説明**　整数の変換では丸めることがある。文字列は前後の ASCII 空白を除いて全体を読む。書式が不正な場合や変換結果が有限でない場合は `ValueError` を送出する。
 
 **サンプルコード**
 
@@ -212,7 +213,7 @@ endfunc
 **関数の書式**
 
 ```text
-bool(value: bool | int | byte | float | string | T 配列) -> bool
+bool(value: bool | int | byte | float | str | T 配列) -> bool
 ```
 
 **引数**
@@ -246,12 +247,12 @@ false false true true
 **関数の書式**
 
 ```text
-str(value) -> string
+str(value) -> str
 ```
 
 **引数**
 
-- `value` — int、byte、float、bool、string、null、またはこれらの型に対応する Optional。
+- `value` — int、byte、float、bool、str、null、またはこれらの型に対応する Optional。
 
 **戻り値**　値を表示用に変換した文字列。
 
@@ -315,137 +316,32 @@ endfunc
 **関数の書式**
 
 ```text
-len(value: string | bytes | T 配列 | dict[K, V] | set[T]) -> int
+len(value: bytes | T 配列 | dict[K, V] | set[T]) -> int
 len(value: T 配列, dimension: int) -> int
 ```
 
 **引数**
 
-- `value` — 長さを調べる値。文字列は Unicode コードポイント、bytes はバイト、辞書は項目、集合は要素を数える。
+- `value` — 長さを調べる値。バイト列はバイト、辞書は項目、配列と集合は要素を数える。
 - `dimension` — 配列だけに指定できる0始まりの次元番号。
 
 **戻り値**　全体の要素数、または指定した次元の長さ。
 
-**機能説明**　配列の次元を省略すると総要素数を返す。次元番号が範囲外なら IndexError を送出する。
+**機能説明**　配列の次元を省略すると総要素数を返す。次元番号が範囲外なら `IndexError` を送出する。文字列の長さには [`string.len()`](#stringlen) を使う。
 
 **サンプルコード**
 
 ```basic
 func main()
     let matrix = array(0, 3, 4)
-    print(len("A😀"), len(b"AB"), len(matrix), len(matrix, 1))
+    print(len(b"AB"), len(matrix), len(matrix, 1))
 endfunc
 ```
 
 **サンプルコードの実行結果**
 
 ```text
-2 2 12 4
-```
-
-### `bytelen`
-
-**関数名**　`bytelen`
-
-**モジュール名**　組み込み
-
-**関数の書式**
-
-```text
-bytelen(text: string) -> int
-```
-
-**引数**
-
-- `text` — UTF-8 でのバイト数を調べる文字列。
-
-**戻り値**　UTF-8 のバイト数。
-
-**機能説明**　複数バイトで表現される文字も符号化後のバイト数で数える。
-
-**サンプルコード**
-
-```basic
-func main()
-    print(bytelen("A😀"))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-```text
-5
-```
-
-### `charat`
-
-**関数名**　`charat`
-
-**モジュール名**　組み込み
-
-**関数の書式**
-
-```text
-charat(text: string, index: int) -> string
-```
-
-**引数**
-
-- `text` — 取り出し元の文字列。
-- `index` — 0始まりの Unicode コードポイント位置。
-
-**戻り値**　1コードポイントを含む文字列。
-
-**機能説明**　指定位置を取り出す。負の位置や文字列の末尾以降には IndexError を送出する。
-
-**サンプルコード**
-
-```basic
-func main()
-    print(charat("A😀B", 1))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-```text
-😀
-```
-
-### `substr`
-
-**関数名**　`substr`
-
-**モジュール名**　組み込み
-
-**関数の書式**
-
-```text
-substr(text: string, start: int, count: int) -> string
-```
-
-**引数**
-
-- `text` — 切り出し元の文字列。
-- `start` — 0始まりの開始位置。
-- `count` — 切り出す Unicode コードポイント数。0も指定できる。
-
-**戻り値**　指定範囲の部分文字列。
-
-**機能説明**　開始位置と個数が文字列内に収まる必要がある。範囲外には IndexError を送出する。末尾の位置から0個を切り出せる。
-
-**サンプルコード**
-
-```basic
-func main()
-    print(substr("A😀B", 1, 2))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-```text
-😀B
+2 12 4
 ```
 
 ### `format`
@@ -457,7 +353,7 @@ endfunc
 **関数の書式**
 
 ```text
-format(pattern: string, value, ...) -> string
+format(pattern: str, value, ...) -> str
 ```
 
 **引数**
@@ -606,7 +502,7 @@ endfunc
 **関数の書式**
 
 ```text
-encode(text: string) -> bytes
+encode(text: str) -> bytes
 ```
 
 **引数**
@@ -641,7 +537,7 @@ endfunc
 **関数の書式**
 
 ```text
-decode(data: bytes) -> string
+decode(data: bytes) -> str
 ```
 
 **引数**
@@ -1001,6 +897,157 @@ endfunc
 1 true
 ```
 
+## `string`
+
+`import string` で、文字列の長さを調べたり、指定範囲を取り出したりできる。
+
+### `string.len`
+
+**関数名**　`string.len`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.len(text: str) -> int
+```
+
+**引数**
+
+- `text` — 長さを調べる文字列。
+
+**戻り値**　Unicode コードポイント数。
+
+**機能説明**　Unicode コードポイントを1つずつ数える。空文字列なら `0` を返す。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.len("A😀"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2
+```
+
+### `string.bytelen`
+
+**関数名**　`string.bytelen`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.bytelen(text: str) -> int
+```
+
+**引数**
+
+- `text` — UTF-8 でのバイト数を調べる文字列。
+
+**戻り値**　UTF-8 のバイト数。
+
+**機能説明**　複数バイトで表現される文字も符号化後のバイト数で数える。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.bytelen("A😀"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+5
+```
+
+### `string.charat`
+
+**関数名**　`string.charat`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.charat(text: str, index: int) -> str
+```
+
+**引数**
+
+- `text` — 取り出し元の文字列。
+- `index` — 0始まりの Unicode コードポイント位置。
+
+**戻り値**　1コードポイントを含む文字列。
+
+**機能説明**　負の位置や文字列の末尾以降を指定すると `IndexError` を送出する。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.charat("A😀B", 1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+😀
+```
+
+### `string.substr`
+
+**関数名**　`string.substr`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.substr(text: str, start: int, count: int) -> str
+```
+
+**引数**
+
+- `text` — 切り出し元の文字列。
+- `start` — 0始まりの開始位置。
+- `count` — 切り出す Unicode コードポイント数。0も指定できる。
+
+**戻り値**　指定範囲の部分文字列。
+
+**機能説明**　開始位置と個数が文字列の範囲を外れると `IndexError` を送出する。末尾の位置から0個を切り出せる。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.substr("A😀B", 1, 2))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+😀B
+```
+
 ## `math`
 
 `math.PI` は円周率、`math.E` は自然対数の底を表す `float` 定数。
@@ -1357,10 +1404,11 @@ datetime.now() -> datetime.DateTime
 
 ```basic
 import datetime
+import string
 
 func main()
     let stamp = datetime.now()
-    print(len(datetime.format(stamp, "%Y-%m-%d")))
+    print(string.len(datetime.format(stamp, "%Y-%m-%d")))
 endfunc
 ```
 
@@ -1396,10 +1444,11 @@ datetime.now_utc() -> datetime.DateTime
 
 ```basic
 import datetime
+import string
 
 func main()
     let stamp = datetime.now_utc()
-    print(len(datetime.format_utc(stamp, "%Y-%m-%d")))
+    print(string.len(datetime.format_utc(stamp, "%Y-%m-%d")))
 endfunc
 ```
 
@@ -1582,7 +1631,7 @@ endfunc
 **関数の書式**
 
 ```text
-datetime.format(value: datetime.DateTime, pattern: string) -> string
+datetime.format(value: datetime.DateTime, pattern: str) -> str
 ```
 
 **引数**
@@ -1622,7 +1671,7 @@ endfunc
 **関数の書式**
 
 ```text
-datetime.format_utc(value: datetime.DateTime, pattern: string) -> string
+datetime.format_utc(value: datetime.DateTime, pattern: str) -> str
 ```
 
 **引数**
@@ -1777,7 +1826,7 @@ datetime.total_seconds(value: datetime.Duration) -> float
 
 **戻り値**　端数を含む総秒数。
 
-**機能説明**　期間の符号とナノ秒部分を含めて秒へ換算する。浮動小数点数への丸めが生じる場合がある。
+**機能説明**　期間の符号とナノ秒部分を含めて秒へ換算する。浮動小数点数への変換時に丸めることがある。
 
 **サンプルコード**
 
@@ -1923,7 +1972,7 @@ true
 **関数の書式**
 
 ```text
-files.read_text(path: string) -> string
+files.read_text(path: str) -> str
 ```
 
 **引数**
@@ -1960,7 +2009,7 @@ endfunc
 **関数の書式**
 
 ```text
-files.write_text(path: string, text: string) -> void
+files.write_text(path: str, text: str) -> void
 ```
 
 **引数**
@@ -1998,7 +2047,7 @@ Hello
 **関数の書式**
 
 ```text
-files.read_bytes(path: string) -> bytes
+files.read_bytes(path: str) -> bytes
 ```
 
 **引数**
@@ -2035,7 +2084,7 @@ endfunc
 **関数の書式**
 
 ```text
-files.write_bytes(path: string, data: bytes) -> void
+files.write_bytes(path: str, data: bytes) -> void
 ```
 
 **引数**
@@ -2073,7 +2122,7 @@ endfunc
 **関数の書式**
 
 ```text
-files.open(path: string, mode: string) -> files.File
+files.open(path: str, mode: str) -> files.File
 ```
 
 **引数**
@@ -2206,7 +2255,7 @@ files.write(handle: files.File, data: bytes) -> void
 
 **戻り値**　戻り値はない。
 
-**機能説明**　全バイトを書き込む。閉鎖済み、モード不一致、I/O 失敗時は FileError。途中まで書いた内容が残る場合がある。
+**機能説明**　全バイトを書き込む。閉鎖済み、モード不一致、I/O 失敗時は FileError。途中まで書き込んだ内容は残ることがある。
 
 **サンプルコード**
 
@@ -2237,7 +2286,7 @@ ABC
 **関数の書式**
 
 ```text
-files.exists(path: string) -> bool
+files.exists(path: str) -> bool
 ```
 
 **引数**
@@ -2274,7 +2323,7 @@ true false
 **関数の書式**
 
 ```text
-files.is_dir(path: string) -> bool
+files.is_dir(path: str) -> bool
 ```
 
 **引数**
@@ -2311,7 +2360,7 @@ true false
 **関数の書式**
 
 ```text
-files.list_dir(path: string) -> string[]
+files.list_dir(path: str) -> str[]
 ```
 
 **引数**
@@ -2351,7 +2400,7 @@ a.txt z.txt
 **関数の書式**
 
 ```text
-files.create_dir(path: string) -> void
+files.create_dir(path: str) -> void
 ```
 
 **引数**
@@ -2390,7 +2439,7 @@ true
 **関数の書式**
 
 ```text
-path.join(base: string, part: string) -> string
+path.join(base: str, part: str) -> str
 ```
 
 **引数**
@@ -2429,7 +2478,7 @@ data/report.txt
 **関数の書式**
 
 ```text
-path.basename(value: string) -> string
+path.basename(value: str) -> str
 ```
 
 **引数**
@@ -2465,7 +2514,7 @@ report.txt
 **関数の書式**
 
 ```text
-path.dirname(value: string) -> string
+path.dirname(value: str) -> str
 ```
 
 **引数**
@@ -2501,7 +2550,7 @@ data .
 **関数の書式**
 
 ```text
-path.extension(value: string) -> string?
+path.extension(value: str) -> str?
 ```
 
 **引数**
@@ -2537,7 +2586,7 @@ gz null null
 **関数の書式**
 
 ```text
-path.is_absolute(value: string) -> bool
+path.is_absolute(value: str) -> bool
 ```
 
 **引数**
@@ -2577,7 +2626,7 @@ true false
 **関数の書式**
 
 ```text
-env.get(name: string) -> string?
+env.get(name: str) -> str?
 ```
 
 **引数**
@@ -2592,12 +2641,13 @@ env.get(name: string) -> string?
 
 ```basic
 import env
+import string
 
 func main()
     env.unset("XBN_REF_EXAMPLE")
     print(env.get("XBN_REF_EXAMPLE"))
     env.set("XBN_REF_EXAMPLE", "")
-    print(len(env.get("XBN_REF_EXAMPLE") ?? "missing"))
+    print(string.len(env.get("XBN_REF_EXAMPLE") ?? "missing"))
 endfunc
 ```
 
@@ -2617,7 +2667,7 @@ null
 **関数の書式**
 
 ```text
-env.set(name: string, value: string) -> void
+env.set(name: str, value: str) -> void
 ```
 
 **引数**
@@ -2655,7 +2705,7 @@ demo
 **関数の書式**
 
 ```text
-env.unset(name: string) -> void
+env.unset(name: str) -> void
 ```
 
 **引数**
@@ -2693,7 +2743,7 @@ null
 **関数の書式**
 
 ```text
-env.args() -> string[]
+env.args() -> str[]
 ```
 
 **引数**
@@ -2734,7 +2784,7 @@ endfunc
 **関数の書式**
 
 ```text
-json.parse(text: string) -> json.Json
+json.parse(text: str) -> json.Json
 ```
 
 **引数**
@@ -2771,7 +2821,7 @@ endfunc
 **関数の書式**
 
 ```text
-json.stringify(value: json.Json) -> string
+json.stringify(value: json.Json) -> str
 ```
 
 **引数**
@@ -2910,19 +2960,19 @@ endfunc
 
 ### `json.string`
 
-**関数名**　`string`
+**関数名**　`str`
 
 **モジュール名**　`json`
 
 **関数の書式**
 
 ```text
-json.string(value: string) -> json.Json
+json.string(value: str) -> json.Json
 ```
 
 **引数**
 
-- `value` — 変換する string の値。
+- `value` — 変換する str の値。
 
 **戻り値**　指定した種類の JSON 値。
 
@@ -3070,7 +3120,7 @@ json.as_float(value: json.Json) -> float
 
 **戻り値**　取り出した float の値。
 
-**機能説明**　int と float の両方を受け付ける。int は float へ変換され、丸めが生じる場合がある。数値以外には ValueError。
+**機能説明**　int と float の両方を受け付ける。`int` は `float` に変換する。この変換では丸めることがある。数値以外には `ValueError` を送出する。
 
 **サンプルコード**
 
@@ -3097,14 +3147,14 @@ endfunc
 **関数の書式**
 
 ```text
-json.as_string(value: json.Json) -> string
+json.as_string(value: json.Json) -> str
 ```
 
 **引数**
 
 - `value` — 中身を取得する JSON 値。
 
-**戻り値**　取り出した string の値。
+**戻り値**　取り出した str の値。
 
 **機能説明**　JSON の文字列を取り出す。文字列以外には ValueError。
 
@@ -3169,7 +3219,7 @@ true
 **関数の書式**
 
 ```text
-json.set(target: json.Json, key: string, value: json.Json) -> void
+json.set(target: json.Json, key: str, value: json.Json) -> void
 json.set(target: json.Json, index: int, value: json.Json) -> void
 ```
 
@@ -3253,7 +3303,7 @@ endfunc
 **関数の書式**
 
 ```text
-regex.is_match(pattern: string, text: string) -> bool
+regex.is_match(pattern: str, text: str) -> bool
 ```
 
 **引数**
@@ -3290,7 +3340,7 @@ true false
 **関数の書式**
 
 ```text
-regex.find(pattern: string, text: string) -> string?
+regex.find(pattern: str, text: str) -> str?
 ```
 
 **引数**
@@ -3306,10 +3356,11 @@ regex.find(pattern: string, text: string) -> string?
 
 ```basic
 import regex
+import string
 
 func main()
     print(regex.find("[0-9]+", "id=42"), regex.find("z", "abc"))
-    print(len(regex.find("a*", "x") ?? "none"))
+    print(string.len(regex.find("a*", "x") ?? "none"))
 endfunc
 ```
 
@@ -3331,7 +3382,7 @@ endfunc
 **関数の書式**
 
 ```text
-system.os() -> string
+system.os() -> str
 ```
 
 **引数**
@@ -3449,8 +3500,8 @@ cleanup
 **関数の書式**
 
 ```text
-system.run(program: string, args: string[]) -> system.ProcessResult
-system.run(program: string, args: string[], input: bytes) -> system.ProcessResult
+system.run(program: str, args: str[]) -> system.ProcessResult
+system.run(program: str, args: str[], input: bytes) -> system.ProcessResult
 ```
 
 **引数**
@@ -3493,8 +3544,8 @@ endfunc
 | フィールド | 内容 |
 | --- | --- |
 | `status: int` | HTTP ステータスコード |
-| `headers: dict[string, string[]]` | 小文字のヘッダー名と、受信順の値の配列 |
-| `body: string?` | UTF-8 の本文。本文が空なら空文字列、不正な UTF-8 なら `null` |
+| `headers: dict[str, str[]]` | 小文字のヘッダー名と、受信順の値の配列 |
+| `body: str?` | UTF-8 の本文。本文が空なら空文字列、不正な UTF-8 なら `null` |
 | `body_bytes: bytes` | 本文の生バイト列 |
 
 通信例を試すときは、先に次の Python 3 コードを `server.py` に保存して `python3 server.py` で起動する。例はループバックのポート8000を使う。
@@ -3539,7 +3590,7 @@ http.default_options() -> http.Options
 
 - なし。
 
-**戻り値**　`timeout: float` と `headers: dict[string, string]` を持つ新しい設定値。
+**戻り値**　`timeout: float` と `headers: dict[str, str]` を持つ新しい設定値。
 
 **機能説明**　タイムアウトの既定値は30.0秒。ヘッダーは空。設定フィールドを変更して HTTP 関数へ渡せる。
 
@@ -3573,8 +3624,8 @@ endfunc
 **関数の書式**
 
 ```text
-http.get(url: string) -> http.Response
-http.get(url: string, options: http.Options) -> http.Response
+http.get(url: str) -> http.Response
+http.get(url: str, options: http.Options) -> http.Response
 ```
 
 **引数**
@@ -3614,16 +3665,16 @@ endfunc
 **関数の書式**
 
 ```text
-http.post(url: string, body: string) -> http.Response
-http.post(url: string, body: string, options: http.Options) -> http.Response
-http.post(url: string, body: bytes) -> http.Response
-http.post(url: string, body: bytes, options: http.Options) -> http.Response
+http.post(url: str, body: str) -> http.Response
+http.post(url: str, body: str, options: http.Options) -> http.Response
+http.post(url: str, body: bytes) -> http.Response
+http.post(url: str, body: bytes, options: http.Options) -> http.Response
 ```
 
 **引数**
 
 - `url` — 送信先の HTTP または HTTPS URL。
-- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
 **戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
@@ -3658,16 +3709,16 @@ endfunc
 **関数の書式**
 
 ```text
-http.put(url: string, body: string) -> http.Response
-http.put(url: string, body: string, options: http.Options) -> http.Response
-http.put(url: string, body: bytes) -> http.Response
-http.put(url: string, body: bytes, options: http.Options) -> http.Response
+http.put(url: str, body: str) -> http.Response
+http.put(url: str, body: str, options: http.Options) -> http.Response
+http.put(url: str, body: bytes) -> http.Response
+http.put(url: str, body: bytes, options: http.Options) -> http.Response
 ```
 
 **引数**
 
 - `url` — 送信先の HTTP または HTTPS URL。
-- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
 **戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
@@ -3702,16 +3753,16 @@ endfunc
 **関数の書式**
 
 ```text
-http.patch(url: string, body: string) -> http.Response
-http.patch(url: string, body: string, options: http.Options) -> http.Response
-http.patch(url: string, body: bytes) -> http.Response
-http.patch(url: string, body: bytes, options: http.Options) -> http.Response
+http.patch(url: str, body: str) -> http.Response
+http.patch(url: str, body: str, options: http.Options) -> http.Response
+http.patch(url: str, body: bytes) -> http.Response
+http.patch(url: str, body: bytes, options: http.Options) -> http.Response
 ```
 
 **引数**
 
 - `url` — 送信先の HTTP または HTTPS URL。
-- `body` — 送信する本文。string は UTF-8、bytes はそのまま送る。
+- `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
 **戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
@@ -3746,8 +3797,8 @@ endfunc
 **関数の書式**
 
 ```text
-http.delete(url: string) -> http.Response
-http.delete(url: string, options: http.Options) -> http.Response
+http.delete(url: str) -> http.Response
+http.delete(url: str, options: http.Options) -> http.Response
 ```
 
 **引数**
@@ -3789,7 +3840,7 @@ endfunc
 **関数の書式**
 
 ```text
-net.tcp_connect(host: string, port: int) -> net.TcpStream
+net.tcp_connect(host: str, port: int) -> net.TcpStream
 ```
 
 **引数**
@@ -3830,7 +3881,7 @@ A
 **関数の書式**
 
 ```text
-net.tcp_listen(host: string, port: int) -> net.TcpListener
+net.tcp_listen(host: str, port: int) -> net.TcpListener
 ```
 
 **引数**
@@ -3957,7 +4008,7 @@ net.tcp_read(stream: net.TcpStream, count: int) -> bytes
 
 **戻り値**　読み取ったバイト列。0バイト要求時と受信データを読み切った後の EOF は空。
 
-**機能説明**　最大 count バイトを同期で受信する。要求より少ないデータが返る場合がある。閉鎖済みの接続や受信失敗には NetworkError。
+**機能説明**　最大 count バイトを同期で受信する。要求したバイト数より少なく返すことがある。閉鎖済みの接続や受信失敗には NetworkError。
 
 **サンプルコード**
 
@@ -4074,7 +4125,7 @@ closed
 **関数の書式**
 
 ```text
-net.udp_bind(host: string, port: int) -> net.UdpSocket
+net.udp_bind(host: str, port: int) -> net.UdpSocket
 ```
 
 **引数**
@@ -4150,7 +4201,7 @@ true
 **関数の書式**
 
 ```text
-net.udp_send(socket: net.UdpSocket, host: string, port: int, data: bytes) -> void
+net.udp_send(socket: net.UdpSocket, host: str, port: int, data: bytes) -> void
 ```
 
 **引数**
@@ -4199,7 +4250,7 @@ net.udp_recv(socket: net.UdpSocket) -> net.Datagram
 
 - `socket` — 受信する UDP ソケット。
 
-**戻り値**　`data: bytes`、`sender_host: string`、`sender_port: int` を持つ受信結果。
+**戻り値**　`data: bytes`、`sender_host: str`、`sender_port: int` を持つ受信結果。
 
 **機能説明**　1個のデータグラムを受信するまで待つ。空のデータグラムも有効。閉鎖済みや受信失敗には NetworkError。
 
@@ -4278,7 +4329,7 @@ closed
 **関数の書式**
 
 ```text
-test.assert(condition: bool, fail_msg: string? = null) -> void
+test.assert(condition: bool, fail_msg: str? = null) -> void
 ```
 
 **引数**
@@ -4320,12 +4371,12 @@ endfunc
 **関数の書式**
 
 ```text
-test.assert_equal(actual, expected, fail_msg: string? = null) -> void
+test.assert_equal(actual, expected, fail_msg: str? = null) -> void
 ```
 
 **引数**
 
-- `actual` — 実際の値。byte、int、float、bool、string、これらの Optional、または Optional と比較する null。
+- `actual` — 実際の値。byte、int、float、bool、str、これらの Optional、または Optional と比較する null。
 - `expected` — 期待する値。actual と通常の `==` で比較できる型を使う。
 - `fail_msg` — 失敗メッセージ。省略または null なら「値が一致しません」。空文字列では値の詳細だけを記録する。
 
@@ -4359,7 +4410,7 @@ endfunc
 **関数の書式**
 
 ```text
-test.assert_throws[E](action: func(), fail_msg: string? = null) -> void
+test.assert_throws[E](action: func(), fail_msg: str? = null) -> void
 ```
 
 **引数**

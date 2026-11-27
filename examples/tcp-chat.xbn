@@ -6,7 +6,7 @@ const HOST = "127.0.0.1"
 const DEFAULT_PORT = 8765
 const MAX_MESSAGE_BYTES = 4096
 
-func receive_message(stream: net.TcpStream) -> string?
+func receive_message(stream: net.TcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
     let message = b""
     while true
@@ -27,7 +27,7 @@ func receive_message(stream: net.TcpStream) -> string?
     endwhile
 endfunc
 
-func prompt_message() -> string
+func prompt_message() -> str
     try
         return input("あなた> ")
     catch e: EOFError

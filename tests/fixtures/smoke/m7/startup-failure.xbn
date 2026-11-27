@@ -2,7 +2,7 @@
 let ready = ["keep"]
 let failed = fail(ready, ["temporary"])
 
-func fail(first: string[], second: string[]) -> int
+func fail(first: str[], second: str[]) -> int
     let index = len(first)
     print(second[index])
     return 0

@@ -235,7 +235,7 @@ impl std::fmt::Display for Type {
                 f.write_str(&name.text)?;
                 fmt_arguments(f, arguments)
             }
-            Self::String => f.write_str("string"),
+            Self::String => f.write_str("str"),
             Self::Bytes => f.write_str("bytes"),
             Self::Byte => f.write_str("byte"),
             Self::Dict(key, value) => write!(f, "dict[{key}, {value}]"),
