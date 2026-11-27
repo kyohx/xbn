@@ -158,7 +158,7 @@ fn ends_expression(kind: Kind) -> bool {
             | Float
             | Bool
             | Byte
-            | String
+            | Str
             | Bytes
             | Dict
             | Set
@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn indents_blocks_and_normalizes_horizontal_spacing() {
         let source = concat!(
-            "pub alias Name=string\n",
+            "pub alias Name=str\n",
             "pub struct Box[T]\n\tvalue : T\nendstruct\n",
             "pub /* exported */ func main ( )\n",
             "switch (1+2)\ncase 3,4\n",
@@ -215,7 +215,7 @@ mod tests {
             "case else\nprint (2)\nendswitch\nendfunc\n"
         );
         let expected = concat!(
-            "pub alias Name = string\n",
+            "pub alias Name = str\n",
             "pub struct Box[T]\n    value: T\nendstruct\n",
             "pub /* exported */ func main()\n",
             "    switch (1 + 2)\n        case 3, 4\n",

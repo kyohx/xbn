@@ -4,6 +4,7 @@ import env
 import http
 import json
 import regex
+import string
 import system
 
 func usage(exit_code: int = 0)
@@ -22,7 +23,7 @@ func array_item(items: json.Json, index: int) -> json.Json?
     endtry
 endfunc
 
-func print_series(series: json.Json, field: string, title: string, unit: string, date_length: int)
+func print_series(series: json.Json, field: str, title: str, unit: str, date_length: int)
     let times = series["timeDefines"]
     let areas = series["areas"]
     print()
@@ -42,7 +43,7 @@ func print_series(series: json.Json, field: string, title: string, unit: string,
             if time == null then
                 break
             endif
-            let label = substr(json.as_string(time), 0, date_length)
+            let label = string.substr(json.as_string(time), 0, date_length)
             let value = json.as_string(values[time_index])
             if value == "" then
                 print(f"    {label}  —")
@@ -55,7 +56,7 @@ func print_series(series: json.Json, field: string, title: string, unit: string,
     endwhile
 endfunc
 
-func show_forecast(code: string)
+func show_forecast(code: str)
     let options = http.default_options()
     options.timeout = 10.0
     let response = http.get(f"https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json", options)

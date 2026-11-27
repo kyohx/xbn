@@ -31,7 +31,7 @@ endfunc
 
 func test_generics()
     test.assert_equal(identity(42), 42, "型引数の推論")
-    test.assert_equal(identity[string]("text"), "text", "明示型引数")
+    test.assert_equal(identity[str]("text"), "text", "明示型引数")
     test.assert_equal(first[int](byte(7), 8), 7, "型引数確定後の変換")
     let box: Box[int[]] = Box[int[]]([10])
     let other = recursive(box, 3)
@@ -43,7 +43,7 @@ func test_generics()
     b.value = 9
     test.assert_equal(a.value, 4, "ジェネリック構造体の値コピー")
     test.assert_equal(b.value, 9)
-    let handlers: dict[string, func(int, int) -> int] = {"add": add}
+    let handlers: dict[str, func(int, int) -> int] = {"add": add}
     let key = "add"
     test.assert_equal(handlers[key](10, 20), 30, "添字経由の関数呼び出し")
 endfunc

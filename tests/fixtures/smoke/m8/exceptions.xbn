@@ -3,7 +3,7 @@ func overflow()
     print(9223372036854775807 + 1)
 endfunc
 
-func result() -> string
+func result() -> str
     let answer = "saved"
     try
         try
@@ -17,7 +17,7 @@ func result() -> string
     endtry
 endfunc
 
-func replaced() -> string
+func replaced() -> str
     try
         return "discard"
     finally

@@ -12,6 +12,9 @@ check_xbn_test "$fixtures/m7/test_arrays.xbn"
 check_collections_output text-bytes.xbn <<'OUTPUT'
 3 6 😀
 😀B true true
+0 true
+charat: IndexError
+substr: IndexError
 true
 0
 42

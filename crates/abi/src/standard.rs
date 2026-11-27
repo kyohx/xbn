@@ -11,6 +11,7 @@ pub enum Module {
     Math,
     Random,
     Regex,
+    String,
     Json,
     Datetime,
     Http,
@@ -27,6 +28,7 @@ impl Module {
         Self::Math,
         Self::Random,
         Self::Regex,
+        Self::String,
         Self::Json,
         Self::Datetime,
         Self::Http,
@@ -50,6 +52,7 @@ impl Module {
             Self::Math => "math",
             Self::Random => "random",
             Self::Regex => "regex",
+            Self::String => "string",
             Self::Json => "json",
             Self::Datetime => "datetime",
             Self::Http => "http",
@@ -217,6 +220,10 @@ use PublicType::*;
 use Type::*;
 
 functions! {
+    String.len(String) -> Int => TextLen;
+    String.bytelen(String) -> Int => Len;
+    String.charat(String, Int) -> String => CharAt;
+    String.substr(String, Int, Int) -> String => Substr;
     Http.default_options() -> Public(Options) => HttpOptions;
     Http.get(String) -> Public(Response) => HttpGet;
     Http.get(String, Public(Options)) -> Public(Response) => HttpGet;

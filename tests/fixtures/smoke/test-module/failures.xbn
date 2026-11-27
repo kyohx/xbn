@@ -20,8 +20,8 @@ func main()
         case "custom"
             test.assert(false, "custom failure")
         case "values"
-            let value: string? = "a\nb"
-            let expected: string? = ""
+            let value: str? = "a\nb"
+            let expected: str? = ""
             test.assert_equal(value, expected, "compare")
         case "numbers"
             test.assert_equal(2, 3.0)

@@ -1,4 +1,4 @@
-# XBN 組み込み関数・標準ライブラリ仕様 v0.1.23（ベータ）
+# XBN 組み込み関数・標準ライブラリ仕様 v0.1.24（ベータ）
 
 組み込み関数と標準モジュールの動作、入力の制約、例外を定める。実行文の例は関数本体に置く。構文、型、評価順序、例外処理の共通規則は [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。コンパイラとランタイムの構成は [処理系実装設計書](XBN-DESIGN-0-1.md) を参照。
 
@@ -14,7 +14,7 @@
 
 `print("Hello", 42)` は `Hello 42` と改行を出力する。`print("")` と `print()` は改行だけを出力する。
 
-`input()` および `input("名前: ")` は対話的な1行入力に使う。`read_line()` は、リダイレクトやパイプを含む標準入力を EOF まで読む用途に使い、結果を `string?` として扱う。
+`input()` および `input("名前: ")` は対話的な1行入力に使う。`read_line()` は、リダイレクトやパイプを含む標準入力を EOF まで読む用途に使い、結果を `str?` として扱う。
 
 | 標準入力の状態 | `input()` | `read_line()` |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ endwhile
 
 `int` から `byte` への変換は `byte(n)` と書き、`n` が `0`〜`255` の範囲外なら `ValueError` を送出する。
 
-`int(string値)` と `float(string値)` は前後の ASCII 空白を取り除き、残りの文字列全体を数値として読む。`int()` は符号付き十進整数を受け付ける。`float()` は符号付き十進数を受け付け、整数表記、小数点、指数を使える。書式が不正な文字列には `ValueError` を送出する。整数が `int` の範囲外の場合や、`float` の変換結果が有限でない場合も同じ例外を送出する。
+`int(str値)` と `float(str値)` は前後の ASCII 空白を取り除き、残りの文字列全体を数値として読む。`int()` は符号付き十進整数を受け付ける。`float()` は符号付き十進数を受け付け、整数表記、小数点、指数を使える。書式が不正な文字列には `ValueError` を送出する。整数が `int` の範囲外の場合や、`float` の変換結果が有限でない場合も同じ例外を送出する。
 
 | 式 | 結果 |
 | --- | --- |
@@ -75,22 +75,10 @@ endwhile
 | `bool` | `false` | `true` |
 | `int` | `0` | ゼロ以外 |
 | `float` | `0.0`、`-0.0` | ゼロ以外。NaN も `true` |
-| `string` | `""` | 空文字列以外。`"false"` も `true` |
+| `str` | `""` | 空文字列以外。`"false"` も `true` |
 | 配列 | 要素数が0 | 要素数が1以上 |
 
-### 1.3 文字列と書式
-
-`len(s)` は Unicode コードポイント数、`bytelen(s)` は UTF-8 のバイト数を返す案を基本とする。文字の取り出しは `charat(s, index)`、部分文字列は `substr(s, start, count)` を用いる方針。例の `charat("ABCあいう", 3)` は `"あ"`、`substr("ABCあいう", 3, 2)` は `"あい"`。コードポイント数は書記素クラスタ数と一致するとは限らない。
-
-`charat(s, index)` と `substr(s, start, count)` は Unicode コードポイントを `0` から数える。`charat()` は `0 <= index < len(s)` の位置にある1コードポイントを文字列として返す。`substr()` は `0 <= start <= len(s)` かつ `0 <= count <= len(s) - start` を満たす範囲を返す。`count` が `0` なら空文字列を返す。位置や文字数が範囲外なら `IndexError` を送出する。
-
-| 式 | 結果 |
-| --- | --- |
-| `charat("A😀B", 1)` | `"😀"` |
-| `charat("A😀B", 3)` | `IndexError` |
-| `substr("A😀B", 1, 2)` | `"😀B"` |
-| `substr("A😀B", 3, 0)` | `""` |
-| `substr("A😀B", 2, 2)` | `IndexError` |
+### 1.3 書式
 
 `format("...{:書式}...", value)` は [言語仕様書](XBN-LANGUAGE-SPEC.md) の第4.1節で定義する f 文字列と同じ書式指定を使う。書式文字列はリテラルや `const` などのコンパイル時定数に限る。書式と値の型が適合しなければコンパイルエラーとする。
 
@@ -128,7 +116,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 辞書には `len(d)`、`contains(d, key)`、`remove(d, key)`、`keys(d)`、`values(d)`、`get(d, key)` を使う。`keys(d)` と `values(d)` は同じ挿入順に従い、同じ位置のキーと値が対応する。
 
-`dict[K, V]` の `get(d, key)` は、`V` が Optional 型なら `V`、それ以外なら `V?` を返す。たとえば `dict[string, int?]` では、キーが存在しない場合も格納値が `null` の場合も `int?` の `null` が返る。キーの有無は `contains(d, key)` で確認する。
+`dict[K, V]` の `get(d, key)` は、`V` が Optional 型なら `V`、それ以外なら `V?` を返す。たとえば `dict[str, int?]` では、キーが存在しない場合も格納値が `null` の場合も `int?` の `null` が返る。キーの有無は `contains(d, key)` で確認する。
 
 集合には `add(s, value)`、`len(s)`、`contains(s, value)`、`union(a, b)`、`intersection(a, b)` を使う。
 
@@ -146,6 +134,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | `env` | 環境変数、コマンドライン引数 |
 | `json` | JSON の読み書き |
 | `regex` | 正規表現 |
+| `string` | 文字数、バイト数、部分文字列 |
 | `system` | OS 情報、終了コード、時間計測 |
 | `http` | HTTP / HTTPS クライアント |
 | `net` | TCP・UDP 通信 |
@@ -196,7 +185,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | --- | --- |
 | `files.exists(path) -> bool` | 指定したパスが存在するかを返す |
 | `files.is_dir(path) -> bool` | 指定したパスがディレクトリかを返す |
-| `files.list_dir(path) -> string[]` | 直下の項目名を返す。`.` と `..` を除き、Unicode コードポイント順に並べる |
+| `files.list_dir(path) -> str[]` | 直下の項目名を返す。`.` と `..` を除き、Unicode コードポイント順に並べる |
 | `files.create_dir(path)` | 指定したディレクトリを1つ作成する |
 
 `files.exists()` と `files.is_dir()` は、パスが存在しなければ `false` を返す。シンボリックリンクの場合は参照先を調べるため、リンク切れも `false` を返す。権限不足などで確認できない場合は `FileError` を送出する。
@@ -212,7 +201,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | `path.join(base, part)` | パスを結合する |
 | `path.basename(value)` | 最後の要素を返す |
 | `path.dirname(value)` | 親ディレクトリ部分を返す |
-| `path.extension(value) -> string?` | ドットを除いた拡張子を返す。なければ `null` |
+| `path.extension(value) -> str?` | ドットを除いた拡張子を返す。なければ `null` |
 | `path.is_absolute(value) -> bool` | 絶対パスかどうかを返す |
 
 たとえば `path.extension("report.txt")` は `"txt"` を返す。
@@ -297,7 +286,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | 関数 | 動作 |
 | --- | --- |
 | `regex.is_match(pattern, text) -> bool` | 文字列のどこかに一致があれば `true` を返す |
-| `regex.find(pattern, text) -> string?` | 最初に一致した部分を返す。一致がなければ `null`、長さゼロの一致は `""` を返す |
+| `regex.find(pattern, text) -> str?` | 最初に一致した部分を返す。一致がなければ `null`、長さゼロの一致は `""` を返す |
 
 不正なパターンには `ValueError` を送出する。
 
@@ -349,7 +338,7 @@ JSON の数値は、小数点と指数のどちらもなければ `int` とし�
 ```basic
 import json
 let data: json.Json = json.parse("""{"name": "Alice", "age": 25}""")
-let name: string = json.as_string(data["name"])
+let name: str = json.as_string(data["name"])
 let age: int = json.as_int(data["age"])
 let output = json.object()
 json.set(output, "name", json.string(name))
@@ -359,7 +348,7 @@ print(json.stringify(output))
 
 ### 2.8 `system` — OS とプロセス
 
-`system.os()` は実行中の OS を `"linux"`、`"windows"`、`"macos"` のいずれかの `string` で返す。
+`system.os()` は実行中の OS を `"linux"`、`"windows"`、`"macos"` のいずれかの `str` で返す。
 
 `system.monotonic_ns()` はプログラム起動からの経過時間をナノ秒単位の `int` で返す。OS の時計を変更しても値は逆戻りしない。2回の呼び出しの差で経過時間を計測できる。
 
@@ -371,15 +360,15 @@ print(json.stringify(output))
 
 ### 2.9 `env` — 環境変数とコマンドライン引数
 
-`env.get(name)` は環境変数の値を `string?` で返す。未設定なら `null`、空の値が設定されていれば `""` を返す。`env.set(name, value)` は現在のプロセスの環境変数を設定し、`env.unset(name)` は削除する。未設定の名前を削除しても正常に終了する。
+`env.get(name)` は環境変数の値を `str?` で返す。未設定なら `null`、空の値が設定されていれば `""` を返す。`env.set(name, value)` は現在のプロセスの環境変数を設定し、`env.unset(name)` は削除する。未設定の名前を削除しても正常に終了する。
 
-`env.args()` は、実行ファイル名を除いたコマンドライン引数を渡された順に `string[]` で返す。引数がなければ空の配列を返す。呼び出すたびに新しい配列を返し、返された配列の変更は後続の呼び出しに影響しない。
+`env.args()` は、実行ファイル名を除いたコマンドライン引数を渡された順に `str[]` で返す。引数がなければ空の配列を返す。呼び出すたびに新しい配列を返し、返された配列の変更は後続の呼び出しに影響しない。
 
 ### 2.10 `http` — HTTP クライアント
 
 `http` は HTTP/HTTPS クライアントを提供する。メソッドは `get()`、`post()`、`put()`、`patch()`、`delete()`。
 
-`get()` と `delete()` は URL の後に `options` を渡せる。`post()`、`put()`、`patch()` の引数は URL、本文、省略可能な `options` の順。本文には `string` または `bytes` を渡す。`string` は UTF-8 に変換し、`bytes` はそのまま送信する。`options` を省略すると既定の設定を使う。リクエストのヘッダー名と値は `options.headers` に文字列で指定する。
+`get()` と `delete()` は URL の後に `options` を渡せる。`post()`、`put()`、`patch()` の引数は URL、本文、省略可能な `options` の順。本文には `str` または `bytes` を渡す。`str` は UTF-8 に変換し、`bytes` はそのまま送信する。`options` を省略すると既定の設定を使う。リクエストのヘッダー名と値は `options.headers` に文字列で指定する。
 
 タイムアウトは `http.default_options()` が返す設定の `timeout` に、秒単位の `float` で指定する。既定値は `30.0`。たとえば `options.timeout = 10.0` と設定し、`http.get(url, options)` に渡す。タイムアウトはリクエスト全体に適用する。接続開始から本文をすべて受信するまでを計測し、リダイレクトも含める。`0` 以下や非有限の設定値には `ValueError`、時間切れには `NetworkError` を送出する。
 
@@ -389,7 +378,7 @@ print(json.stringify(output))
 
 HTTPS では TLS 証明書を検証する。初期版では検証を無効化する設定を提供しない。
 
-応答は `status: int`、`headers: dict[string, string[]]`、`body: string?`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトでは例外を送出する。
+応答は `status: int`、`headers: dict[str, str[]]`、`body: str?`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトでは例外を送出する。
 
 `headers` のキーは小文字のヘッダー名。同名のヘッダーの値は受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取得できる。`body_bytes` は本文のバイト列。`body` は有効な UTF-8 の本文ならその文字列、空の本文なら `""`、不正な UTF-8 を含む本文なら `null`。
 
@@ -439,7 +428,7 @@ UDP では1回の送受信で1つのデータグラムを扱う。空のデー�
 
 `net.udp_bind()` にポート `0` を指定すると、OS が空きポートを割り当てる。
 
-`net.Datagram` は `data: bytes`、`sender_host: string`、`sender_port: int` を持つ。
+`net.Datagram` は `data: bytes`、`sender_host: str`、`sender_port: int` を持つ。
 
 #### ネットワークハンドルの共有とクローズ
 
@@ -467,17 +456,45 @@ TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じ�
 | `test.assert_equal` | 通常の `==` の規則で値が等しいこと |
 | `test.assert_throws` | コールバックから伝播した例外が指定型に一致すること |
 
-`test.assert(condition: bool, fail_msg: string? = null)` の失敗メッセージの既定値は `アサーションに失敗しました`。
+`test.assert(condition: bool, fail_msg: str? = null)` の失敗メッセージの既定値は `アサーションに失敗しました`。
 
-`test.assert_equal(actual, expected, fail_msg: string? = null)` は2つの値を比較する。対象は `byte`、`int`、`float`、`bool`、`string` と、それらの Optional。Optional は `null` とも比較できる。比較可能な型の組み合わせ、混合数値の暗黙変換、NaN の比較は通常の `==` の規則に従う。
+`test.assert_equal(actual, expected, fail_msg: str? = null)` は2つの値を比較する。対象は `byte`、`int`、`float`、`bool`、`str` と、それらの Optional。Optional は `null` とも比較できる。比較可能な型の組み合わせ、混合数値の暗黙変換、NaN の比較は通常の `==` の規則に従う。
 
 `assert_equal` に失敗すると、既定の `値が一致しません` または指定メッセージに比較前の値の表示を添える。文字列は引用符とエスケープで表す。
 
-`test.assert_throws[E](action: func(), fail_msg: string? = null)` は `action` を一度呼び出す。伝播した例外を、明示した標準例外型 `E` と照合する。`Error` はすべての標準例外型に一致する。`action` が正常終了するか、例外型が一致しなければ検証に失敗する。`system.exit()` の終了要求は通常の終了経路へ伝える。
+`test.assert_throws[E](action: func(), fail_msg: str? = null)` は `action` を一度呼び出す。伝播した例外を、明示した標準例外型 `E` と照合する。`Error` はすべての標準例外型に一致する。`action` が正常終了するか、例外型が一致しなければ検証に失敗する。`system.exit()` の終了要求は通常の終了経路へ伝える。
 
 `assert_throws` に失敗すると、既定の `期待した例外が送出されませんでした` または指定メッセージに、期待した型と実際の結果を添える。
 
 `fail_msg` を省略するか `null` を指定すると既定メッセージを使う。空文字列を指定すると既定メッセージを付けず、`assert_equal` と `assert_throws` は実際値と期待値などの詳細だけを記録する。
+
+### 2.13 `string` — 文字列操作
+
+`import string` で文字列の長さを調べたり、指定範囲を取り出したりできる。
+
+| 関数 | 結果 |
+| --- | --- |
+| `string.len(text: str) -> int` | Unicode コードポイント数 |
+| `string.bytelen(text: str) -> int` | UTF-8 のバイト数 |
+| `string.charat(text: str, index: int) -> str` | 指定位置の1コードポイント |
+| `string.substr(text: str, start: int, count: int) -> str` | 指定範囲の部分文字列 |
+
+`string.charat()` と `string.substr()` の位置は、先頭の Unicode コードポイントを `0` として数える。コードポイント数は、見た目の1文字に当たる書記素クラスタの数と異なることがある。
+
+- `string.charat()` の位置は `0 <= index < string.len(text)` の範囲で指定する。
+- `string.substr()` の開始位置は `0 <= start <= string.len(text)` の範囲で指定する。個数は `0 <= count <= string.len(text) - start` の範囲で指定する。`count` が `0` なら空文字列を返す。
+
+位置や個数が範囲を外れると `IndexError` を送出する。
+
+| 式 | 結果 |
+| --- | --- |
+| `string.len("A😀B")` | `3` |
+| `string.bytelen("A😀B")` | `6` |
+| `string.charat("A😀B", 1)` | `"😀"` |
+| `string.charat("A😀B", 3)` | `IndexError` |
+| `string.substr("A😀B", 1, 2)` | `"😀B"` |
+| `string.substr("A😀B", 3, 0)` | `""` |
+| `string.substr("A😀B", 2, 2)` | `IndexError` |
 
 ## 3. 詳細仕様が残る項目
 

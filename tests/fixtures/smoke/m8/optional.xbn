@@ -20,12 +20,12 @@ func main()
     if zero != null and zero >= 0 then
         print(zero + 2)
     endif
-    let first: string? = "same"
-    let last: string? = "same"
+    let first: str? = "same"
+    let last: str? = "same"
     print(first == last, first != null)
-    let text: string? = null
+    let text: str? = null
     print(text ?? "fallback")
-    let entries: dict[string, int?] = {"null": null, "zero": 0}
+    let entries: dict[str, int?] = {"null": null, "zero": 0}
     print(get(entries, "null") == null, get(entries, "missing") == null)
     print(contains(entries, "null"), contains(entries, "missing"))
     print(get(entries, "zero") ?? 5)

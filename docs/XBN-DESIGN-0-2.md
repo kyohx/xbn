@@ -2,7 +2,7 @@
 
 v0.2.0 では参照カウントを補う循環回収を提案する。言語機能の追加案は、構造体メソッド・プロパティ・非公開フィールド、構造体が実装するインターフェース、名前付きの関数内関数。構造体は引き続き値型とし、クラスは導入予定なし。外部モジュールの静的ライブラリ、プロジェクト設定、診断の拡充、最適化も v0.2.0 で扱う。
 
-構文、API 名、初期設定値は v0.2.0 の案で、サンプルの出力は期待値を示す。現行の仕様と実装は [v0.1.23 言語仕様](XBN-LANGUAGE-SPEC.md) と [処理系実装設計書](XBN-DESIGN-0-1.md) を参照する。
+構文、API 名、初期設定値は v0.2.0 の案で、サンプルの出力は期待値を示す。現行の仕様と実装は [v0.1.24 言語仕様](XBN-LANGUAGE-SPEC.md) と [処理系実装設計書](XBN-DESIGN-0-1.md) を参照する。
 
 ## 1. 軽量 GC
 
@@ -214,21 +214,21 @@ endfunc
 
 ```basic
 interface Named
-    func label() -> string
+    func label() -> str
 endinterface
 
 struct User implements Named
-    name: string
+    name: str
 
-    pub func label() -> string
+    pub func label() -> str
         return self.name
     endfunc
 endstruct
 
 struct Team implements Named
-    name: string
+    name: str
 
-    pub func label() -> string
+    pub func label() -> str
         return "team:" + self.name
     endfunc
 endstruct

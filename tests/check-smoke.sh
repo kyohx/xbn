@@ -32,4 +32,18 @@ check_rejects "$fixtures/m5/invalid-condition.xbn" \
 cp "$fixtures/m6/invalid-import/broken.xbn" "$check_dir/shared.xbn"
 check_rejects "$check_dir/main.xbn" "$check_dir/shared.xbn:3:12:"
 
+check_string_source_rejects() {
+    printf 'func main()\n    %s\nendfunc\n' "$1" > "$check_dir/text.xbn"
+    check_rejects "$check_dir/text.xbn" "$2"
+}
+
+check_string_source_rejects 'let value: string = "text"' 'string'
+check_string_source_rejects 'let value: str = 1' '`str` 型の式が必要です'
+check_string_source_rejects 'print(string.len("text"))' '未定義の名前です: string'
+check_string_source_rejects 'print(len("text"))' \
+    '`len()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です'
+check_string_source_rejects 'print(bytelen("text"))' 'bytelen'
+check_string_source_rejects 'print(charat("text", 0))' 'charat'
+check_string_source_rejects 'print(substr("text", 0, 1))' 'substr'
+
 printf 'XBN check smoke tests passed\n'

@@ -1,16 +1,16 @@
 ' アサーションの成功・捕捉、引数の評価順、混合数値・Optional・NaN の等価性を検証する。
 import test
 
-let log: string = ""
+let log: str = ""
 
 alias ExpectedError = ValueError
 
-func number(label: string, result: int) -> int
+func number(label: str, result: int) -> int
     log += label
     return result
 endfunc
 
-func message() -> string?
+func message() -> str?
     log += "M"
     return null
 endfunc
@@ -30,7 +30,7 @@ func nan_mismatch()
     test.assert_equal(value, value)
 endfunc
 
-func message_failure() -> string
+func message_failure() -> str
     throw KeyError("argument")
 endfunc
 
@@ -50,7 +50,7 @@ func test_assertions()
     let lower: float? = -0.0
     let upper: float? = 0.0
     test.assert_equal(lower, upper)
-    let absent: string? = null
+    let absent: str? = null
     test.assert_equal(absent, null)
     test.assert_equal(byte(7), 7)
     test.assert_equal(7, 7.0)

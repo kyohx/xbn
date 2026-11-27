@@ -1,4 +1,4 @@
-# XBN 標準例外リファレンス v0.1.23（ベータ）
+# XBN 標準例外リファレンス v0.1.24（ベータ）
 
 標準例外11種のコンストラクターを収録する。各コンストラクターは例外値を生成し、`throw` がその値を送出する。`catch e: Error` はすべての標準例外を捕捉する。捕捉順や `finally` の規則は [言語仕様書の「例外と診断」](XBN-LANGUAGE-SPEC.md#61-例外と診断) を参照。
 
@@ -27,7 +27,7 @@
 **関数の書式**
 
 ```text
-Error(message: string) -> Error
+Error(message: str) -> Error
 ```
 
 **引数**
@@ -65,7 +65,7 @@ Error を捕捉
 **関数の書式**
 
 ```text
-FileError(message: string) -> FileError
+FileError(message: str) -> FileError
 ```
 
 **引数**
@@ -103,7 +103,7 @@ FileError を捕捉
 **関数の書式**
 
 ```text
-NetworkError(message: string) -> NetworkError
+NetworkError(message: str) -> NetworkError
 ```
 
 **引数**
@@ -141,7 +141,7 @@ NetworkError を捕捉
 **関数の書式**
 
 ```text
-ProcessError(message: string) -> ProcessError
+ProcessError(message: str) -> ProcessError
 ```
 
 **引数**
@@ -179,7 +179,7 @@ ProcessError を捕捉
 **関数の書式**
 
 ```text
-ValueError(message: string) -> ValueError
+ValueError(message: str) -> ValueError
 ```
 
 **引数**
@@ -217,7 +217,7 @@ ValueError を捕捉
 **関数の書式**
 
 ```text
-IndexError(message: string) -> IndexError
+IndexError(message: str) -> IndexError
 ```
 
 **引数**
@@ -255,7 +255,7 @@ IndexError を捕捉
 **関数の書式**
 
 ```text
-KeyError(message: string) -> KeyError
+KeyError(message: str) -> KeyError
 ```
 
 **引数**
@@ -293,7 +293,7 @@ KeyError を捕捉
 **関数の書式**
 
 ```text
-ZeroDivisionError(message: string) -> ZeroDivisionError
+ZeroDivisionError(message: str) -> ZeroDivisionError
 ```
 
 **引数**
@@ -331,7 +331,7 @@ ZeroDivisionError を捕捉
 **関数の書式**
 
 ```text
-OverflowError(message: string) -> OverflowError
+OverflowError(message: str) -> OverflowError
 ```
 
 **引数**
@@ -369,7 +369,7 @@ OverflowError を捕捉
 **関数の書式**
 
 ```text
-EOFError(message: string) -> EOFError
+EOFError(message: str) -> EOFError
 ```
 
 **引数**
@@ -407,7 +407,7 @@ EOFError を捕捉
 **関数の書式**
 
 ```text
-AssertionError(message: string) -> AssertionError
+AssertionError(message: str) -> AssertionError
 ```
 
 **引数**
