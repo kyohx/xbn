@@ -46,6 +46,14 @@ try {
         if ($LASTEXITCODE -ne 23 -or ($output -join "`n") -ne "inner`nouter") {
             throw "Unexpected exit code or finally order: $LASTEXITCODE, $output"
         }
+
+        $withInput = Join-Path $temp 'with input.txt'
+        Set-Content -LiteralPath $withInput -Value 'with test'
+        $withFixture = Join-Path $repo 'tests/fixtures/smoke/m8/with.xbn'
+        $output = & $compiler run $withFixture -- $withInput 2>&1
+        if ($LASTEXITCODE -ne 23 -or ($output -join "`n") -ne 'closed on exit') {
+            throw "Unexpected with cleanup or exit code: $LASTEXITCODE, $output"
+        }
     }
 
     $fixtures = Join-Path $repo 'tests/fixtures/smoke'
