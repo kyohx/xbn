@@ -395,6 +395,7 @@ impl Builder {
                 _ => old_span,
             };
             match stmt {
+                HirStmt::Block(body) => self.statements(body),
                 HirStmt::Store {
                     local,
                     value,

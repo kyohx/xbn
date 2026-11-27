@@ -1,0 +1,89 @@
+import env
+import files
+import system
+import test
+
+let acquisitions = 0
+
+func acquire(path: str) -> files.File
+    acquisitions += 1
+    return files.open(path, "rb")
+endfunc
+
+func expect_closed(handle: files.File)
+    try
+        files.read(handle, 0)
+    catch e: FileError
+        return
+    endtry
+    throw AssertionError("ハンドルが閉じていません")
+endfunc
+
+func return_handle(path: str) -> files.File
+    with active = acquire(path)
+        return active
+    endwith
+endfunc
+
+func main()
+    let path = env.args()[0]
+    let handle = files.open(path, "rb")
+    with handle = handle
+        let count: int = 1
+        test.assert_equal(len(files.read(handle, count)), count)
+    endwith
+    expect_closed(handle)
+
+    expect_closed(return_handle(path))
+    test.assert_equal(acquisitions, 1)
+
+    let handle_for_break = files.open(path, "rb")
+    while true
+        with active = handle_for_break
+            while true
+                break
+            endwhile
+            test.assert_equal(len(files.read(active, 1)), 1)
+            break
+        endwith
+    endwhile
+    expect_closed(handle_for_break)
+
+    let outer = acquire(path)
+    let inner = acquire(path)
+    try
+        with first = outer
+            try
+                with second = inner
+                    test.assert_equal(len(files.read(second, 1)), 1)
+                    throw ValueError("with test")
+                endwith
+            finally
+                expect_closed(inner)
+                test.assert_equal(len(files.read(first, 1)), 1)
+            endtry
+        endwith
+        throw AssertionError("本体の例外が伝播しませんでした")
+    catch e: ValueError
+        expect_closed(outer)
+    endtry
+
+    try
+        with missing = acquire(path + "/missing")
+            throw AssertionError("取得が失敗したら本体を実行しない")
+        endwith
+        throw AssertionError("取得式の例外が伝播しませんでした")
+    catch e: FileError
+        test.assert_equal(acquisitions, 4)
+    endtry
+
+    let handle_for_exit = files.open(path, "rb")
+    try
+        with active = handle_for_exit
+            system.exit(23)
+        endwith
+    finally
+        expect_closed(handle_for_exit)
+        print("closed on exit")
+    endtry
+endfunc

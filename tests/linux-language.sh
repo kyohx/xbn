@@ -52,6 +52,14 @@ inner
 outer
 OUTPUT
 
+build "$fixtures/m8/with.xbn"
+printf 'with test\n' > "$workdir/with-input"
+status=0
+"$workdir/program" "$workdir/with-input" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 23
+test ! -s "$workdir/stderr" || { cat "$workdir/stderr" >&2; exit 1; }
+test "$(cat "$workdir/stdout")" = 'closed on exit'
+
 check_language_output exit-replaced.xbn <<'OUTPUT'
 recovered
 range checked

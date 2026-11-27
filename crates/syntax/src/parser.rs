@@ -318,6 +318,20 @@ impl Parser<'_> {
                 StmtKind::Throw(self.expression(0)?)
             }
             Kind::Try => self.try_statement()?,
+            Kind::With => {
+                self.cursor += 1;
+                let name = self.name()?;
+                self.expect(Kind::Equal, "`=`")?;
+                let resource = self.expression(0)?;
+                self.line_end()?;
+                let body = self.body(&[Kind::EndWith])?;
+                self.expect(Kind::EndWith, "`endwith`")?;
+                StmtKind::With {
+                    name,
+                    resource,
+                    body,
+                }
+            }
             Kind::Return => {
                 self.cursor += 1;
                 let value = (!matches!(self.current().kind, Kind::Newline | Kind::Eof))
