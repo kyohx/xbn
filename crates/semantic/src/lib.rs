@@ -52,6 +52,7 @@ pub struct HirFunction {
 
 #[derive(Debug)]
 pub enum HirStmt {
+    Block(Vec<HirStmt>),
     Store {
         local: LocalId,
         value: HirExpr,
@@ -475,6 +476,11 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     finally,
                 }
             }
+            StmtKind::With {
+                name,
+                resource,
+                body,
+            } => self.with_resource(name, resource, body)?,
             StmtKind::Return(value) => {
                 if !self.finally_loops.is_empty() {
                     return Err(Diagnostic {
@@ -691,6 +697,59 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             }
         };
         Ok(Some(statement))
+    }
+
+    fn with_resource(
+        &mut self,
+        name: &Name,
+        resource: &Expr,
+        body: &[Stmt],
+    ) -> Result<HirStmt, Diagnostic> {
+        use xb_abi::standard::PublicType::{File, TcpListener, TcpStream, UdpSocket};
+
+        let value = self.expression(resource, false, None)?;
+        let close = match value.ty {
+            Type::Standard(File) => Operation::FilesClose,
+            Type::Standard(TcpStream | TcpListener) => Operation::TcpClose,
+            Type::Standard(UdpSocket) => Operation::UdpClose,
+            _ => {
+                return Err(Diagnostic {
+                    span: resource.span,
+                    message: format!(
+                        "`with` にはファイルまたはソケットのハンドルが必要です。式の型は `{}` です",
+                        value.ty
+                    ),
+                });
+            }
+        };
+        self.scopes.push(HashMap::new());
+        let local = self.declare_local(name, value.ty.clone(), false)?;
+        let body = self.statements(body)?;
+        self.scopes.pop();
+
+        let cleanup = collections::builtin(
+            close,
+            vec![HirExpr {
+                span: name.span,
+                ty: value.ty.clone(),
+                kind: HirExprKind::Local(local),
+            }],
+            Type::Void,
+            name.span,
+        );
+        // Acquire before installing the finally handler, and keep the local alive through cleanup.
+        Ok(HirStmt::Block(vec![
+            HirStmt::Store {
+                local,
+                value,
+                initialize: true,
+            },
+            HirStmt::Try {
+                body,
+                catches: Vec::new(),
+                finally: Some(vec![HirStmt::Call(cleanup)]),
+            },
+        ]))
     }
 
     fn declare(&mut self, name: &Name, binding: Binding) -> Result<(), Diagnostic> {

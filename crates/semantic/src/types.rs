@@ -307,7 +307,8 @@ impl Resolver<'_, '_> {
                 }
                 StmtKind::While { body, .. }
                 | StmtKind::For { body, .. }
-                | StmtKind::ForIn { body, .. } => self.body(module, body, params)?,
+                | StmtKind::ForIn { body, .. }
+                | StmtKind::With { body, .. } => self.body(module, body, params)?,
                 StmtKind::Try {
                     body,
                     catches,

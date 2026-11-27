@@ -250,7 +250,8 @@ fn written_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
             }
             StmtKind::While { body, .. }
             | StmtKind::For { body, .. }
-            | StmtKind::ForIn { body, .. } => written_names(body, names),
+            | StmtKind::ForIn { body, .. }
+            | StmtKind::With { body, .. } => written_names(body, names),
             StmtKind::Try {
                 body,
                 catches,

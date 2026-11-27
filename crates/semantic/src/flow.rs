@@ -34,6 +34,7 @@ fn statement_flow(statement: &HirStmt) -> Flow {
         breaks: false,
     };
     match statement {
+        HirStmt::Block(body) => sequence(body),
         HirStmt::Return(_) | HirStmt::Throw(_) => Flow::default(),
         HirStmt::Call(HirExpr {
             kind:

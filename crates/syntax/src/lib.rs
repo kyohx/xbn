@@ -98,6 +98,11 @@ pub enum StmtKind {
         catches: Vec<Catch>,
         finally: Option<Vec<Stmt>>,
     },
+    With {
+        name: Name,
+        resource: Expr,
+        body: Vec<Stmt>,
+    },
     Assign {
         target: Expr,
         value: Expr,

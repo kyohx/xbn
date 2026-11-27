@@ -142,7 +142,8 @@ pub(super) fn specialize_body(body: &mut [Stmt], args: &[Type]) {
             }
             StmtKind::For { body, .. }
             | StmtKind::ForIn { body, .. }
-            | StmtKind::While { body, .. } => specialize_body(body, args),
+            | StmtKind::While { body, .. }
+            | StmtKind::With { body, .. } => specialize_body(body, args),
             StmtKind::Try {
                 body,
                 catches,

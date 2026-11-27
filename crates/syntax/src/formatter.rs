@@ -109,8 +109,8 @@ impl Formatter {
         use Kind::*;
 
         match kind {
-            EndFunc | EndStruct | EndEnum | EndIf | EndWhile | Next | EndTry | Else | Catch
-            | Finally => self.block_depth -= 1,
+            EndFunc | EndStruct | EndEnum | EndIf | EndWhile | Next | EndTry | EndWith | Else
+            | Catch | Finally => self.block_depth -= 1,
             Case => {
                 let has_case = self.switch_has_case.last_mut().expect("case inside switch");
                 self.block_depth -= usize::from(*has_case);
@@ -124,7 +124,8 @@ impl Formatter {
         }
         self.line_depth = self.block_depth;
         match kind {
-            Func | Struct | Enum | If | Else | While | For | Try | Catch | Finally | Case => {
+            Func | Struct | Enum | If | Else | While | For | Try | Catch | Finally | With
+            | Case => {
                 self.block_depth += 1;
             }
             Switch => {
@@ -211,7 +212,7 @@ mod tests {
             "pub /* exported */ func main ( )\n",
             "switch (1+2)\ncase 3,4\n",
             "try\nif not false then\nprint (+1- -2)\nelse\nprint (0)\nendif\n",
-            "catch e:Error\nthrow e\nfinally\nprint (1)\nendtry\n",
+            "catch e:Error\nthrow e\nfinally\nwith file=open()\nprint (file)\nendwith\nendtry\n",
             "case else\nprint (2)\nendswitch\nendfunc\n"
         );
         let expected = concat!(
@@ -223,7 +224,7 @@ mod tests {
             "                    print(+1 - -2)\n                else\n",
             "                    print(0)\n                endif\n",
             "            catch e: Error\n                throw e\n",
-            "            finally\n                print(1)\n            endtry\n",
+            "            finally\n                with file = open()\n                    print(file)\n                endwith\n            endtry\n",
             "        case else\n            print(2)\n    endswitch\nendfunc\n"
         );
         assert_format(source, expected);

@@ -46,4 +46,24 @@ check_string_source_rejects 'print(bytelen("text"))' 'bytelen'
 check_string_source_rejects 'print(charat("text", 0))' 'charat'
 check_string_source_rejects 'print(substr("text", 0, 1))' 'substr'
 
+check_with_source_rejects() {
+    {
+        printf 'import files\n\nfunc main()\n'
+        printf '%s\n' "$1"
+        printf 'endfunc\n'
+    } > "$check_dir/resource.xbn"
+    check_rejects "$check_dir/resource.xbn" "$2"
+}
+
+check_with_source_rejects 'with file = 42
+endwith' '`with` にはファイルまたはソケットのハンドルが必要です'
+check_with_source_rejects 'with file = files.open("data.bin", "rb")
+    file = files.open("other.bin", "rb")
+endwith' '読み取り専用の名前には代入できません: file'
+check_with_source_rejects 'with file = files.open("data.bin", "rb")
+endwith
+files.close(file)' '未定義の名前です: file'
+check_with_source_rejects 'with file = files.open("data.bin", "rb"), other = files.open("other.bin", "rb")
+endwith' '改行'
+
 printf 'XBN check smoke tests passed\n'

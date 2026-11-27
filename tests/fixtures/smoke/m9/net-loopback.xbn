@@ -6,11 +6,19 @@ func main()
     let listener: net.TcpListener = net.tcp_listen("127.0.0.1", 0)
     let client: net.TcpStream = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
     let server = net.tcp_accept(listener)
-    net.tcp_close(listener)
-    net.tcp_close(listener)
+    with active = listener
+        test.assert(net.tcp_local_port(active) > 0)
+    endwith
+    try
+        net.tcp_local_port(listener)
+        throw AssertionError("TCP の待ち受けが閉じていません")
+    catch error: NetworkError
+        net.tcp_close(listener)
+    endtry
     test.assert_equal(len(net.tcp_read(server, 0)), 0, "0バイトの読み取り")
-    net.tcp_write(client, b"hello")
-    net.tcp_close(client)
+    with active = client
+        net.tcp_write(active, b"hello")
+    endwith
     let message = net.tcp_read(server, 5)
     let received = decode(message)
     while len(message) > 0
@@ -27,13 +35,14 @@ func main()
         print("closed TCP")
     endtry
     let socket: net.UdpSocket = net.udp_bind("127.0.0.1", 0)
-    let port = net.udp_local_port(socket)
-    net.udp_send(socket, "127.0.0.1", port, b"")
-    let packet: net.Datagram = net.udp_recv(socket)
-    test.assert_equal(len(packet.data), 0, "UDP の空データグラム")
-    test.assert_equal(packet.sender_host, "127.0.0.1", "UDP 送信元")
-    test.assert_equal(packet.sender_port, port, "UDP 送信ポート")
-    net.udp_close(socket)
+    with active = socket
+        let port = net.udp_local_port(active)
+        net.udp_send(active, "127.0.0.1", port, b"")
+        let packet: net.Datagram = net.udp_recv(active)
+        test.assert_equal(len(packet.data), 0, "UDP の空データグラム")
+        test.assert_equal(packet.sender_host, "127.0.0.1", "UDP 送信元")
+        test.assert_equal(packet.sender_port, port, "UDP 送信ポート")
+    endwith
     try
         net.udp_recv(socket)
     catch error: NetworkError

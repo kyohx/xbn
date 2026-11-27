@@ -12,7 +12,7 @@ v0.2.0 では参照カウントを補う循環回収を提案する。言語機�
 
 実行モデルは同期・単一スレッドで、GC の1回分は短い停止を伴う。回収器は作業量を制限する。処理時間はアロケーターや OS のハンドルを閉じる処理にも左右され、上限は保証しない。一時的な保護参照は、取り外すまでオブジェクトの物理的な解放を遅らせることがある。
 
-ローカル変数、仮引数、一時値、モジュール変数、メソッド受け手、保留中の戻り値・例外・終了要求は生存判定に反映する。ファイルやソケットは最後の参照を失うと閉じる。決まった時点で閉じるには明示的にクローズするか `finally` を使う。ユーザー定義のデストラクター、ファイナライザー、弱参照 API は v0.2.0 の対象外。
+ローカル変数、仮引数、一時値、モジュール変数、メソッド受け手、保留中の戻り値・例外・終了要求は生存判定に反映する。ファイルやソケットは最後の参照を失うと閉じる。決まった時点で閉じるには、明示的なクローズ、`with`、`finally` を使う。ユーザー定義のデストラクター、ファイナライザー、弱参照 API は v0.2.0 の対象外。
 
 ### 1.2 候補の検出
 
@@ -266,6 +266,48 @@ team:XBN
 4. MIR には通常の構造体メソッドと同じ直接呼び出しを出す。既存の受け手コピー、評価順序、例外伝播を適用する。Cranelift には既存の直接呼び出しを渡す。インターフェース契約の検査と解決はコンパイラ内で完了し、専用のランタイム表現や GC の追跡規則は不要。
 
 既存の単相化と直接呼び出しを使い、制約付き本体の型検査と特殊化時のメソッド解決を加える。具体型が増えるとコード量とコンパイル時間が増え得るため、同一の具体化は共有する。
+
+### `with` の終了処理
+
+v0.2.0 では、利用者が定義した構造体を `with` でも使えるようにする。処理系が提供する `Closeable` の契約は、引数と戻り値のない `close()` とする。
+
+```basic
+interface Closeable
+    func close()
+endinterface
+```
+
+構造体は `implements Closeable` を宣言し、`pub func close()` を定義する。次の例ではファイルを閉じた後にメッセージを表示する。
+
+```basic
+import files
+
+struct LoggedFile implements Closeable
+    private handle: files.File
+    name: str
+
+    pub func write(data: bytes)
+        files.write(self.handle, data)
+    endfunc
+
+    pub func close()
+        files.close(self.handle)
+        print(f"closed: {self.name}")
+    endfunc
+endstruct
+
+func main()
+    with log = LoggedFile(files.open("log.txt", "wb"), "log.txt")
+        log.write(b"hello")
+    endwith
+endfunc
+```
+
+構文と終了条件は [v0.1 の `with` の規則](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ) を適用する。束縛した名前は具体型を持ち、変数自体の再代入を禁止する。メソッドによるフィールド更新を許し、終了処理は更新後の値に対して実行する。
+
+`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` の `Closeable` への適合は処理系が定義する。対応する既存のクローズ操作を `close()` の実装として使う。
+
+型引数に `T: Closeable` を指定したジェネリック関数でも `with` を使える。具体型が決まった時点で `close()` の実装を解決し、`finally` から直接呼び出す。`close()` が例外を送出した場合も、`finally` の例外伝播規則に従う。
 
 ## 4. 関数内関数
 
