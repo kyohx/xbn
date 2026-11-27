@@ -1,5 +1,5 @@
 use super::*;
-use xb_abi::standard::{Module, Type as ApiType};
+use xb_abi::standard::{Module, PublicType, Type as ApiType};
 
 pub(super) fn language_type(ty: ApiType) -> Type {
     match ty {
@@ -105,6 +105,34 @@ impl Analyzer<'_, '_> {
         let (op, ty) = match name.text.as_str() {
             "int" | "float" | "bool" | "str" => {
                 return self.cast_builtin(name, args, span).map(Some);
+            }
+            "is_closed" => {
+                let [value] = args else {
+                    return Err(Diagnostic {
+                        span,
+                        message: "`is_closed()` には引数が1つ必要です".into(),
+                    });
+                };
+                let value = self.expression(value, false, None)?;
+                use PublicType::{File, TcpListener, TcpStream, UdpSocket};
+                if !matches!(
+                    value.ty,
+                    Type::Stream(_) | Type::Standard(File | TcpStream | TcpListener | UdpSocket)
+                ) {
+                    return Err(Diagnostic {
+                        span: value.span,
+                        message: format!(
+                            "`is_closed()` にはストリーム、ファイルハンドル、ソケットのいずれかが必要です。引数の型は `{}` です",
+                            value.ty
+                        ),
+                    });
+                }
+                return Ok(Some(collections::builtin(
+                    Operation::IsClosed,
+                    vec![value],
+                    Type::Bool,
+                    span,
+                )));
             }
             "input" if args.len() <= 1 => (Operation::Input, Type::String),
             "read_line" if args.is_empty() => {

@@ -173,6 +173,7 @@ operations! {
     StreamBegin,
     StreamNext,
     StreamClose,
+    IsClosed,
 }
 
 pub const PRINT_INT: i64 = 0;

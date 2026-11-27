@@ -1,4 +1,4 @@
-# XBN 組み込み関数・標準ライブラリリファレンス v0.1.25（ベータ）
+# XBN 組み込み関数・標準ライブラリリファレンス v0.1.26（ベータ）
 
 XBN の組み込み関数と標準モジュールの公開関数をまとめた。動作規則は [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) と [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。
 
@@ -342,6 +342,53 @@ endfunc
 
 ```text
 2 12 4
+```
+
+### `is_closed`
+
+**関数名**　`is_closed`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+is_closed(value: stream[T] | files.File | net.TcpStream | net.TcpListener | net.UdpSocket) -> bool
+```
+
+**引数**
+
+- `value` — 状態を調べるストリームまたはハンドル。
+
+**戻り値**　反復の後始末が済んだストリーム、または閉じたハンドルなら `true`。
+
+**機能説明**　現在の状態を返す。読み込み、反復、クローズは行わない。型ごとの条件は [標準ライブラリ仕様の第1.7節](XBN-STANDARD-LIBRARY.md#17-クローズ状態) を参照。
+
+**サンプルコード**
+
+```basic
+func numbers() -> stream[int]
+    yield 1
+    yield 2
+endfunc
+
+func main()
+    let source = numbers()
+    print(is_closed(source))
+    for number in source
+        print(number)
+        break
+    next
+    print(is_closed(source))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+false
+1
+true
 ```
 
 ### `format`

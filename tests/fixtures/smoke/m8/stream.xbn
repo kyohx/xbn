@@ -5,6 +5,7 @@ import test
 
 let defaults = 0
 let starts = 0
+let inspected: stream[int]? = null
 
 func default_count() -> int
     defaults += 1
@@ -69,9 +70,15 @@ func missing_file(path: str) -> stream[bytes]
 endfunc
 
 func cleanup_error() -> stream[int]
+    let source = inspected
+    if source == null then
+        throw AssertionError("調べるストリームが必要です")
+    endif
+    test.assert(not is_closed(source))
     try
         yield 1
     finally
+        test.assert(not is_closed(source))
         throw ValueError("終了処理の例外")
     endtry
 endfunc
@@ -80,10 +87,12 @@ func main()
     let path = env.args()[0]
     let nullable = same_stream(repeat_value[str?](null))
     test.assert_equal(defaults, 1)
+    test.assert(not is_closed(nullable))
     test.assert_equal(starts, 0)
     let count = 0
     for item in nullable
         test.assert_equal(item, null)
+        test.assert(not is_closed(nullable))
         try
             for duplicate in nullable
                 throw AssertionError("反復中のストリームを再開しました")
@@ -95,6 +104,7 @@ func main()
     next
     test.assert_equal(count, 2)
     test.assert_equal(starts, 1)
+    test.assert(is_closed(nullable))
     for item in nullable
         throw AssertionError("完了したストリームを再開しました")
     next
@@ -116,6 +126,7 @@ func main()
         break
     next
     test.assert_equal(text, "ABCD")
+    test.assert(is_closed(chunks))
     expect_closed(handle)
 
     let returning = files.open(path, "rb")
@@ -147,15 +158,19 @@ func main()
         next
         throw AssertionError("例外が反復側に伝わりませんでした")
     catch e: FileError
+        test.assert(is_closed(pending))
         print("lazy file error")
     endtry
 
+    let failing = cleanup_error()
+    inspected = failing
     try
-        for value in cleanup_error()
+        for value in failing
             break
         next
         throw AssertionError("後始末の例外が伝わりませんでした")
     catch e: ValueError
+        test.assert(is_closed(failing))
         print("cleanup error")
     endtry
 

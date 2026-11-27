@@ -11,6 +11,7 @@ func acquire(path: str) -> files.File
 endfunc
 
 func expect_closed(handle: files.File)
+    test.assert(is_closed(handle))
     try
         files.read(handle, 0)
     catch e: FileError
@@ -31,6 +32,9 @@ func main()
     with handle = handle
         let count: int = 1
         test.assert_equal(len(files.read(handle, count)), count)
+        files.read(handle, 4096)
+        test.assert_equal(len(files.read(handle, 1)), 0)
+        test.assert(not is_closed(handle))
     endwith
     expect_closed(handle)
 
