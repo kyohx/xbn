@@ -25,6 +25,7 @@ pub(super) fn substitute(ty: &Type, args: &[Type]) -> Type {
         Type::Array(element, rank) => Type::Array(Box::new(substitute(element, args)), *rank),
         Type::Optional(inner) => Type::Optional(Box::new(substitute(inner, args))),
         Type::Set(inner) => Type::Set(Box::new(substitute(inner, args))),
+        Type::Stream(inner) => Type::Stream(Box::new(substitute(inner, args))),
         Type::Dict(key, value) => Type::Dict(
             Box::new(substitute(key, args)),
             Box::new(substitute(value, args)),
@@ -57,7 +58,9 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
         }
         (Type::Param(_), _) => false,
         (Type::Array(a, left), Type::Array(b, right)) if left == right => fill(a, b, slots),
-        (Type::Optional(a), Type::Optional(b)) | (Type::Set(a), Type::Set(b)) => fill(a, b, slots),
+        (Type::Optional(a), Type::Optional(b))
+        | (Type::Set(a), Type::Set(b))
+        | (Type::Stream(a), Type::Stream(b)) => fill(a, b, slots),
         (Type::Dict(ak, av), Type::Dict(bk, bv)) => fill(ak, bk, slots) && fill(av, bv, slots),
         (Type::Struct(a), Type::Struct(b)) if a.module == b.module && a.item == b.item => a
             .arguments
@@ -79,7 +82,7 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
 fn has_param(ty: &Type) -> bool {
     match ty {
         Type::Param(_) => true,
-        Type::Array(ty, _) | Type::Optional(ty) | Type::Set(ty) => has_param(ty),
+        Type::Array(ty, _) | Type::Optional(ty) | Type::Set(ty) | Type::Stream(ty) => has_param(ty),
         Type::Dict(a, b) => has_param(a) || has_param(b),
         Type::Struct(id) => id.arguments.iter().any(has_param),
         Type::Function(args, result) => {
@@ -91,7 +94,7 @@ fn has_param(ty: &Type) -> bool {
 
 pub(super) fn validate(ty: &Type, span: Span) -> Result<(), Diagnostic> {
     match ty {
-        Type::Array(inner, _) => validate(inner, span)?,
+        Type::Array(inner, _) | Type::Stream(inner) => validate(inner, span)?,
         Type::Optional(inner) => {
             if matches!(**inner, Type::Optional(_)) {
                 return Err(Diagnostic {

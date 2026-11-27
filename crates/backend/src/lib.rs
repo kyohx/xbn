@@ -1,17 +1,20 @@
+mod streams;
+
 use cranelift_codegen::ir::{
     AbiParam, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, TrapCode, Value,
     condcodes::IntCC, types,
 };
 use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{isa, settings};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule, object};
 use std::error::Error;
+use streams::{StreamFrame, define_stream_factory, stream_entry};
 use xb_middle::{
     CallTarget, CheckedArithmetic, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, FailureCode,
-    Instruction, IntegerBinary, MirFunction, MirProgram, Operation, SourceFile, Span, Terminator,
-    ValueId,
+    Instruction, IntegerBinary, MirFunction, MirProgram, Operation, STREAM_YIELDED, Slot,
+    SourceFile, Span, Terminator, ValueId,
 };
 
 type BackendResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -116,7 +119,11 @@ fn emit_for_target(
         } else {
             format!("xb_fn_{index}")
         };
-        let sig = language_signature(&module, function.parameter_count, function.returns_value);
+        let sig = language_signature(
+            &module,
+            function.parameter_count,
+            function.returns_value || function.yield_kind.is_some(),
+        );
         let id = module.declare_function(&name, Linkage::Local, &sig)?;
         function_ids.push(id);
     }
@@ -135,7 +142,7 @@ fn emit_for_target(
     let check_allocations = if program
         .functions
         .iter()
-        .any(|function| !function.managed_slots.is_empty())
+        .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
     {
         Some(module.declare_function("xb_check_allocations", Linkage::Import, &entry_sig)?)
     } else {
@@ -167,9 +174,37 @@ fn emit_for_target(
     let user_main = function_ids[program.entry.0];
 
     let mut context = module.make_context();
-    for (function, id) in program.functions.iter().zip(function_ids.iter().copied()) {
-        context.func.signature =
-            language_signature(&module, function.parameter_count, function.returns_value);
+    for (index, (function, id)) in program
+        .functions
+        .iter()
+        .zip(function_ids.iter().copied())
+        .enumerate()
+    {
+        let body = if let Some(kind) = function.yield_kind {
+            let signature = status_signature(&module, 4);
+            let resume = module.declare_function(
+                &format!("xb_resume_{index}"),
+                Linkage::Local,
+                &signature,
+            )?;
+            context.func.signature = language_signature(&module, function.parameter_count, true);
+            define_stream_factory(
+                &mut module,
+                &mut context.func,
+                &mut builder_context,
+                function,
+                kind,
+                resume,
+            )?;
+            module.define_function(id, &mut context)?;
+            module.clear_context(&mut context);
+            context.func.signature = signature;
+            resume
+        } else {
+            context.func.signature =
+                language_signature(&module, function.parameter_count, function.returns_value);
+            id
+        };
         let print_ref = module.declare_func_in_func(print, &mut context.func);
         define_body(
             &mut module,
@@ -182,7 +217,7 @@ fn emit_for_target(
             &runtime_ids,
             program.sources.get(function.module),
         )?;
-        module.define_function(id, &mut context)?;
+        module.define_function(body, &mut context)?;
         module.clear_context(&mut context);
     }
 
@@ -263,6 +298,67 @@ struct RuntimeIds {
     restore_pending: FuncId,
 }
 
+struct Storage {
+    variables: Vec<Variable>,
+    values: Vec<Option<Value>>,
+    frame: Option<StreamFrame>,
+}
+
+impl Storage {
+    fn read_slot(&self, builder: &mut FunctionBuilder, slot: Slot) -> Value {
+        if let Some(frame) = self.frame {
+            builder.ins().load(
+                types::I64,
+                MemFlags::new(),
+                frame.words,
+                ((slot.0 + 1) * 8) as i32,
+            )
+        } else {
+            builder.use_var(self.variables[slot.0])
+        }
+    }
+
+    fn write_slot(&self, builder: &mut FunctionBuilder, slot: Slot, value: Value) {
+        if let Some(frame) = self.frame {
+            builder.ins().store(
+                MemFlags::new(),
+                value,
+                frame.words,
+                ((slot.0 + 1) * 8) as i32,
+            );
+        } else {
+            builder.def_var(self.variables[slot.0], value);
+        }
+    }
+
+    fn read_value(&self, builder: &mut FunctionBuilder, id: ValueId) -> Value {
+        let value = self.values[id.0].expect("MIR value must be defined before use");
+        if let Some(frame) = self.frame {
+            let ty = builder.func.dfg.value_type(value);
+            builder.ins().load(
+                ty,
+                MemFlags::new(),
+                frame.words,
+                ((frame.slot_count + id.0 + 1) * 8) as i32,
+            )
+        } else {
+            value
+        }
+    }
+
+    fn write_value(&mut self, builder: &mut FunctionBuilder, id: ValueId, value: Value) {
+        if let Some(frame) = self.frame {
+            builder.ins().store(
+                MemFlags::new(),
+                value,
+                frame.words,
+                ((frame.slot_count + id.0 + 1) * 8) as i32,
+            );
+        }
+        self.values[id.0] = Some(value);
+    }
+}
+
 fn define_body(
     module: &mut ObjectModule,
     func: &mut cranelift_codegen::ir::Function,
@@ -287,34 +383,45 @@ fn define_body(
         .iter()
         .map(|_| builder.create_block())
         .collect();
-    let mut values = vec![None; program.value_count];
-    // FunctionBuilder constructs SSA merge parameters for storage read across edges.
-    let slots: Vec<_> = (0..program.slot_count)
-        .map(|_| builder.declare_var(types::I64))
-        .collect();
     let order = program.reverse_postorder();
-    builder.append_block_params_for_function_params(blocks[0]);
-    builder.switch_to_block(blocks[0]);
-    let mut params = builder.block_params(blocks[0]).to_vec().into_iter();
-    let transfer = params
-        .next()
-        .expect("language function has a transfer pointer");
-    for (slot, param) in slots.iter().zip(params) {
-        builder.def_var(*slot, param);
-    }
-    for slot in &program.managed_slots {
-        if slot.0 < program.parameter_count {
-            let value = builder.use_var(slots[slot.0]);
-            builder.ins().call(retain, &[value]);
-        } else {
-            let zero = builder.ins().iconst(types::I64, 0);
-            builder.def_var(slots[slot.0], zero);
+    let mut storage = Storage {
+        variables: Vec::new(),
+        values: vec![None; program.value_count],
+        frame: None,
+    };
+    let transfer = if program.yield_kind.is_some() {
+        let (frame, transfer) = stream_entry(&mut builder, program, &blocks, &order);
+        storage.frame = Some(frame);
+        transfer
+    } else {
+        // FunctionBuilder constructs SSA merge parameters for storage read across edges.
+        storage.variables = (0..program.slot_count)
+            .map(|_| builder.declare_var(types::I64))
+            .collect();
+        builder.append_block_params_for_function_params(blocks[0]);
+        builder.switch_to_block(blocks[0]);
+        let mut params = builder.block_params(blocks[0]).to_vec().into_iter();
+        let transfer = params
+            .next()
+            .expect("language function has a transfer pointer");
+        for (slot, param) in storage.variables.iter().zip(params) {
+            builder.def_var(*slot, param);
         }
-    }
+        for &slot in &program.managed_slots {
+            if slot.0 < program.parameter_count {
+                let value = storage.read_slot(&mut builder, slot);
+                builder.ins().call(retain, &[value]);
+            } else {
+                let zero = builder.ins().iconst(types::I64, 0);
+                storage.write_slot(&mut builder, slot, zero);
+            }
+        }
+        transfer
+    };
 
     for id in order {
         let block = &program.blocks[id.0];
-        if id.0 != 0 {
+        if id.0 != 0 || storage.frame.is_some() {
             builder.switch_to_block(blocks[id.0]);
         }
         for instruction in &block.instructions {
@@ -326,7 +433,7 @@ fn define_body(
                         FailureCode::Immediate(code) => {
                             builder.ins().iconst(types::I32, code as i64)
                         }
-                        FailureCode::Status(value) => read_value(&values, value),
+                        FailureCode::Status(value) => storage.read_value(&mut builder, value),
                     };
                     let (address, length) = emit_location(module, &mut builder, source, span)?;
                     let caller = builder.ins().iconst(types::I32, i64::from(caller));
@@ -337,10 +444,10 @@ fn define_body(
                 }
                 Instruction::Raise { value, span } => {
                     let (address, length) = emit_location(module, &mut builder, source, span)?;
-                    builder.ins().call(
-                        raise,
-                        &[read_value(&values, value), address, length, transfer],
-                    );
+                    let value = storage.read_value(&mut builder, value);
+                    builder
+                        .ins()
+                        .call(raise, &[value, address, length, transfer]);
                     continue;
                 }
                 Instruction::PendingKind { dst } => {
@@ -352,9 +459,8 @@ fn define_body(
                     (dst, builder.inst_results(call)[0])
                 }
                 Instruction::RestorePending { value } => {
-                    builder
-                        .ins()
-                        .call(restore_pending, &[read_value(&values, value), transfer]);
+                    let value = storage.read_value(&mut builder, value);
+                    builder.ins().call(restore_pending, &[value, transfer]);
                     continue;
                 }
                 Instruction::LiteralAddress { dst, ref bytes } => {
@@ -376,22 +482,21 @@ fn define_body(
                 Instruction::ConstInt { dst, value } => {
                     (dst, builder.ins().iconst(types::I64, value))
                 }
-                Instruction::Load { dst, slot } => (dst, builder.use_var(slots[slot.0])),
+                Instruction::Load { dst, slot } => (dst, storage.read_slot(&mut builder, slot)),
                 Instruction::Store { slot, value } => {
-                    builder.def_var(slots[slot.0], read_value(&values, value));
+                    let value = storage.read_value(&mut builder, value);
+                    storage.write_slot(&mut builder, slot, value);
                     continue;
                 }
                 Instruction::Compare { dst, op, lhs, rhs } => {
-                    let result = builder.ins().icmp(
-                        int_condition(op),
-                        read_value(&values, lhs),
-                        read_value(&values, rhs),
-                    );
+                    let lhs = storage.read_value(&mut builder, lhs);
+                    let rhs = storage.read_value(&mut builder, rhs);
+                    let result = builder.ins().icmp(int_condition(op), lhs, rhs);
                     (dst, builder.ins().uextend(types::I64, result))
                 }
                 Instruction::IntegerBinary { dst, op, lhs, rhs } => {
-                    let lhs = read_value(&values, lhs);
-                    let rhs = read_value(&values, rhs);
+                    let lhs = storage.read_value(&mut builder, lhs);
+                    let rhs = storage.read_value(&mut builder, rhs);
                     let ins = builder.ins();
                     let result = match op {
                         IntegerBinary::Divide => ins.sdiv(lhs, rhs),
@@ -405,21 +510,20 @@ fn define_body(
                     (dst, result)
                 }
                 Instruction::BitNot { dst, operand } => {
-                    (dst, builder.ins().bnot(read_value(&values, operand)))
+                    let operand = storage.read_value(&mut builder, operand);
+                    (dst, builder.ins().bnot(operand))
                 }
                 Instruction::Select {
                     dst,
                     condition,
                     when_true,
                     when_false,
-                } => (
-                    dst,
-                    builder.ins().select(
-                        read_value(&values, condition),
-                        read_value(&values, when_true),
-                        read_value(&values, when_false),
-                    ),
-                ),
+                } => {
+                    let condition = storage.read_value(&mut builder, condition);
+                    let when_true = storage.read_value(&mut builder, when_true);
+                    let when_false = storage.read_value(&mut builder, when_false);
+                    (dst, builder.ins().select(condition, when_true, when_false))
+                }
                 Instruction::FunctionAddress { dst, function } => {
                     let reference =
                         module.declare_func_in_func(functions[function.0], builder.func);
@@ -440,9 +544,8 @@ fn define_body(
                 } => {
                     let symbol = module.declare_data_in_func(globals[global.0], builder.func);
                     let address = builder.ins().global_value(types::I64, symbol);
-                    builder
-                        .ins()
-                        .store(MemFlags::new(), read_value(&values, value), address, 0);
+                    let value = storage.read_value(&mut builder, value);
+                    builder.ins().store(MemFlags::new(), value, address, 0);
                     if initialize {
                         let initialized = builder.ins().iconst(types::I8, 1);
                         builder.ins().store(
@@ -455,15 +558,15 @@ fn define_body(
                     continue;
                 }
                 Instruction::Retain { value } => {
-                    builder.ins().call(retain, &[read_value(&values, value)]);
+                    let value = storage.read_value(&mut builder, value);
+                    builder.ins().call(retain, &[value]);
                     continue;
                 }
                 Instruction::ClearSlot { slot } => {
-                    let variable = slots[slot.0];
-                    let value = builder.use_var(variable);
+                    let value = storage.read_slot(&mut builder, slot);
                     builder.ins().call(release, &[value]);
                     let zero = builder.ins().iconst(types::I64, 0);
-                    builder.def_var(variable, zero);
+                    storage.write_slot(&mut builder, slot, zero);
                     continue;
                 }
                 Instruction::ReleaseGlobal { global } => {
@@ -476,11 +579,12 @@ fn define_body(
                     continue;
                 }
                 Instruction::PrintInt { value } => {
-                    builder.ins().call(print_ref, &[read_value(&values, value)]);
+                    let value = storage.read_value(&mut builder, value);
+                    builder.ins().call(print_ref, &[value]);
                     continue;
                 }
             };
-            values[dst.0] = Some(value);
+            storage.write_value(&mut builder, dst, value);
         }
 
         match *block
@@ -496,8 +600,9 @@ fn define_body(
                 when_true,
                 when_false,
             } => {
+                let condition = storage.read_value(&mut builder, condition);
                 builder.ins().brif(
-                    read_value(&values, condition),
+                    condition,
                     blocks[when_true.0],
                     &[],
                     blocks[when_false.0],
@@ -512,14 +617,14 @@ fn define_body(
                 next,
                 overflow,
             } => {
-                let lhs = read_value(&values, lhs);
-                let rhs = read_value(&values, rhs);
+                let lhs = storage.read_value(&mut builder, lhs);
+                let rhs = storage.read_value(&mut builder, rhs);
                 let (result, failed) = match op {
                     CheckedArithmetic::Add => builder.ins().sadd_overflow(lhs, rhs),
                     CheckedArithmetic::Subtract => builder.ins().ssub_overflow(lhs, rhs),
                     CheckedArithmetic::Multiply => builder.ins().smul_overflow(lhs, rhs),
                 };
-                values[dst.0] = Some(result);
+                storage.write_value(&mut builder, dst, result);
                 builder
                     .ins()
                     .brif(failed, blocks[overflow.0], &[], blocks[next.0], &[]);
@@ -530,9 +635,10 @@ fn define_body(
                 next,
                 overflow,
             } => {
-                let operand = read_value(&values, operand);
+                let operand = storage.read_value(&mut builder, operand);
                 let failed = builder.ins().icmp_imm(IntCC::Equal, operand, i64::MIN);
-                values[dst.0] = Some(builder.ins().ineg(operand));
+                let result = builder.ins().ineg(operand);
+                storage.write_value(&mut builder, dst, result);
                 builder
                     .ins()
                     .brif(failed, blocks[overflow.0], &[], blocks[next.0], &[]);
@@ -563,7 +669,7 @@ fn define_body(
             } => {
                 let mut arguments = Vec::with_capacity(args.len() + 1);
                 arguments.push(transfer);
-                arguments.extend(args.iter().map(|&id| read_value(&values, id)));
+                arguments.extend(args.iter().map(|&id| storage.read_value(&mut builder, id)));
                 let (call, result_slot) = match target {
                     CallTarget::Runtime(op) => {
                         let runtime = module.declare_function(
@@ -583,12 +689,8 @@ fn define_body(
                             (args.len().max(1) * 8) as u32,
                             3,
                         ));
-                        for (i, &arg) in args.iter().enumerate() {
-                            builder.ins().stack_store(
-                                read_value(&values, arg),
-                                slot,
-                                (i * 8) as i32,
-                            );
+                        for (i, &arg) in arguments[1..].iter().enumerate() {
+                            builder.ins().stack_store(arg, slot, (i * 8) as i32);
                         }
                         let argv = builder.ins().stack_addr(types::I64, slot, 0);
                         let argc = builder.ins().iconst(types::I64, args.len() as i64);
@@ -608,16 +710,13 @@ fn define_body(
                             args.len(),
                             returns_value,
                         ));
-                        let call = builder.ins().call_indirect(
-                            signature,
-                            read_value(&values, id),
-                            &arguments,
-                        );
+                        let pointer = storage.read_value(&mut builder, id);
+                        let call = builder.ins().call_indirect(signature, pointer, &arguments);
                         (call, None)
                     }
                 };
                 let code = builder.inst_results(call)[0];
-                values[status.0] = Some(code);
+                storage.write_value(&mut builder, status, code);
                 if let (Some(result), Some(result_slot)) = (result, result_slot) {
                     // Load the C runtime's out parameter only after a successful call.
                     let success = builder.create_block();
@@ -625,20 +724,31 @@ fn define_body(
                         .ins()
                         .brif(code, blocks[failure.0], &[], success, &[]);
                     builder.switch_to_block(success);
-                    values[result.0] = Some(builder.ins().stack_load(types::I64, result_slot, 0));
+                    let value = builder.ins().stack_load(types::I64, result_slot, 0);
+                    storage.write_value(&mut builder, result, value);
                     builder.ins().jump(blocks[next.0], &[]);
                 } else {
                     if let Some(result) = result {
-                        values[result.0] = Some(builder.inst_results(call)[1]);
+                        let value = builder.inst_results(call)[1];
+                        storage.write_value(&mut builder, result, value);
                     }
                     builder
                         .ins()
                         .brif(code, blocks[failure.0], &[], blocks[next.0], &[]);
                 }
             }
+            Terminator::Yield { value, resume, .. } => {
+                let frame = storage.frame.expect("yield requires a stream function");
+                let value = storage.read_value(&mut builder, value);
+                let state = builder.ins().iconst(types::I64, resume.0 as i64);
+                builder.ins().store(MemFlags::new(), state, frame.words, 0);
+                builder.ins().store(MemFlags::new(), value, frame.result, 0);
+                let status = builder.ins().iconst(types::I32, i64::from(STREAM_YIELDED));
+                builder.ins().return_(&[status]);
+            }
             Terminator::Return(value) => {
                 let status = builder.ins().iconst(types::I32, EXIT_OK);
-                let value = value.map(|id| read_value(&values, id));
+                let value = value.map(|id| storage.read_value(&mut builder, id));
                 return_from_language_function(&mut builder, program.returns_value, status, value);
             }
             Terminator::Signal => {
@@ -708,10 +818,6 @@ fn int_condition(op: Comparison) -> IntCC {
         Comparison::Greater => IntCC::SignedGreaterThan,
         Comparison::GreaterEqual => IntCC::SignedGreaterThanOrEqual,
     }
-}
-
-fn read_value(values: &[Option<Value>], id: ValueId) -> Value {
-    values[id.0].expect("MIR value must be defined before use")
 }
 
 #[cfg(test)]

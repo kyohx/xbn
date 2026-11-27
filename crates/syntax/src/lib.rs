@@ -92,6 +92,7 @@ pub enum StmtKind {
     Declare(Declaration),
     Call(Expr),
     Return(Option<Expr>),
+    Yield(Expr),
     Throw(Expr),
     Try {
         body: Vec<Stmt>,
@@ -175,6 +176,7 @@ pub enum Type {
     Array(Box<Type>, usize),
     Dict(Box<Type>, Box<Type>),
     Set(Box<Type>),
+    Stream(Box<Type>),
     Function(Vec<Type>, Option<Box<Type>>),
 }
 
@@ -196,6 +198,7 @@ impl Type {
             Self::Array(..)
             | Self::Dict(..)
             | Self::Set(..)
+            | Self::Stream(..)
             | Self::String
             | Self::Bytes
             | Self::Exception(_) => 1,
@@ -245,6 +248,7 @@ impl std::fmt::Display for Type {
             Self::Byte => f.write_str("byte"),
             Self::Dict(key, value) => write!(f, "dict[{key}, {value}]"),
             Self::Set(ty) => write!(f, "set[{ty}]"),
+            Self::Stream(ty) => write!(f, "stream[{ty}]"),
             Self::Array(element, rank) => write!(f, "{element}[{}]", ",".repeat(rank - 1)),
             Self::Function(params, result) => {
                 f.write_str("func(")?;

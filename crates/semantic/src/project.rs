@@ -117,6 +117,7 @@ pub(super) struct DeclaredFunction<'a> {
     module: ModuleId,
     first_default: usize,
     applied: Vec<Type>,
+    yields: bool,
 }
 
 impl DeclaredFunction<'_> {
@@ -245,6 +246,15 @@ impl<'a> World<'a> {
                     }
                     Item::Function(ast) => {
                         let report = |diagnostic| ProjectDiagnostic { module, diagnostic };
+                        let yields = flow::first_yield(&ast.statements);
+                        if let Some(span) = yields
+                            && !matches!(ast.result, Some(Type::Stream(_)))
+                        {
+                            return Err(report(Diagnostic {
+                                span,
+                                message: "`yield` を含む関数には `-> stream[T]` が必要です".into(),
+                            }));
+                        }
                         let id = if ast.type_params.is_empty() {
                             let id = FunctionId(concrete_count);
                             concrete_count += 1;
@@ -318,6 +328,7 @@ impl<'a> World<'a> {
                             module,
                             first_default: 0,
                             applied: Vec::new(),
+                            yields: yields.is_some(),
                         });
                     }
                 }
@@ -443,6 +454,7 @@ impl<'a> World<'a> {
                 required: instance.required,
                 first_default: instance.id.0 + 1,
                 applied: instance.args,
+                yields: flow::first_yield(&instance.ast.statements).is_some(),
             };
             assert_eq!(functions.len(), concrete.id.0);
             functions.push(self.function(&concrete).map_err(diagnostic)?);
@@ -485,6 +497,12 @@ impl<'a> World<'a> {
 
     fn function(&self, function: &DeclaredFunction<'_>) -> Result<HirFunction, Diagnostic> {
         let mut analyzer = Analyzer::new(self, function.module, function.result());
+        if function.yields {
+            let Type::Stream(element) = function.result() else {
+                unreachable!("stream function signature was checked in World::new");
+            };
+            analyzer.yield_type = Some(*element);
+        }
         analyzer.type_arguments = function
             .ast
             .type_params
@@ -496,7 +514,8 @@ impl<'a> World<'a> {
             analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
         }
         let statements = analyzer.statements(&function.ast.statements)?;
-        if function.ast.result.is_some() && flow::can_fall_through(&statements) {
+        if function.ast.result.is_some() && !function.yields && flow::can_fall_through(&statements)
+        {
             return Err(Diagnostic {
                 span: function.ast.name.span,
                 message: "値を返さずに関数の末尾に到達する経路があります".into(),
@@ -706,6 +725,9 @@ impl<'a> World<'a> {
             ),
             Type::Optional(inner) => {
                 Type::Optional(Box::new(self.type_argument(module, inner, scope, span)?))
+            }
+            Type::Stream(inner) => {
+                Type::Stream(Box::new(self.type_argument(module, inner, scope, span)?))
             }
             Type::Set(inner) => {
                 Type::Set(Box::new(self.type_argument(module, inner, scope, span)?))

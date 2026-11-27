@@ -66,4 +66,27 @@ files.close(file)' '未定義の名前です: file'
 check_with_source_rejects 'with file = files.open("data.bin", "rb"), other = files.open("other.bin", "rb")
 endwith' '改行'
 
+check_stream_source_rejects() {
+    printf '%s\n\nfunc main()\nendfunc\n' "$1" > "$check_dir/stream.xbn"
+    check_rejects "$check_dir/stream.xbn" "$2"
+}
+
+check_stream_source_rejects 'func produce[T](value: T)
+    yield value
+endfunc' '`yield` を含む関数には `-> stream[T]` が必要です'
+check_stream_source_rejects 'func produce() -> stream[int]
+    yield "text"
+endfunc' '`int` 型の式が必要です'
+check_stream_source_rejects 'func produce() -> stream[int]
+    yield 1
+    return 2
+endfunc' '値を付けて `return` できません'
+check_stream_source_rejects 'func produce() -> stream[int]
+    try
+        yield 1
+    finally
+        yield 2
+    endtry
+endfunc' '`finally` の中で `yield` は使えません'
+
 printf 'XBN check smoke tests passed\n'

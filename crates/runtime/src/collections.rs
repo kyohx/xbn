@@ -2,6 +2,7 @@ mod associative;
 mod exceptions;
 mod ownership;
 mod standard;
+mod streams;
 
 use associative::{Dict, Set};
 use ownership::{Handle, object_at};
@@ -25,6 +26,7 @@ enum Object {
     Set(Set),
     Record(Vec<Value>),
     Optional(Value),
+    Stream(streams::Stream),
     Exception(exceptions::Exception),
     Exit(u8),
     File(Option<standard::OpenFile>),

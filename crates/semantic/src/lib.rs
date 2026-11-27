@@ -7,7 +7,8 @@ mod generics;
 mod optional;
 
 pub use xb_abi::{
-    EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, VALUE_ERROR, ZERO_DIVISION,
+    EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, STREAM_YIELDED, VALUE_ERROR,
+    ZERO_DIVISION,
 };
 mod project;
 mod standard;
@@ -47,6 +48,7 @@ pub struct HirFunction {
     pub parameter_count: usize,
     pub managed_parameters: Vec<LocalId>,
     pub returns_value: bool,
+    pub yield_type: Option<Type>,
     pub module: ModuleId,
 }
 
@@ -79,6 +81,7 @@ pub enum HirStmt {
     },
     Call(HirExpr),
     Return(Option<HirExpr>),
+    Yield(HirExpr),
     Throw(HirExpr),
     Try {
         body: Vec<HirStmt>,
@@ -209,6 +212,7 @@ struct Analyzer<'world, 'source> {
     finally_loops: Vec<usize>,
     type_arguments: HashMap<String, Type>,
     result: Type,
+    yield_type: Option<Type>,
 }
 
 impl<'world, 'source> Analyzer<'world, 'source> {
@@ -217,6 +221,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             world,
             module,
             result,
+            yield_type: None,
             scopes: vec![HashMap::new()],
             local_count: 0,
             managed_locals: Vec::new(),
@@ -239,7 +244,8 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 .into_iter()
                 .take_while(|id| (id.0 as usize) < parameter_count)
                 .collect(),
-            returns_value: self.result != Type::Void,
+            returns_value: self.result != Type::Void && self.yield_type.is_none(),
+            yield_type: self.yield_type,
             module: self.module,
         }
     }
@@ -481,12 +487,31 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 resource,
                 body,
             } => self.with_resource(name, resource, body)?,
+            StmtKind::Yield(value) => {
+                if !self.finally_loops.is_empty() {
+                    return Err(Diagnostic {
+                        span: stmt.span,
+                        message: "`finally` の中で `yield` は使えません".into(),
+                    });
+                }
+                let ty = self.yield_type.clone().expect("function contains yield");
+                HirStmt::Yield(self.typed(value, ty)?)
+            }
             StmtKind::Return(value) => {
                 if !self.finally_loops.is_empty() {
                     return Err(Diagnostic {
                         span: stmt.span,
                         message: "`finally` の中で `return` は使えません".into(),
                     });
+                }
+                if self.yield_type.is_some() {
+                    if value.is_some() {
+                        return Err(Diagnostic {
+                            span: stmt.span,
+                            message: "`yield` を含む関数では値を付けて `return` できません".into(),
+                        });
+                    }
+                    return Ok(Some(HirStmt::Return(None)));
                 }
                 let value = match (value, &self.result) {
                     (None, Type::Void) => None,
@@ -596,7 +621,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } => {
                 let iterable = self.expression(iterable, false, None)?;
                 let element_type = match &iterable.ty {
-                    Type::Array(element, _) | Type::Set(element) => element.as_ref().clone(),
+                    Type::Array(element, _) | Type::Set(element) | Type::Stream(element) => {
+                        element.as_ref().clone()
+                    }
                     Type::Bytes => Type::Byte,
                     _ => {
                         return Err(Diagnostic {
@@ -616,11 +643,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 self.loop_exits.pop();
                 self.facts.replace(facts);
                 self.scopes.pop();
-                HirStmt::ForIn {
-                    local,
-                    element_type,
-                    iterable,
-                    body,
+                if matches!(iterable.ty, Type::Stream(_)) {
+                    self.stream_loop(local, element_type, iterable, body)?
+                } else {
+                    HirStmt::ForIn {
+                        local,
+                        element_type,
+                        iterable,
+                        body,
+                    }
                 }
             }
             StmtKind::Break => {
@@ -699,6 +730,45 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         Ok(Some(statement))
     }
 
+    fn stream_loop(
+        &mut self,
+        local: LocalId,
+        element_type: Type,
+        iterable: HirExpr,
+        body: Vec<HirStmt>,
+    ) -> Result<HirStmt, Diagnostic> {
+        let span = iterable.span;
+        let stream = self.allocate_local(&iterable.ty, span)?;
+        let stream_ref = || HirExpr {
+            span,
+            ty: iterable.ty.clone(),
+            kind: HirExprKind::Local(stream),
+        };
+        let begin =
+            collections::builtin(Operation::StreamBegin, vec![stream_ref()], Type::Void, span);
+        let close =
+            collections::builtin(Operation::StreamClose, vec![stream_ref()], Type::Void, span);
+        let iterate = HirStmt::ForIn {
+            local,
+            element_type,
+            iterable: stream_ref(),
+            body,
+        };
+        Ok(HirStmt::Block(vec![
+            HirStmt::Store {
+                local: stream,
+                value: iterable,
+                initialize: true,
+            },
+            HirStmt::Call(begin),
+            HirStmt::Try {
+                body: vec![iterate],
+                catches: Vec::new(),
+                finally: Some(vec![HirStmt::Call(close)]),
+            },
+        ]))
+    }
+
     fn with_resource(
         &mut self,
         name: &Name,
@@ -771,12 +841,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         ty: Type,
         writable: bool,
     ) -> Result<LocalId, Diagnostic> {
-        let id = LocalId(self.local_count);
-        self.local_count = self.local_count.checked_add(1).ok_or_else(|| Diagnostic {
-            span: name.span,
-            message: "変数が多すぎます".into(),
-        })?;
-        let managed = ty.is_managed();
+        let id = self.allocate_local(&ty, name.span)?;
         self.declare(
             name,
             Binding {
@@ -784,7 +849,16 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 value: BindingValue::Local { id, writable },
             },
         )?;
-        if managed {
+        Ok(id)
+    }
+
+    fn allocate_local(&mut self, ty: &Type, span: Span) -> Result<LocalId, Diagnostic> {
+        let id = LocalId(self.local_count);
+        self.local_count = self.local_count.checked_add(1).ok_or_else(|| Diagnostic {
+            span,
+            message: "変数が多すぎます".into(),
+        })?;
+        if ty.is_managed() {
             self.managed_locals.push(id);
         }
         Ok(id)

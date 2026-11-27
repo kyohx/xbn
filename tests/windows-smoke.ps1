@@ -11,7 +11,7 @@ $temp = Join-Path ([System.IO.Path]::GetTempPath()) "xbn smoke $([guid]::NewGuid
 New-Item -ItemType Directory -Path $temp | Out-Null
 
 try {
-    if ((& $compiler --version) -ne 'XBN v0.1.24') {
+    if ((& $compiler --version) -ne 'XBN v0.1.25') {
         throw 'Unexpected XBN version'
     }
 
@@ -53,6 +53,17 @@ try {
         $output = & $compiler run $withFixture -- $withInput 2>&1
         if ($LASTEXITCODE -ne 23 -or ($output -join "`n") -ne 'closed on exit') {
             throw "Unexpected with cleanup or exit code: $LASTEXITCODE, $output"
+        }
+    }
+
+    & {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $streamInput = Join-Path $temp 'stream input.txt'
+        [System.IO.File]::WriteAllText($streamInput, 'ABCDEFGHIJ')
+        $streamFixture = Join-Path $repo 'tests/fixtures/smoke/m8/stream.xbn'
+        $output = & $compiler run $streamFixture -- $streamInput 2>&1
+        if ($LASTEXITCODE -ne 23 -or ($output -join "`n") -ne "lazy file error`ncleanup error`nclosed on exit") {
+            throw "Unexpected stream output or exit code: $LASTEXITCODE, $output"
         }
     }
 

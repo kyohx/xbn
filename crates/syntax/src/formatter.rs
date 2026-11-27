@@ -163,6 +163,7 @@ fn ends_expression(kind: Kind) -> bool {
             | Bytes
             | Dict
             | Set
+            | Stream
     )
 }
 
@@ -228,6 +229,14 @@ mod tests {
             "        case else\n            print(2)\n    endswitch\nendfunc\n"
         );
         assert_format(source, expected);
+    }
+
+    #[test]
+    fn formats_stream_types_and_yield() {
+        assert_format(
+            "func numbers ( )->stream [int]\nyield -1\nendfunc\n",
+            "func numbers() -> stream[int]\n    yield -1\nendfunc\n",
+        );
     }
 
     #[test]

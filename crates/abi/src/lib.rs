@@ -170,6 +170,9 @@ operations! {
     AssertFailure,
     AssertEqualFailure,
     AssertThrowsFailure,
+    StreamBegin,
+    StreamNext,
+    StreamClose,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -186,6 +189,8 @@ pub const VALUE_ERROR: i32 = 6;
 pub const SIZE_OVERFLOW: i32 = 7;
 pub const KEY_ERROR: i32 = 8;
 
+// Returned only by a stream resume function, never by a language function.
+pub const STREAM_YIELDED: i32 = -1;
 pub const EXCEPTION_SIGNAL: i32 = 9;
 pub const EXIT_SIGNAL: i32 = 10;
 pub const FILE_ERROR: i32 = 11;
@@ -194,6 +199,7 @@ pub const NETWORK_ERROR: i32 = 13;
 pub const EOF_ERROR: i32 = 14;
 pub const ZERO_DIVISION: i32 = 15;
 pub const INTEGER_OVERFLOW: i32 = 16;
+pub const STREAM_ACTIVE: i32 = 17;
 
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,6 +281,7 @@ impl Operation {
             HttpOptions | HttpGet | HttpDelete | HttpPost | HttpPut | HttpPatch => "xb_http_op",
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
+            StreamBegin | StreamNext | StreamClose => "xb_stream_op",
             _ => "xb_collection_op",
         }
     }

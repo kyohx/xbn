@@ -1,0 +1,171 @@
+import env
+import files
+import system
+import test
+
+let defaults = 0
+let starts = 0
+
+func default_count() -> int
+    defaults += 1
+    return 2
+endfunc
+
+func repeat_value[T](value: T, count: int = default_count()) -> stream[T]
+    starts += 1
+    for i = 1 to count
+        yield value
+    next
+endfunc
+
+func same_stream[T](source: stream[T]) -> stream[T]
+    return source
+endfunc
+
+func from_array(values: int[]) -> stream[int]
+    for value in values
+        yield value
+    next
+endfunc
+
+func read_chunks(handle: files.File) -> stream[bytes]
+    with file = handle
+        while true
+            let chunk = files.read(file, 4)
+            if len(chunk) == 0 then
+                return
+            endif
+            yield chunk
+        endwhile
+    endwith
+endfunc
+
+func relay(source: stream[bytes]) -> stream[bytes]
+    for chunk in source
+        yield chunk
+    next
+endfunc
+
+func expect_closed(handle: files.File)
+    try
+        files.read(handle, 0)
+    catch e: FileError
+        return
+    endtry
+    throw AssertionError("ストリームがファイルを閉じていません")
+endfunc
+
+func first_chunk(handle: files.File) -> bytes
+    for chunk in read_chunks(handle)
+        return chunk
+    next
+    return b""
+endfunc
+
+func missing_file(path: str) -> stream[bytes]
+    with file = files.open(path, "rb")
+        yield files.read(file, 4)
+    endwith
+endfunc
+
+func cleanup_error() -> stream[int]
+    try
+        yield 1
+    finally
+        throw ValueError("終了処理の例外")
+    endtry
+endfunc
+
+func main()
+    let path = env.args()[0]
+    let nullable = same_stream(repeat_value[str?](null))
+    test.assert_equal(defaults, 1)
+    test.assert_equal(starts, 0)
+    let count = 0
+    for item in nullable
+        test.assert_equal(item, null)
+        try
+            for duplicate in nullable
+                throw AssertionError("反復中のストリームを再開しました")
+            next
+            throw AssertionError("反復中のストリームを再利用できました")
+        catch e: ValueError
+            count += 1
+        endtry
+    next
+    test.assert_equal(count, 2)
+    test.assert_equal(starts, 1)
+    for item in nullable
+        throw AssertionError("完了したストリームを再開しました")
+    next
+
+    let values = [2, 3]
+    let sum = 0
+    for value in from_array(values)
+        sum += value
+        append(values, 10)
+    next
+    test.assert_equal(sum, 5)
+
+    let handle = files.open(path, "rb")
+    let factory = read_chunks
+    let chunks = relay(factory(handle))
+    let text = ""
+    for part in chunks
+        text += decode(part)
+        break
+    next
+    test.assert_equal(text, "ABCD")
+    expect_closed(handle)
+
+    let returning = files.open(path, "rb")
+    test.assert_equal(decode(first_chunk(returning)), "ABCD")
+    expect_closed(returning)
+
+    let exhausted = files.open(path, "rb")
+    let contents = ""
+    for part in relay(read_chunks(exhausted))
+        contents += decode(part)
+    next
+    test.assert_equal(contents, "ABCDEFGHIJ")
+    expect_closed(exhausted)
+
+    let interrupted = files.open(path, "rb")
+    try
+        for part in read_chunks(interrupted)
+            throw ValueError("反復側の例外")
+        next
+        throw AssertionError("反復側の例外が伝わりませんでした")
+    catch e: ValueError
+        expect_closed(interrupted)
+    endtry
+
+    let pending = missing_file(path + "/missing")
+    try
+        for part in pending
+            throw AssertionError("存在しないファイルを読み込みました")
+        next
+        throw AssertionError("例外が反復側に伝わりませんでした")
+    catch e: FileError
+        print("lazy file error")
+    endtry
+
+    try
+        for value in cleanup_error()
+            break
+        next
+        throw AssertionError("後始末の例外が伝わりませんでした")
+    catch e: ValueError
+        print("cleanup error")
+    endtry
+
+    let exit_handle = files.open(path, "rb")
+    try
+        for part in read_chunks(exit_handle)
+            system.exit(23)
+        next
+    finally
+        expect_closed(exit_handle)
+        print("closed on exit")
+    endtry
+endfunc
