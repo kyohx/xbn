@@ -8,6 +8,35 @@ struct Flow {
     breaks: bool,
 }
 
+pub(super) fn first_yield(body: &[Stmt]) -> Option<Span> {
+    body.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::Yield(_) => Some(stmt.span),
+        StmtKind::With { body, .. }
+        | StmtKind::While { body, .. }
+        | StmtKind::For { body, .. }
+        | StmtKind::ForIn { body, .. } => first_yield(body),
+        StmtKind::If {
+            then_body,
+            else_body,
+            ..
+        } => first_yield(then_body).or_else(|| first_yield(else_body)),
+        StmtKind::Try {
+            body,
+            catches,
+            finally,
+        } => first_yield(body)
+            .or_else(|| catches.iter().find_map(|catch| first_yield(&catch.body)))
+            .or_else(|| finally.as_deref().and_then(first_yield)),
+        StmtKind::Switch {
+            cases, fallback, ..
+        } => cases
+            .iter()
+            .find_map(|case| first_yield(&case.body))
+            .or_else(|| first_yield(fallback)),
+        _ => None,
+    })
+}
+
 pub(super) fn can_fall_through(body: &[HirStmt]) -> bool {
     sequence(body).falls_through
 }

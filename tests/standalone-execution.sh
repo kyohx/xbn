@@ -25,6 +25,15 @@ printf 'two words stdin\n' | cmp - "$workdir/stdout"
 test ! -s "$workdir/stderr"
 test -z "$(ls -A "$standalone_tmp")"
 
+printf 'ABCDEFGHIJ' > "$workdir/stream-input"
+status=0
+standalone_execute run "$fixtures/m8/stream.xbn" -- "$workdir/stream-input" \
+    > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 23
+printf 'lazy file error\ncleanup error\nclosed on exit\n' | cmp - "$workdir/stdout"
+test ! -s "$workdir/stderr"
+test -z "$(ls -A "$standalone_tmp")"
+
 standalone_execute test --quiet "$fixtures" > "$workdir/stdout" 2> "$workdir/stderr"
 printf '6 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
 test ! -s "$workdir/stderr"

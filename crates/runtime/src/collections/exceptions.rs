@@ -93,6 +93,10 @@ fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
             ExceptionKind::OverflowError,
             "OverflowError: int の演算が範囲外です",
         ),
+        xb_abi::STREAM_ACTIVE => (
+            ExceptionKind::ValueError,
+            "ValueError: 反復中のストリームを再び反復できません",
+        ),
         _ => (ExceptionKind::Error, "不明な実行時エラーです"),
     }
 }

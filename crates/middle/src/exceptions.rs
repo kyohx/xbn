@@ -154,6 +154,26 @@ impl Builder {
         }
     }
 
+    pub(super) fn yield_value(&mut self, expr: &HirExpr) {
+        let temps = self.temporaries.len();
+        let value = self.assignment_value(expr);
+        if expr.ty.is_managed() {
+            self.emit(Instruction::Retain { value });
+        }
+        self.clear_temporaries(temps);
+        let resume = self.new_block();
+        let close = self.new_block();
+        self.finish(Terminator::Yield {
+            value,
+            resume,
+            close,
+        });
+
+        self.start(close);
+        self.transfer(Transfer::Return(None), 0);
+        self.start(resume);
+    }
+
     pub(super) fn try_stmt(
         &mut self,
         body: &[HirStmt],

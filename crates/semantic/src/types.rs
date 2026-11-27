@@ -252,7 +252,9 @@ impl Resolver<'_, '_> {
                     });
                 }
             }
-            Type::Array(element, _) => self.ty(caller, element, params, active)?,
+            Type::Array(element, _) | Type::Stream(element) => {
+                self.ty(caller, element, params, active)?;
+            }
             Type::Dict(key, value) => {
                 self.ty(caller, key, params, active)?;
                 self.ty(caller, value, params, active)?;

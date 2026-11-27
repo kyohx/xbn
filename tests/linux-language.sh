@@ -60,6 +60,15 @@ test "$status" -eq 23
 test ! -s "$workdir/stderr" || { cat "$workdir/stderr" >&2; exit 1; }
 test "$(cat "$workdir/stdout")" = 'closed on exit'
 
+build "$fixtures/m8/stream.xbn"
+printf 'ABCDEFGHIJ' > "$workdir/stream-input"
+status=0
+"$workdir/program" "$workdir/stream-input" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 23
+test ! -s "$workdir/stderr" || { cat "$workdir/stderr" >&2; exit 1; }
+printf 'lazy file error\ncleanup error\nclosed on exit\n' > "$workdir/expected"
+cmp "$workdir/expected" "$workdir/stdout"
+
 check_language_output exit-replaced.xbn <<'OUTPUT'
 recovered
 range checked

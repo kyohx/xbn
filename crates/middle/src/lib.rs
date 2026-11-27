@@ -2,14 +2,15 @@ mod exceptions;
 mod testing;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
-use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
 use xb_semantic::{
     BinaryOp, Callee, ConstantValue, GlobalId, HirCase, HirCatch, HirExpr, HirExprKind,
     HirFunction, HirProgram, HirStmt, LocalId, Type, UnaryOp,
 };
 pub use xb_semantic::{
-    Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation, Span,
+    Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
+    STREAM_YIELDED, Span,
 };
+use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValueId(pub usize);
@@ -180,6 +181,11 @@ pub enum Terminator {
         next: BlockId,
         failure: BlockId,
     },
+    Yield {
+        value: ValueId,
+        resume: BlockId,
+        close: BlockId,
+    },
     Return(Option<ValueId>),
     Signal,
     Unreachable,
@@ -206,6 +212,7 @@ impl Terminator {
             Self::Call { next, failure, .. } | Self::CheckGlobal { next, failure, .. } => {
                 [Some(*next), Some(*failure)]
             }
+            Self::Yield { resume, close, .. } => [Some(*resume), Some(*close)],
             Self::Return(_) | Self::Signal | Self::Unreachable => [None, None],
         }
     }
@@ -254,6 +261,7 @@ pub struct MirFunction {
     pub parameter_count: usize,
     pub managed_slots: Vec<Slot>,
     pub returns_value: bool,
+    pub yield_kind: Option<i64>,
     pub module: usize,
 }
 
@@ -322,6 +330,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
                 .map(local_slot)
                 .collect(),
             returns_value: function.returns_value,
+            yield_kind: function.yield_type.as_ref().map(Type::storage_kind),
             module: function.module.0,
         },
         current: Some(BlockId(0)),
@@ -442,6 +451,7 @@ impl Builder {
                     }
                 }
                 HirStmt::Return(expr) => self.return_value(expr.as_ref()),
+                HirStmt::Yield(expr) => self.yield_value(expr),
                 HirStmt::Throw(expr) => {
                     let value = self.expression(expr);
                     self.emit(Instruction::Raise {
@@ -502,7 +512,12 @@ impl Builder {
                     iterable,
                     body,
                 } => {
-                    self.for_in(local_slot(*local), element_type, iterable, body);
+                    let slot = local_slot(*local);
+                    if matches!(iterable.ty, Type::Stream(_)) {
+                        self.for_stream(slot, element_type, iterable, body);
+                    } else {
+                        self.for_in(slot, element_type, iterable, body);
+                    }
                 }
                 HirStmt::If {
                     condition,
@@ -774,6 +789,48 @@ impl Builder {
         self.start(exit);
     }
 
+    fn for_stream(&mut self, slot: Slot, element: &Type, iterable: &HirExpr, body: &[HirStmt]) {
+        let source = self.expression(iterable);
+        let header = self.new_block();
+        let body_block = self.new_block();
+        let exit = self.new_block();
+        self.finish(Terminator::Jump(header));
+
+        self.start(header);
+        let item = self
+            .runtime(Operation::StreamNext, vec![source], true)
+            .unwrap();
+        self.branch(item, body_block, exit);
+
+        self.start(body_block);
+        let temps = self.temporaries.len();
+        self.own_temporary(item);
+        let value = self
+            .runtime(Operation::OptionalValue, vec![item], true)
+            .unwrap();
+        self.clear_temporaries(temps);
+        let scope = self.locals.len();
+        if element.is_managed() {
+            self.program.managed_slots.push(slot);
+            self.locals.push(slot);
+        }
+        self.store(slot, value);
+        self.break_targets.push((
+            exit,
+            scope,
+            self.temporaries.len(),
+            self.finally_stack.len(),
+        ));
+        self.statements(body);
+        self.break_targets.pop();
+        self.clear_locals(scope);
+        self.locals.truncate(scope);
+        self.mark_safepoint();
+        self.finish(Terminator::Jump(header));
+
+        self.start(exit);
+    }
+
     fn switch_statement(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
         let float = target.ty == Type::Float;
         let target = self.expression(target);
@@ -1010,7 +1067,12 @@ impl Builder {
         self.emit(Instruction::RecordFailure {
             code: FailureCode::Status(status),
             span: self.span,
-            caller: !matches!(target, CallTarget::Runtime(_)),
+            caller: matches!(
+                target,
+                CallTarget::Direct(_)
+                    | CallTarget::Indirect(_)
+                    | CallTarget::Runtime(Operation::StreamNext | Operation::StreamClose)
+            ),
         });
         self.forward(self.handlers.last().copied());
         self.start(next);

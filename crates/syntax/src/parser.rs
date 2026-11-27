@@ -202,6 +202,11 @@ impl Parser<'_> {
             };
             self.expect(Kind::RightBracket, "`]`")?;
             ty
+        } else if self.take(Kind::Stream) {
+            self.expect(Kind::LeftBracket, "`[`")?;
+            let element = self.ty()?;
+            self.expect(Kind::RightBracket, "`]`")?;
+            Type::Stream(Box::new(element))
         } else if self.take(Kind::Func) {
             let params = self.parenthesized_list(Self::ty)?;
             let result = self
@@ -331,6 +336,10 @@ impl Parser<'_> {
                     resource,
                     body,
                 }
+            }
+            Kind::Yield => {
+                self.cursor += 1;
+                StmtKind::Yield(self.expression(0)?)
             }
             Kind::Return => {
                 self.cursor += 1;
@@ -767,6 +776,7 @@ impl Parser<'_> {
                 | Kind::Null
                 | Kind::Set
                 | Kind::Dict
+                | Kind::Stream
         ) {
             self.cursor += 1;
             return Ok(Name {
