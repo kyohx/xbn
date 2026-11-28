@@ -1,0 +1,112 @@
+import test
+import string
+import system
+
+alias Count = int
+
+struct Box[T]
+    value: T
+endstruct
+
+let initial = make_box(7)
+
+func make_box(value: Count) -> Box[Count]
+    return Box[Count](value)
+endfunc
+
+func roundtrip[T](value: T) -> T
+    let copy: T = value
+    return copy
+endfunc
+
+func apply[T](action: func(T) -> T, value: T) -> T
+    return action(value)
+endfunc
+
+func increment(value: Count) -> Count
+    return value + 1
+endfunc
+
+func produce[T](value: T) -> stream[T]
+    yield value
+endfunc
+
+func even(value: int) -> bool
+    if value == 0 then
+        return true
+    endif
+    return odd(value - 1)
+endfunc
+
+func odd(value: int) -> bool
+    if value == 0 then
+        return false
+    endif
+    return even(value - 1)
+endfunc
+
+func bad_text_range()
+    string.substr("é😀", 1, 2)
+endfunc
+
+func bad_byte_range()
+    slice(b"ab", -1, 1)
+endfunc
+
+func bad_utf8()
+    decode(b"\xFF")
+endfunc
+
+func test_type_runtime_structure()
+    test.assert_equal(initial.value, 7)
+    let copied = roundtrip(initial)
+    copied.value = 9
+    test.assert_equal(initial.value, 7)
+    test.assert_equal(copied.value, 9)
+    test.assert(even(10))
+    test.assert(odd(9))
+    let action = roundtrip[func(Count) -> Count](increment)
+    test.assert_equal(apply[Count](action, 4), 5)
+    let matrix = roundtrip[Count[,]](array(3, 2, 4))
+    matrix[1, 3] = 8
+    test.assert_equal(len(matrix, 0), 2)
+    test.assert_equal(len(matrix, 1), 4)
+    test.assert_equal(matrix[1, 3], 8)
+    let entries = roundtrip[dict[str, Count?[]]]({"items": [null, 3]})
+    test.assert(entries["items"][0] == null)
+    test.assert_equal(entries["items"][1] ?? 0, 3)
+    let absent = roundtrip[Count?](null)
+    test.assert(absent == null)
+    let keys = roundtrip[set[str]]({"first", "last"})
+    test.assert(contains(keys, "last"))
+    let sequence = roundtrip[stream[Box[str]]](produce(Box[str]("nested")))
+    let seen = ""
+    for item in sequence
+        seen += item.value
+    next
+    test.assert_equal(seen, "nested")
+    let suffix = "😀"
+    let text = "A" + suffix + "éB"
+    test.assert_equal(string.len(text), 4)
+    test.assert_equal(string.bytelen(text), 8)
+    test.assert_equal(string.charat(text, 1), "😀")
+    test.assert_equal(string.substr(text, 1, 2), "😀é")
+    test.assert_equal(string.substr(text, 4, 0), "")
+    test.assert(text != suffix)
+    let data = roundtrip[bytes](encode(text))
+    let part = slice(data, 1, 4)
+    test.assert_equal(decode(part), suffix)
+    part[0] = 0
+    test.assert_equal(decode(data), text)
+    let alias_data = data
+    alias_data[0] = byte(90)
+    append(data, byte(0))
+    test.assert_equal(data[0], byte(90))
+    test.assert_equal(len(alias_data), 9)
+    test.assert_equal(len(slice(data, 9, 0)), 0)
+    test.assert_throws[IndexError](bad_text_range)
+    test.assert_throws[IndexError](bad_byte_range)
+    test.assert_throws[ValueError](bad_utf8)
+    let start = system.monotonic_ns()
+    test.assert(system.monotonic_ns() >= start)
+endfunc

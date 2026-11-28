@@ -212,3 +212,173 @@ fn nested_writes_invalidate_optional_narrowing_before_loop_analysis() {
         );
     }
 }
+
+#[test]
+fn explicit_and_inferred_types_keep_nested_shapes_and_nominal_identity() {
+    let definitions = "
+import json
+alias Count = int
+enum Flag
+    Ready
+endenum
+struct Box[T]
+    value: T
+endstruct
+func identity[T](value: T) -> T
+    let copy: T = value
+    return copy
+endfunc
+func number(value: Count) -> Count
+    return value
+endfunc
+func consume(value: Count)
+endfunc
+func numbers() -> stream[Count]
+    yield 1
+endfunc
+";
+    for (ty, value) in [
+        ("Count[]", "[1]"),
+        ("Count[,]", "array(1, 2, 3)"),
+        ("Count?", "null"),
+        ("Count?[]", "[null, 1]"),
+        ("Count[]?", "[1]"),
+        ("set[Count]", "{1}"),
+        ("dict[str, Count[]]", "{\"a\": [1]}"),
+        ("stream[Count]", "numbers()"),
+        ("func(Count) -> Count", "number"),
+        ("func(Count)", "consume"),
+        ("Box[Count[]]", "Box[Count[]]([1])"),
+        ("Flag", "Flag.Ready"),
+        ("json.Json", "json.number(1)"),
+        ("ValueError", "ValueError(\"error\")"),
+        ("bool", "true"),
+        ("byte", "byte(255)"),
+        ("str", "\"text\""),
+        ("bytes", "b\"data\""),
+        ("float", "1.5"),
+    ] {
+        let source = format!(
+            "{definitions}\nfunc main()\nlet value: {ty} = identity[{ty}]({value})\nlet inferred: {ty} = identity(value)\nendfunc\n"
+        );
+        check(&source).unwrap_or_else(|error| panic!("{ty}: {error:?}"));
+    }
+}
+
+#[test]
+fn substitutes_parameters_in_container_and_function_signatures() {
+    for (ty, value) in [
+        ("T[,]", "array(1, 2, 2)"),
+        ("T[]?", "[1]"),
+        ("T?[]", "[null, 1]"),
+        ("dict[str, T[]]", "{\"key\": [1]}"),
+        ("set[T]", "{1}"),
+        ("stream[T]", "numbers()"),
+        ("func(T) -> T", "number"),
+        ("func(T)", "consume"),
+        ("Box[T[]]", "Box[int[]]([1])"),
+    ] {
+        let concrete = ty.replace('T', "int");
+        let source = format!(
+            "struct Box[T]\nvalue: T\nendstruct\nfunc number(x: int) -> int\nreturn x\nendfunc\nfunc consume(x: int)\nendfunc\nfunc numbers() -> stream[int]\nyield 1\nendfunc\nfunc roundtrip[T](value: {ty}) -> {ty}\nlet copy: {ty} = value\nreturn copy\nendfunc\nfunc main()\nlet explicit: {concrete} = roundtrip[int]({value})\nlet inferred: {concrete} = roundtrip(explicit)\nendfunc\n"
+        );
+        check(&source).unwrap_or_else(|error| panic!("{ty}: {error:?}"));
+    }
+}
+
+#[test]
+fn invalid_nested_types_keep_declaration_and_call_diagnostic_positions() {
+    for (body, message, marked) in [
+        (
+            "let bad: (int?)? = null",
+            "Optional 型を二重にできません",
+            "bad",
+        ),
+        (
+            "let bad: dict[float, int] = {}",
+            "型 `float` は辞書キーや集合要素には使えません",
+            "bad",
+        ),
+        (
+            "let bad: set[int[]] = {}",
+            "型 `int[]` は辞書キーや集合要素には使えません",
+            "bad",
+        ),
+        (
+            "let bad = empty[(int?)?]()",
+            "Optional 型を二重にできません",
+            "empty[(int?)?]()",
+        ),
+        (
+            "let bad = empty[dict[float, int]]()",
+            "型 `float` は辞書キーや集合要素には使えません",
+            "empty[dict[float, int]]()",
+        ),
+        (
+            "let bad = empty[func(int) -> set[float]]()",
+            "型 `float` は辞書キーや集合要素には使えません",
+            "empty[func(int) -> set[float]]()",
+        ),
+        (
+            "let bad = optional[int?](null)",
+            "Optional 型を二重にできません",
+            "optional[int?](null)",
+        ),
+    ] {
+        let source = format!(
+            "func empty[T]() -> T[]\nreturn []\nendfunc\nfunc optional[T](value: T) -> T?\nreturn value\nendfunc\nfunc main()\n{body}\nendfunc\n"
+        );
+        let error = check(&source).unwrap_err();
+        assert_eq!(error.message, message, "{body}");
+        assert_eq!(&source[error.span.start..error.span.end], marked, "{body}");
+    }
+}
+
+#[test]
+fn generic_keys_are_checked_after_substitution() {
+    let definitions = "func pair[K](key: K) -> dict[K, int]\nreturn {key: 1}\nendfunc\nfunc singleton[K](key: K) -> set[K]\nreturn {key}\nendfunc\n";
+    for value in ["1", "true", "byte(2)", "\"text\""] {
+        let source =
+            format!("{definitions}\nfunc main()\npair({value})\nsingleton({value})\nendfunc");
+        check(&source).unwrap();
+    }
+    for call in ["pair(1.5)", "singleton([1])"] {
+        let source = format!("{definitions}\nfunc main()\n{call}\nendfunc");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains("辞書キーや集合要素"), "{error:?}");
+        assert_eq!(&source[error.span.start..error.span.end], call);
+    }
+}
+
+#[test]
+fn nested_type_errors_preserve_resolution_and_validation_order() {
+    for (body, expected, marked) in [
+        (
+            "let bad: dict[float, Missing] = {}",
+            "未定義の名前です: Missing",
+            "Missing",
+        ),
+        (
+            "empty[dict[float, Missing]]()",
+            "未定義の名前です: Missing",
+            "Missing",
+        ),
+        (
+            "empty[func(First) -> Second]()",
+            "未定義の名前です: First",
+            "First",
+        ),
+        (
+            "let value: int? = null\npair(1.5, value)",
+            "型 `float` は辞書キーや集合要素には使えません",
+            "pair(1.5, value)",
+        ),
+    ] {
+        let source = format!(
+            "func empty[T]() -> T[]\nreturn []\nendfunc\nfunc pair[K, V](key: K, value: V) -> dict[K, V?]\nreturn {{key: value}}\nendfunc\nfunc main()\n{body}\nendfunc\n"
+        );
+        let error = check(&source).unwrap_err();
+        assert_eq!(error.message, expected, "{body}");
+        assert_eq!(&source[error.span.start..error.span.end], marked, "{body}");
+    }
+}

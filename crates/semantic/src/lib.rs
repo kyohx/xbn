@@ -17,6 +17,7 @@ mod testing;
 pub use testing::{Assertion, AssertionComparison};
 #[cfg(test)]
 mod regression;
+mod type_walk;
 mod types;
 mod walk;
 

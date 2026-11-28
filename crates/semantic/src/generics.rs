@@ -20,28 +20,13 @@ pub(super) struct Instances {
 }
 
 pub(super) fn substitute(ty: &Type, args: &[Type]) -> Type {
-    match ty {
-        Type::Param(id) => args[*id].clone(),
-        Type::Array(element, rank) => Type::Array(Box::new(substitute(element, args)), *rank),
-        Type::Optional(inner) => Type::Optional(Box::new(substitute(inner, args))),
-        Type::Set(inner) => Type::Set(Box::new(substitute(inner, args))),
-        Type::Stream(inner) => Type::Stream(Box::new(substitute(inner, args))),
-        Type::Dict(key, value) => Type::Dict(
-            Box::new(substitute(key, args)),
-            Box::new(substitute(value, args)),
-        ),
-        Type::Function(params, result) => Type::Function(
-            params.iter().map(|param| substitute(param, args)).collect(),
-            result
-                .as_deref()
-                .map(|result| Box::new(substitute(result, args))),
-        ),
-        Type::Struct(id) => {
-            let mut id = id.clone();
-            id.arguments = id.arguments.iter().map(|ty| substitute(ty, args)).collect();
-            Type::Struct(id)
-        }
-        _ => ty.clone(),
+    if let Type::Param(id) = ty {
+        args[*id].clone()
+    } else {
+        type_walk::map_children(ty, |child| {
+            Ok::<_, std::convert::Infallible>(substitute(child, args))
+        })
+        .unwrap()
     }
 }
 
@@ -80,52 +65,10 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
 }
 
 fn has_param(ty: &Type) -> bool {
-    match ty {
-        Type::Param(_) => true,
-        Type::Array(ty, _) | Type::Optional(ty) | Type::Set(ty) | Type::Stream(ty) => has_param(ty),
-        Type::Dict(a, b) => has_param(a) || has_param(b),
-        Type::Struct(id) => id.arguments.iter().any(has_param),
-        Type::Function(args, result) => {
-            args.iter().any(has_param) || result.as_deref().is_some_and(has_param)
-        }
-        _ => false,
-    }
+    matches!(ty, Type::Param(_)) || type_walk::children(ty).any(has_param)
 }
 
-pub(super) fn validate(ty: &Type, span: Span) -> Result<(), Diagnostic> {
-    match ty {
-        Type::Array(inner, _) | Type::Stream(inner) => validate(inner, span)?,
-        Type::Optional(inner) => {
-            if matches!(**inner, Type::Optional(_)) {
-                return Err(Diagnostic {
-                    span,
-                    message: "Optional 型を二重にできません".into(),
-                });
-            }
-            validate(inner, span)?;
-        }
-        Type::Set(key) => collections::require_key(key, span)?,
-        Type::Dict(key, value) => {
-            collections::require_key(key, span)?;
-            validate(value, span)?;
-        }
-        Type::Function(params, result) => {
-            for param in params {
-                validate(param, span)?;
-            }
-            if let Some(result) = result {
-                validate(result, span)?;
-            }
-        }
-        Type::Struct(id) => {
-            for arg in &id.arguments {
-                validate(arg, span)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
+pub(super) use crate::type_walk::validate;
 
 pub(super) fn specialize_body(body: &mut [Stmt], args: &[Type]) {
     struct Specialize<'a>(&'a [Type]);

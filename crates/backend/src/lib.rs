@@ -1,4 +1,9 @@
+mod entry;
+mod program;
+mod runtime;
 mod streams;
+
+use runtime::{RuntimeIds, language_signature, status_signature};
 
 use cranelift_codegen::ir::{
     AbiParam, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, TrapCode, Value,
@@ -69,191 +74,16 @@ fn emit_for_target(
     let mut module = ObjectModule::new(ObjectBuilder::new(isa, "xbn", default_libcall_names())?);
     let mut builder_context = FunctionBuilderContext::new();
 
-    let mut print_sig = module.make_signature();
-    print_sig.params.push(AbiParam::new(types::I64));
-    let print = module.declare_function("xb_print_int", Linkage::Import, &print_sig)?;
-
-    let mut ownership_sig = module.make_signature();
-    ownership_sig.params.push(AbiParam::new(types::I64));
-    let retain = module.declare_function("xb_retain", Linkage::Import, &ownership_sig)?;
-    let release = module.declare_function("xb_release", Linkage::Import, &ownership_sig)?;
-    let mut record_sig = module.make_signature();
-    for ty in [types::I32, types::I64, types::I64, types::I32, types::I64] {
-        record_sig.params.push(AbiParam::new(ty));
-    }
-    let record_failure =
-        module.declare_function("xb_record_failure", Linkage::Import, &record_sig)?;
-    let mut raise_sig = module.make_signature();
-    raise_sig.params.extend([AbiParam::new(types::I64); 4]);
-    let raise = module.declare_function("xb_raise", Linkage::Import, &raise_sig)?;
-    let mut state_sig = module.make_signature();
-    state_sig.params.push(AbiParam::new(types::I64));
-    state_sig.returns.push(AbiParam::new(types::I64));
-    let pending_kind = module.declare_function("xb_pending_kind", Linkage::Import, &state_sig)?;
-    let take_pending = module.declare_function("xb_take_pending", Linkage::Import, &state_sig)?;
-    let mut restore_sig = ownership_sig.clone();
-    restore_sig.params.push(AbiParam::new(types::I64));
-    let restore_pending =
-        module.declare_function("xb_restore_pending", Linkage::Import, &restore_sig)?;
-    let runtime_ids = RuntimeIds {
-        retain,
-        release,
-        record_failure,
-        raise,
-        pending_kind,
-        take_pending,
-        restore_pending,
-    };
-
-    let mut report_sig = module.make_signature();
-    report_sig.params.push(AbiParam::new(types::I32));
-    report_sig.params.push(AbiParam::new(types::I64));
-    report_sig.returns.push(AbiParam::new(types::I32));
-    let report =
-        module.declare_function("xb_report_runtime_error", Linkage::Import, &report_sig)?;
-
-    let mut function_ids = Vec::with_capacity(program.functions.len());
-    for (index, function) in program.functions.iter().enumerate() {
-        let name = if index == program.entry.0 {
-            "xb_user_main".into()
-        } else {
-            format!("xb_fn_{index}")
-        };
-        let sig = language_signature(
-            &module,
-            function.parameter_count,
-            function.returns_value || function.yield_kind.is_some(),
-        );
-        let id = module.declare_function(&name, Linkage::Local, &sig)?;
-        function_ids.push(id);
-    }
-
-    let mut globals = Vec::with_capacity(program.global_count);
-    for index in 0..program.global_count {
-        let id = module.declare_data(&format!("xb_global_{index}"), Linkage::Local, true, false)?;
-        let mut data = DataDescription::new();
-        data.define_zeroinit(16);
-        data.set_align(8);
-        module.define_data(id, &data)?;
-        globals.push(id);
-    }
-
-    let entry_sig = status_signature(&module, 0);
-    let check_allocations = if program
-        .functions
-        .iter()
-        .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
-    {
-        Some(module.declare_function("xb_check_allocations", Linkage::Import, &entry_sig)?)
-    } else {
-        None
-    };
-    let uses_clock = program
-        .functions
-        .iter()
-        .flat_map(|function| &function.blocks)
-        .any(|block| {
-            matches!(
-                block.terminator,
-                Some(Terminator::Call {
-                    target: CallTarget::Runtime(Operation::SystemMonotonic),
-                    ..
-                })
-            )
-        });
-    let start_clock = if uses_clock {
-        Some(module.declare_function(
-            "xb_start_clock",
-            Linkage::Import,
-            &module.make_signature(),
-        )?)
-    } else {
-        None
-    };
-    let main = module.declare_function(entry_symbol, Linkage::Export, &entry_sig)?;
-    let user_main = function_ids[program.entry.0];
-
-    let mut context = module.make_context();
-    for (index, (function, id)) in program
-        .functions
-        .iter()
-        .zip(function_ids.iter().copied())
-        .enumerate()
-    {
-        let body = if let Some(kind) = function.yield_kind {
-            let signature = status_signature(&module, 4);
-            let resume = module.declare_function(
-                &format!("xb_resume_{index}"),
-                Linkage::Local,
-                &signature,
-            )?;
-            context.func.signature = language_signature(&module, function.parameter_count, true);
-            define_stream_factory(
-                &mut module,
-                &mut context.func,
-                &mut builder_context,
-                function,
-                kind,
-                resume,
-            )?;
-            module.define_function(id, &mut context)?;
-            module.clear_context(&mut context);
-            context.func.signature = signature;
-            resume
-        } else {
-            context.func.signature =
-                language_signature(&module, function.parameter_count, function.returns_value);
-            id
-        };
-        let print_ref = module.declare_func_in_func(print, &mut context.func);
-        define_body(
-            &mut module,
-            &mut context.func,
-            &mut builder_context,
-            function,
-            &function_ids,
-            &globals,
-            print_ref,
-            &runtime_ids,
-            program.sources.get(function.module),
-        )?;
-        module.define_function(body, &mut context)?;
-        module.clear_context(&mut context);
-    }
-
-    context.func.signature = entry_sig;
-    {
-        let user_main_ref = module.declare_func_in_func(user_main, &mut context.func);
-        let report_ref = module.declare_func_in_func(report, &mut context.func);
-        let start_clock = start_clock.map(|id| module.declare_func_in_func(id, &mut context.func));
-        let check = check_allocations.map(|id| module.declare_func_in_func(id, &mut context.func));
-        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-        let entry = builder.create_block();
-        builder.switch_to_block(entry);
-        let transfer =
-            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let zero = builder.ins().iconst(types::I64, 0);
-        builder.ins().stack_store(zero, transfer, 0);
-        let address = builder.ins().stack_addr(types::I64, transfer, 0);
-        if let Some(start_clock) = start_clock {
-            builder.ins().call(start_clock, &[]);
-        }
-        let call = builder.ins().call(user_main_ref, &[address]);
-        let status = builder.inst_results(call)[0];
-        let report = builder.ins().call(report_ref, &[status, address]);
-        let status = builder.inst_results(report)[0];
-        let status = if let Some(check) = check {
-            let call = builder.ins().call(check, &[]);
-            let leaked = builder.inst_results(call)[0];
-            builder.ins().select(leaked, leaked, status)
-        } else {
-            status
-        };
-        builder.ins().return_(&[status]);
-        builder.seal_all_blocks();
-        builder.finalize();
-    }
-    module.define_function(main, &mut context)?;
+    let runtime_ids = RuntimeIds::declare(&mut module, program)?;
+    let symbols = program::ProgramSymbols::declare(&mut module, program)?;
+    symbols.define(&mut module, &mut builder_context, program, &runtime_ids)?;
+    entry::define(
+        &mut module,
+        &mut builder_context,
+        entry_symbol,
+        symbols.functions[program.entry.0],
+        &runtime_ids,
+    )?;
 
     let mut product = module.finish();
     if let Some((major, minor)) = macos_minimum {
@@ -266,37 +96,6 @@ fn emit_for_target(
 }
 
 const GLOBAL_INITIALIZED: i32 = 8;
-
-fn status_signature(module: &ObjectModule, parameter_count: usize) -> Signature {
-    let mut signature = module.make_signature();
-    signature
-        .params
-        .extend((0..parameter_count).map(|_| AbiParam::new(types::I64)));
-    signature.returns.push(AbiParam::new(types::I32));
-    signature
-}
-
-fn language_signature(
-    module: &ObjectModule,
-    parameter_count: usize,
-    returns_value: bool,
-) -> Signature {
-    let mut signature = status_signature(module, parameter_count + 1);
-    if returns_value {
-        signature.returns.push(AbiParam::new(types::I64));
-    }
-    signature
-}
-
-struct RuntimeIds {
-    retain: FuncId,
-    release: FuncId,
-    record_failure: FuncId,
-    raise: FuncId,
-    pending_kind: FuncId,
-    take_pending: FuncId,
-    restore_pending: FuncId,
-}
 
 struct Storage {
     variables: Vec<Variable>,
@@ -918,6 +717,115 @@ endfunc
                 .symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_numeric_op")),
         );
+    }
+
+    fn test_program(source: &str) -> MirProgram {
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze_project(
+            &[xb_semantic::Module {
+                program: &ast,
+                imports: std::collections::HashMap::from([(
+                    "system".into(),
+                    xb_semantic::ModuleId::for_standard(xb_abi::standard::Module::System),
+                )]),
+            }],
+            &[xb_semantic::ModuleId(0)],
+        )
+        .unwrap();
+        xb_middle::lower(&hir)
+    }
+
+    #[test]
+    fn entry_hooks_follow_clock_and_managed_storage_usage_across_all_functions() {
+        for (source, managed, clock) in [
+            ("func main()\nendfunc", false, false),
+            ("func main()\nlet value = \"text\"\nendfunc", true, false),
+            (
+                "func numbers() -> stream[int]\nyield 1\nendfunc\nfunc main()\nendfunc",
+                true,
+                false,
+            ),
+            (
+                "import system\nfunc main()\nprint(system.monotonic_ns())\nendfunc",
+                false,
+                true,
+            ),
+            (
+                "import system\nfunc later() -> int\nreturn system.monotonic_ns()\nendfunc\nfunc main()\nendfunc",
+                false,
+                true,
+            ),
+            ("import system\nfunc main()\nendfunc", false, false),
+        ] {
+            let program = test_program(source);
+            for emit in [emit_object, emit_standalone_object] {
+                let bytes = emit(&program).unwrap();
+                let file = object::File::parse(bytes.as_slice()).unwrap();
+                for (name, required) in
+                    [("xb_check_allocations", managed), ("xb_start_clock", clock)]
+                {
+                    assert_eq!(
+                        file.symbols().any(|symbol| {
+                            symbol_name(symbol.name().ok(), name) && symbol.is_undefined()
+                        }),
+                        required,
+                        "{name}: {source}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_and_bundled_objects_export_the_requested_entry_symbol() {
+        let program = test_program("let total = 1\nfunc main()\nprint(total)\nendfunc");
+        for (emit, entry, other) in [
+            (
+                emit_object as fn(&MirProgram) -> BackendResult<Vec<u8>>,
+                "main",
+                "xb_native_main",
+            ),
+            (emit_standalone_object, "xb_native_main", "main"),
+        ] {
+            let bytes = emit(&program).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            let exported = file
+                .symbols()
+                .find(|symbol| symbol_name(symbol.name().ok(), entry))
+                .unwrap();
+            assert!(!exported.is_undefined());
+            assert!(exported.is_global());
+            assert!(
+                !file
+                    .symbols()
+                    .any(|symbol| symbol_name(symbol.name().ok(), other))
+            );
+            assert!(
+                file.symbols()
+                    .any(|symbol| symbol_name(symbol.name().ok(), "xb_user_main")
+                        && !symbol.is_undefined())
+            );
+        }
+    }
+
+    #[test]
+    fn macho_objects_keep_the_requested_deployment_version() {
+        let target = if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        };
+        let program = test_program("func main()\nendfunc");
+        let bytes = emit_for_target(&program, "main", target, Some((12, 3))).unwrap();
+        let object::File::MachO64(file) = object::File::parse(bytes.as_slice()).unwrap() else {
+            panic!("expected Mach-O");
+        };
+        let version = file.build_version().unwrap().unwrap();
+        assert_eq!(
+            version.platform.get(file.endian()),
+            object::macho::PLATFORM_MACOS
+        );
+        assert_eq!(version.minos.get(file.endian()), (12 << 16) | (3 << 8));
     }
 
     fn symbol_name(actual: Option<&str>, expected: &str) -> bool {

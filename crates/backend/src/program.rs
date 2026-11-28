@@ -1,0 +1,100 @@
+use super::*;
+
+pub(super) struct ProgramSymbols {
+    pub functions: Vec<FuncId>,
+    pub globals: Vec<DataId>,
+}
+
+impl ProgramSymbols {
+    pub fn declare(module: &mut ObjectModule, program: &MirProgram) -> BackendResult<Self> {
+        let mut function_ids = Vec::with_capacity(program.functions.len());
+        for (index, function) in program.functions.iter().enumerate() {
+            let name = if index == program.entry.0 {
+                "xb_user_main".into()
+            } else {
+                format!("xb_fn_{index}")
+            };
+            let sig = language_signature(
+                module,
+                function.parameter_count,
+                function.returns_value || function.yield_kind.is_some(),
+            );
+            let id = module.declare_function(&name, Linkage::Local, &sig)?;
+            function_ids.push(id);
+        }
+
+        let mut globals = Vec::with_capacity(program.global_count);
+        for index in 0..program.global_count {
+            let id =
+                module.declare_data(&format!("xb_global_{index}"), Linkage::Local, true, false)?;
+            let mut data = DataDescription::new();
+            data.define_zeroinit(16);
+            data.set_align(8);
+            module.define_data(id, &data)?;
+            globals.push(id);
+        }
+
+        Ok(Self {
+            functions: function_ids,
+            globals,
+        })
+    }
+
+    pub fn define(
+        &self,
+        module: &mut ObjectModule,
+        builder_context: &mut FunctionBuilderContext,
+        program: &MirProgram,
+        runtime_ids: &RuntimeIds,
+    ) -> BackendResult<()> {
+        let mut context = module.make_context();
+        for (index, (function, id)) in program
+            .functions
+            .iter()
+            .zip(self.functions.iter().copied())
+            .enumerate()
+        {
+            let body = if let Some(kind) = function.yield_kind {
+                let signature = status_signature(module, 4);
+                let resume = module.declare_function(
+                    &format!("xb_resume_{index}"),
+                    Linkage::Local,
+                    &signature,
+                )?;
+                context.func.signature = language_signature(module, function.parameter_count, true);
+                define_stream_factory(
+                    module,
+                    &mut context.func,
+                    builder_context,
+                    function,
+                    kind,
+                    resume,
+                )?;
+                module.define_function(id, &mut context)?;
+                module.clear_context(&mut context);
+                context.func.signature = signature;
+                resume
+            } else {
+                context.func.signature =
+                    language_signature(module, function.parameter_count, function.returns_value);
+                id
+            };
+            let print_ref = module.declare_func_in_func(runtime_ids.print, &mut context.func);
+            define_body(
+                module,
+                &mut context.func,
+                builder_context,
+                function,
+                &self.functions,
+                &self.globals,
+                print_ref,
+                runtime_ids,
+                program.sources.get(function.module),
+            )?;
+            module.define_function(body, &mut context)?;
+            module.clear_context(&mut context);
+        }
+
+        Ok(())
+    }
+}
