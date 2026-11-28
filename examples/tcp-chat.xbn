@@ -2,15 +2,29 @@ import env
 import net
 import system
 
+
 const HOST = "127.0.0.1"
 const DEFAULT_PORT = 8765
 const MAX_MESSAGE_BYTES = 4096
 
-func receive_message(stream: net.TcpStream) -> str?
+enum Mode ' モード
+    Server
+    Client
+endenum
+
+struct Param ' パラメータ
+    mode: Mode
+    port: int
+endstruct
+
+let mode_dict: dict[str,Mode] = {"server": Mode.Server, "client": Mode.Client}
+
+
+func receive_message(tcpstream: net.TcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
     let message = b""
     while true
-        let chunk = net.tcp_read(stream, 1)
+        let chunk = net.tcp_read(tcpstream, 1)
         if len(chunk) == 0 then
             if len(message) != 0 then
                 throw ValueError("メッセージが途中で途切れました。")
@@ -27,6 +41,7 @@ func receive_message(stream: net.TcpStream) -> str?
     endwhile
 endfunc
 
+
 func prompt_message() -> str
     try
         return input("あなた> ")
@@ -35,7 +50,8 @@ func prompt_message() -> str
     endtry
 endfunc
 
-func chat(stream: net.TcpStream, sends_first: bool)
+
+func chat(tcpstream: net.TcpStream, sends_first: bool)
     try
         let send_turn = sends_first
         print("接続しました。クライアントから送信します。/quit で終了します。")
@@ -45,7 +61,7 @@ func chat(stream: net.TcpStream, sends_first: bool)
                 let data = encode(message)
                 if len(data) <= MAX_MESSAGE_BYTES then
                     append(data, 10)
-                    net.tcp_write(stream, data)
+                    net.tcp_write(tcpstream, data)
                     if message == "/quit" then
                         return
                     endif
@@ -54,7 +70,7 @@ func chat(stream: net.TcpStream, sends_first: bool)
                     print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
                 endif
             else
-                let message = receive_message(stream)
+                let message = receive_message(tcpstream)
                 if message == null or message == "/quit" then
                     print("相手がチャットを終了しました。")
                     return
@@ -64,34 +80,38 @@ func chat(stream: net.TcpStream, sends_first: bool)
             endif
         endwhile
     finally
-        net.tcp_close(stream)
+        net.tcp_close(tcpstream)
     endtry
 endfunc
+
 
 func accept_peer(port: int) -> net.TcpStream
-    let listener = net.tcp_listen(HOST, port)
-    try
+    with listener = net.tcp_listen(HOST, port)
         print(f"{HOST}:{port} で接続を待っています。")
         return net.tcp_accept(listener)
-    finally
-        net.tcp_close(listener)
-    endtry
+    endwith
 endfunc
 
-func main()
-    let args = env.args()
-    if len(args) < 1 or len(args) > 2 then
-        print("使い方: xbn run examples/tcp-chat.xbn -- <listen|connect> [ポート番号]")
+
+func parse_args(args: str[]) -> Param
+    /* パラメータ解析 */
+    let len_args = len(args)
+    if len_args < 1 or len_args > 2 then
+        print("使い方: tcp-chat <server|client> [ポート番号]")
         system.exit(1)
     endif
-    let mode = args[0]
-    if mode != "listen" and mode != "connect" then
-        print("listen または connect を指定してください。")
+
+    let mode = Mode.Server
+    try
+        mode = mode_dict[args[0]]
+    catch e: KeyError
+        print("server または client を指定してください。")
         system.exit(1)
-    endif
+    endtry
+
     let port = DEFAULT_PORT
     try
-        if len(args) == 2 then
+        if len_args == 2 then
             port = int(args[1])
         endif
         if port < 1 or 65535 < port then
@@ -101,12 +121,21 @@ func main()
         print("ポート番号は1〜65535の整数で指定してください。")
         system.exit(1)
     endtry
+
+    return Param(mode, port)
+endfunc
+
+
+func main()
+    /* メインルーチン */
+    let param = parse_args(env.args())
     try
-        if mode == "listen" then
-            chat(accept_peer(port), false)
-        else
-            chat(net.tcp_connect(HOST, port), true)
-        endif
+        switch param.mode
+            case Mode.Server
+                chat(accept_peer(param.port), false)
+            case Mode.Client
+                chat(net.tcp_connect(HOST, param.port), true)
+        endswitch
     catch e: NetworkError
         print("通信に失敗しました。接続先の起動とポート番号を確認してください。")
         system.exit(1)

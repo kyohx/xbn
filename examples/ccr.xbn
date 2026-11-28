@@ -1,4 +1,6 @@
+import env
 import random
+import system
 
 struct Role
     points: int
@@ -10,6 +12,8 @@ struct Score
     losses: int
     draws: int
 endstruct
+
+const MAX_ROUND = 100
 
 ' 点数が大きい役が勝つ。役が付かない出目は0点。
 func judge_roll(a: int, b: int, c: int) -> Role
@@ -39,6 +43,7 @@ func judge_roll(a: int, b: int, c: int) -> Role
     endswitch
 endfunc
 
+
 func take_turn(player: str) -> int
     for turn = 1 to 3
         let a = random.int(1, 6)
@@ -53,12 +58,35 @@ func take_turn(player: str) -> int
     return 0
 endfunc
 
+
+func parse_args(args: str[]) -> int
+    /* パラメータ解析 */
+    if len(args) < 1 then
+        print("使い方: ccr <ラウンド数(1-00まで)>")
+        system.exit(1)
+    endif
+
+    let round = MAX_ROUND
+    try
+        round = int(args[0])
+        if round < 1 or MAX_ROUND < round then
+            throw ValueError("ラウンド数が範囲外です。")
+        endif
+    catch e: ValueError
+        print(f"ラウンド数は1〜{MAX_ROUND}の整数で指定してください。")
+        system.exit(1)
+    endtry
+    return round
+endfunc
+
+
 func main()
+    let max_round = parse_args(env.args())
     let score = Score(0, 0, 0)
-    print("チンチロリン。コンピューターと3ラウンド対戦します。")
+    print(f"チンチロリン。コンピューターと{max_round}ラウンド対戦します。")
     print("各手番は最大3投。強い順にピンゾロ、ゾロ目、シゴロ、1〜6の目、役なし、ヒフミです。")
     try
-        for round = 1 to 3
+        for round = 1 to max_round
             print(f"ラウンド {round}")
             if input("Enterで振る（/quitで終了）> ") == "/quit" then
                 return
