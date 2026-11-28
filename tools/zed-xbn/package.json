@@ -6,7 +6,8 @@
   "scripts": {
     "generate": "cd tree-sitter-xbn && tree-sitter generate --abi 14",
     "build": "cd tree-sitter-xbn && tree-sitter build --wasm",
-    "test": "node --test test/*.test.cjs"
+    "test": "node --test test/*.test.cjs",
+    "dev": "node scripts/prepare-dev.cjs"
   },
   "devDependencies": {
     "smol-toml": "1.9.1",

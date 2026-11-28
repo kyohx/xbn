@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { before, test } = require('node:test');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { Parser, Language, Query } = require('web-tree-sitter');
 const { parse: parseToml } = require('smol-toml');
 
@@ -180,4 +181,23 @@ test('Zed configuration recognizes .xbn and compiler comment syntax', async () =
   assert.deepEqual(config.line_comments, ["' "]);
   assert.deepEqual(config.block_comment, ['/*', '*/']);
   assert.ok(config.brackets.every(({ start }) => start !== "'"));
+});
+
+test('manifest pins a grammar commit matching the generated parser', async () => {
+  const manifest = parseToml(await fs.readFile(path.join(extension, 'extension.toml'), 'utf8'));
+  assert.equal(manifest.id, 'xbn');
+  assert.equal(manifest.schema_version, 1);
+  assert.match(manifest.grammars.xbn.rev, /^[0-9a-f]{40}$/);
+  const grammar = manifest.grammars.xbn;
+  const committed = execFileSync('git', ['show', `${grammar.rev}:${grammar.path}/src/parser.c`],
+    { cwd: repository, encoding: 'utf8' });
+  assert.equal(committed, await fs.readFile(path.join(repository, grammar.path, 'src/parser.c'), 'utf8'));
+});
+
+test('all highlight captures are recognized by Zed themes', () => {
+  // Zed's documented highlight names; module and function.builtin are not theme captures.
+  const supported = new Set(['variable', 'function', 'type', 'constant', 'keyword', 'type.builtin',
+    'boolean', 'constant.builtin', 'number', 'operator', 'comment', 'string', 'string.escape',
+    'string.special', 'punctuation.bracket', 'punctuation.delimiter', 'punctuation.special']);
+  for (const name of highlights.captureNames) assert.ok(supported.has(name), name);
 });
