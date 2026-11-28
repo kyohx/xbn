@@ -1,0 +1,41 @@
+#!/bin/sh
+set -eu
+
+. /source/scripts/ci-timing.sh
+
+prepare() {
+    uname -sm
+    case "$(uname -sm):$XBN_TEST_ARCH" in
+        "Linux aarch64:arm64"|"Linux x86_64:amd64") ;;
+        *) printf 'Unexpected architecture for linux/%s\n' "$XBN_TEST_ARCH" >&2; exit 1 ;;
+    esac
+    rustc --version
+    # Do not preserve source mtimes: restored Cargo fingerprints must see fresh
+    # workspace sources, even when a checkout is older than the cached build.
+    cp -R /source/Cargo.toml /source/Cargo.lock /source/crates /source/examples /source/scripts /source/tests .
+}
+
+prepare_distribution() {
+    apt-get update -qq
+    apt-get install -y -qq musl-tools
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    rustup target add "${host%-gnu}-musl"
+}
+
+# These functions run in separate shells so a failed command cannot be hidden
+# by the timing wrapper's exit-status capture.
+case "${1:-}" in
+    prepare) prepare; exit ;;
+    prepare-distribution) prepare_distribution; exit ;;
+esac
+
+if [ "${RUSTC_WRAPPER:-}" = /usr/local/bin/sccache ]; then
+    trap 'sccache --show-stats; sccache --stop-server' EXIT
+fi
+
+xbn_time 'Container preparation' sh /source/scripts/test-linux.sh prepare
+xbn_time 'Rust workspace tests' cargo test --workspace --locked
+xbn_time 'Smoke total (build and tests)' sh tests/linux-smoke.sh
+xbn_time 'Distribution preparation' sh scripts/test-linux.sh prepare-distribution
+xbn_time 'Distribution build' sh scripts/build-linux-standalone.sh
+xbn_time 'Distribution verification' sh tests/linux-standalone.sh target/standalone/xbn

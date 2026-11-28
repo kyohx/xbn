@@ -53,27 +53,66 @@ jobs:
         with:
           version: v0.20.0
           disable_annotations: 'true'
-      - name: Cache Rust dependencies and compilation results
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Prepare Linux environment
+        env:
+          XBN_TEST_ARCH: ${{ matrix.docker_arch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/xbn-ci-cache/sccache" "$RUNNER_TEMP/xbn-ci-cache/registry" "$RUNNER_TEMP/xbn-ci-metrics"
+          docker compose pull test
+      - name: Restore Rust dependencies and sccache
+        id: rust-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/xbn-ci-cache
-          key: linux-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml') }}-${{ hashFiles('Cargo.lock') }}
+          key: linux-v2-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml', '**/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            linux-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml') }}-
-      - name: Run workspace and smoke tests
+            linux-v2-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml', '**/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            linux-v2-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml', '**/Cargo.toml') }}-
+      - name: Run Linux verification with phase timings
         env:
           XBN_TEST_ARCH: ${{ matrix.docker_arch }}
         run: |
           XBN_CACHE_ROOT="$RUNNER_TEMP/xbn-ci-cache"
-          mkdir -p "$XBN_CACHE_ROOT/sccache" "$XBN_CACHE_ROOT/registry"
           docker compose run --rm -T \
             --env RUSTC_WRAPPER=/usr/local/bin/sccache \
             --env CARGO_INCREMENTAL=0 \
             --env SCCACHE_DIR=/var/cache/sccache \
             --env SCCACHE_CACHE_SIZE=1G \
+            --env XBN_CI_TIMINGS=/metrics/phases.tsv \
             --volume "$SCCACHE_PATH:/usr/local/bin/sccache:ro" \
             --volume "$XBN_CACHE_ROOT/sccache:/var/cache/sccache" \
             --volume "$XBN_CACHE_ROOT/registry:/usr/local/cargo/registry" \
+            --volume "$RUNNER_TEMP/xbn-ci-metrics:/metrics" \
             test
-      - name: Give the runner ownership of the Docker cache
-        run: sudo chown -hR -- "$(id -u):$(id -g)" "$RUNNER_TEMP/xbn-ci-cache"
+      - name: Measure cache size and give the runner ownership
+        if: always()
+        run: |
+          sudo chown -hR -- "$(id -u):$(id -g)" "$RUNNER_TEMP/xbn-ci-cache" "$RUNNER_TEMP/xbn-ci-metrics"
+          du -sk "$RUNNER_TEMP/xbn-ci-cache/"* | tee "$RUNNER_TEMP/xbn-ci-metrics/cache-kib.tsv"
+      - name: Save Rust dependencies and sccache
+        if: success() && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/xbn-ci-cache
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Summarize Linux timings
+        if: always()
+        env:
+          CACHE_MATCH: ${{ steps.rust-cache.outputs.cache-matched-key }}
+          CACHE_KEY: ${{ steps.rust-cache.outputs.cache-primary-key }}
+        run: |
+          {
+            printf '## Linux %s\n\n' '${{ matrix.arch }}'
+            printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Rust cache restored: `%s`\n\n' "${CACHE_MATCH:-none (cold)}"
+            printf 'Rust cache save key: `%s`\n\n' "$CACHE_KEY"
+            printf '| Phase | Seconds | Exit status |\n| --- | ---: | ---: |\n'
+            if [ -f "$RUNNER_TEMP/xbn-ci-metrics/phases.tsv" ]; then
+              awk -F '\t' '{ printf "| %s | %s | %s |\n", $1, $2, $3 }' "$RUNNER_TEMP/xbn-ci-metrics/phases.tsv"
+            fi
+            printf '\nSmoke total includes its compiler/runtime build and tests.\n\n'
+            printf 'Environment preparation and cache restore/save durations are separate steps in this job. Compare the full job duration, including those steps. sccache hit/miss statistics are in the verification log.\n\n'
+            printf 'Cache sizes (KiB, before compression):\n\n```text\n'
+            cat "$RUNNER_TEMP/xbn-ci-metrics/cache-kib.tsv" 2>/dev/null || true
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
