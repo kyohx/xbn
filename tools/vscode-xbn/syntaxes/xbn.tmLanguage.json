@@ -1,0 +1,161 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "XBN",
+  "scopeName": "source.xbn",
+  "patterns": [{ "include": "#expression" }],
+  "repository": {
+    "expression": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        {
+          "match": "(\\.)[ \\t]*([A-Za-z_][A-Za-z0-9_]*)(?=[ \\t]*(?:\\[[A-Za-z0-9_.,?\\[\\]() \\t>-]*\\])?[ \\t]*\\()",
+          "captures": {
+            "1": { "name": "punctuation.separator.xbn" },
+            "2": { "name": "entity.name.function.xbn" }
+          }
+        },
+        {
+          "match": "\\b(func)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.xbn" },
+            "2": { "name": "entity.name.function.xbn" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|alias)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.xbn" },
+            "2": { "name": "entity.name.type.xbn" }
+          }
+        },
+        {
+          "match": "\\b(import)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.xbn" },
+            "2": { "name": "entity.name.namespace.xbn" }
+          }
+        },
+        { "name": "keyword.control.import.xbn", "match": "\\bimport\\b" },
+        { "name": "storage.modifier.xbn", "match": "\\bpub\\b" },
+        { "name": "storage.type.xbn", "match": "\\b(?:func|struct|enum|alias|let|const)\\b" },
+        {
+          "name": "keyword.control.xbn",
+          "match": "\\b(?:endfunc|endstruct|endenum|return|yield|try|catch|finally|endtry|with|endwith|throw|if|then|else|endif|while|endwhile|for|to|in|step|next|break|switch|case|endswitch)\\b"
+        },
+        { "name": "keyword.operator.logical.xbn", "match": "\\b(?:not|and|or)\\b" },
+        { "name": "constant.language.xbn", "match": "\\b(?:true|false|null)\\b" },
+        { "name": "storage.type.builtin.xbn", "match": "\\b(?:int|float|bool|byte|str|bytes|dict|set|stream)\\b" },
+        {
+          "name": "support.type.exception.xbn",
+          "match": "\\b(?:Error|FileError|NetworkError|ProcessError|ValueError|IndexError|KeyError|ZeroDivisionError|OverflowError|EOFError|AssertionError)\\b"
+        },
+        {
+          "name": "support.function.builtin.xbn",
+          "match": "(?<![A-Za-z0-9_.])(?:print|input|read_line|format|len|array|append|remove_at|slice|encode|decode|get|contains|remove|keys|values|add|union|intersection|is_closed)\\b(?=[ \\t]*\\()"
+        },
+        {
+          "name": "entity.name.function.xbn",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b(?=[ \\t]*(?:\\[[A-Za-z0-9_.,?\\[\\]() \\t>-]*\\])?[ \\t]*\\()"
+        },
+        {
+          "name": "constant.numeric.xbn",
+          "match": "(?<![A-Za-z0-9_])[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?![A-Za-z0-9_])"
+        },
+        {
+          "name": "keyword.operator.xbn",
+          "match": "\\*\\*|//|<<|>>|==|!=|<=|>=|\\?\\?|->|[+*/-]=|[=+*/%~&|^<>?-]"
+        },
+        { "include": "#braces" },
+        { "name": "punctuation.section.brackets.xbn", "match": "[\\[\\]()]" },
+        { "name": "punctuation.separator.xbn", "match": "[.,:]" },
+        { "name": "variable.other.xbn", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.apostrophe.xbn", "begin": "'", "end": "$" },
+        { "name": "comment.block.xbn", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bytes.xbn",
+          "begin": "(?<![A-Za-z0-9_])(b)(\")",
+          "beginCaptures": {
+            "1": { "name": "storage.type.string.xbn" },
+            "2": { "name": "punctuation.definition.string.begin.xbn" }
+          },
+          "end": "\"|(?=$)",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.xbn" } },
+          "patterns": [
+            { "name": "constant.character.escape.xbn", "match": "\\\\(?:[nrt\"\\\\]|x[0-9A-Fa-f]{2})" },
+            { "name": "invalid.illegal.escape.xbn", "match": "\\\\." }
+          ]
+        },
+        {
+          "name": "string.interpolated.xbn",
+          "begin": "(?<![A-Za-z0-9_])(f)(\")",
+          "beginCaptures": {
+            "1": { "name": "storage.type.string.xbn" },
+            "2": { "name": "punctuation.definition.string.begin.xbn" }
+          },
+          "end": "\"|(?=$)",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.xbn" } },
+          "patterns": [
+            { "include": "#escapes" },
+            { "name": "constant.character.escape.xbn", "match": "\\{\\{|\\}\\}" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.xbn",
+          "begin": "\"\"\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.xbn" } },
+          "end": "\"\"\"",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.xbn" } }
+        },
+        {
+          "name": "string.quoted.double.xbn",
+          "begin": "\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.xbn" } },
+          "end": "\"|(?=$)",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.xbn" } },
+          "patterns": [{ "include": "#escapes" }]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        { "name": "constant.character.escape.xbn", "match": "\\\\(?:[nrt\"\\\\]|u\\{[0-9A-Fa-f]{1,6}\\})" },
+        { "name": "invalid.illegal.escape.xbn", "match": "\\\\." }
+      ]
+    },
+    "interpolation": {
+      "name": "meta.interpolation.xbn",
+      "contentName": "meta.embedded.line.xbn",
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.xbn" } },
+      "end": "\\}|(?=$)",
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.xbn" } },
+      "patterns": [
+        {
+          "name": "meta.format.xbn",
+          "begin": ":",
+          "beginCaptures": { "0": { "name": "punctuation.separator.format.xbn" } },
+          "end": "(?=\\})|(?=$)",
+          "contentName": "constant.other.format.xbn"
+        },
+        { "include": "#expression" }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.braces.begin.xbn" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.braces.end.xbn" } },
+      "patterns": [{ "include": "#expression" }]
+    }
+  }
+}

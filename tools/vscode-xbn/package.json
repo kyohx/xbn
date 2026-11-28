@@ -1,0 +1,56 @@
+{
+  "name": "xbn",
+  "displayName": "XBN",
+  "description": "Syntax highlighting and basic editing support for XBN source files.",
+  "version": "0.1.0",
+  "publisher": "kyohx",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "XBN",
+    "X-BASIC",
+    "syntax highlighting"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kyohx/xbn.git",
+    "directory": "tools/vscode-xbn"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "xbn",
+        "aliases": [
+          "XBN",
+          "xbn"
+        ],
+        "extensions": [
+          ".xbn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "xbn",
+        "scopeName": "source.xbn",
+        "path": "./syntaxes/xbn.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "vsce package --no-dependencies --skip-license --baseContentUrl https://github.com/kyohx/xbn/blob/main/tools/vscode-xbn/"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
+  }
+}
