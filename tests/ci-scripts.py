@@ -2,14 +2,157 @@
 """Exercise CI failure paths without compiling Rust or starting sccache."""
 
 import os
+import contextlib
+import importlib.util
+import io
+import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+import urllib.error
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("ci_cache", ROOT / "scripts/ci-cache.py")
+CACHE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CACHE)
+
+
+class CachePolicyTest(unittest.TestCase):
+    def test_compatible_changes_keep_restore_prefix_but_publish_new_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ["Cargo.toml", "rust-toolchain.toml", "compose.yaml"]:
+                shutil.copyfile(ROOT / name, root / name)
+            original = CACHE.identities(root, "arm64", "image-one", "a" * 40)
+            manifest = (root / "Cargo.toml").read_text()
+            version_change = re.sub(r'(?m)^version = "[^"]+"', 'version = "0.0.0-cache-probe"', manifest, count=1)
+            self.assertNotEqual(manifest, version_change)
+            for name, content in [
+                ("source.rs", "fn changed() {}"),
+                ("Cargo.lock", "new dependency resolution"),
+                ("Cargo.toml", version_change),
+                ("tests/smoke.sh", "new assertions"),
+                ("crates/xbn/Cargo.toml", '[dependencies]\nnew-package = "1.0"'),
+            ]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+                changed = CACHE.identities(root, "arm64", "image-one", "b" * 40)
+                for kind in ["rust", "smoke"]:
+                    self.assertEqual(original[kind + "-prefix"], changed[kind + "-prefix"], name)
+                    self.assertNotEqual(original[kind + "-key"], changed[kind + "-key"], name)
+            self.assertEqual(changed, CACHE.identities(root, "arm64", "image-one", "b" * 40))
+            self.assertNotEqual(changed["rust-prefix"], CACHE.identities(root, "amd64", "image-one", "b" * 40)["rust-prefix"])
+            self.assertNotEqual(changed["rust-prefix"], CACHE.identities(root, "arm64", "image-two", "b" * 40)["rust-prefix"])
+            for name in ["rust-toolchain.toml", "compose.yaml", "Cargo.toml"]:
+                path = root / name
+                saved = path.read_text()
+                path.write_text(saved.replace('lto = "thin"', 'lto = "fat"') if name == "Cargo.toml" else saved + "\n# image/toolchain configuration changed\n")
+                self.assertNotEqual(changed["rust-prefix"], CACHE.identities(root, "arm64", "image-one", "b" * 40)["rust-prefix"], name)
+                path.write_text(saved)
+
+    @staticmethod
+    def entry(number, ref="refs/heads/main", arch="arm64", kind="rust"):
+        prefix = f"linux-v3-{arch}-sccache-0.20.0-" if kind == "rust" else f"linux-smoke-v2-{arch}-release-track-allocations-"
+        return {"id": number, "ref": ref, "key": prefix + str(number),
+                "created_at": f"2026-11-28T12:00:{number:02d}Z", "size_in_bytes": 100}
+
+    def test_pruning_keeps_published_snapshot_and_newest_fallback(self):
+        entries = [self.entry(i) for i in range(1, 6)]
+        entries += [self.entry(6, arch="amd64"), self.entry(7, kind="smoke"),
+                    self.entry(8, ref="refs/pull/10/merge")]
+        protected = {entries[2]["key"]}  # A slower job may publish after a newer one.
+        self.assertEqual(set(CACHE.prune_candidates(entries, "refs/heads/main", protected, set())), {1, 2, 4})
+        self.assertEqual(CACHE.prune_candidates(entries, "refs/heads/main", {"upload-did-not-complete"}, set()), {})
+
+    def test_closed_pr_cleanup_is_scoped_and_legacy_generations_are_bounded(self):
+        entries = [self.entry(1), self.entry(2), self.entry(3)]
+        entries[0]["key"] = "linux-v2-arm64-sccache-0.20.0-legacy"
+        entries += [self.entry(4, ref="refs/pull/10/merge"), self.entry(5, ref="refs/pull/11/merge")]
+        entries += [dict(self.entry(6, ref="refs/pull/10/merge"), key="macos-arm64-unrelated")]
+        closed = {"refs/pull/10/merge", "refs/heads/main"}
+        plan = CACHE.prune_candidates(entries, "refs/heads/main", {entries[2]["key"]}, closed)
+        self.assertEqual(plan, {4: "closed pull request", 1: "generation limit"})
+        with self.assertRaises(ValueError):
+            CACHE.prune_candidates(entries, "refs/heads/main", set(), set(), keep=1)
+
+    def test_many_commits_retain_two_generations_per_family(self):
+        entries = []
+        for number in range(1, 31):
+            current = self.entry(number)
+            entries.append(current)
+            remove = CACHE.prune_candidates(entries, "refs/heads/main", {current["key"]}, set())
+            entries = [e for e in entries if e["id"] not in remove]
+            self.assertLessEqual(len(entries), 2)
+            self.assertIn(current, entries)
+
+    def test_read_only_maintenance_does_not_delete_or_query_pull_requests(self):
+        entries = [self.entry(i, ref="refs/pull/1/merge") for i in range(1, 6)]
+        class ReadOnly:
+            def caches(self):
+                return entries
+            def request(self, *args, **kwargs):
+                raise AssertionError("read-only maintenance requested extra permissions")
+        result = CACHE.maintain(ReadOnly(), "refs/pull/1/merge", {entries[-1]["key"]}, False)
+        self.assertEqual(result["before"], result["after"])
+        self.assertEqual(result["deleted"], [])
+
+    def test_failed_upload_preserves_fallbacks_and_concurrent_deletion_is_safe(self):
+        entries = [self.entry(i) for i in range(1, 4)]
+        class Racing:
+            def __init__(self):
+                self.calls = []
+            def caches(self):
+                return entries
+            def request(self, path, method="GET"):
+                self.calls.append((path, method))
+                raise urllib.error.HTTPError(path, 404, "already removed", None, None)
+        api = Racing()
+        CACHE.maintain(api, "refs/heads/main", {"not uploaded"}, True)
+        self.assertEqual(api.calls, [])
+        result = CACHE.maintain(api, "refs/heads/main", {entries[-1]["key"]}, True)
+        self.assertEqual(result["deleted"], [{"id": 1, "reason": "generation limit"}])
+
+    def test_cache_inventory_pagination_and_duplicates(self):
+        api = CACHE.GitHub("owner/repository")
+        with patch.object(api, "request", side_effect=[
+            {"actions_caches": [self.entry(i) for i in range(100)]},
+            {"actions_caches": [self.entry(99), self.entry(100)]},
+        ]) as requests:
+            self.assertEqual(len(api.caches()), 101)
+            self.assertEqual(requests.call_count, 2)
+
+    def test_inventory_failures_are_observations_and_do_not_fail_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            metrics = Path(directory) / "metrics"
+            args = ["ci-cache.py", "maintain", "--ref", "refs/heads/main", "--protected", "a", "b", "--metrics", str(metrics)]
+            for destination in ["directory", "unwritable-file"]:
+                if destination == "unwritable-file":
+                    shutil.rmtree(metrics)
+                    metrics.write_text("cannot create a directory here")
+                with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repository"), patch("sys.argv", args), patch.object(CACHE.GitHub, "caches", side_effect=urllib.error.URLError("offline")), contextlib.redirect_stderr(io.StringIO()):
+                    CACHE.main()
+                if destination == "directory":
+                    self.assertIn("error", json.loads((metrics / "cache-inventory.json").read_text()))
+
+    def test_summary_distinguishes_archive_match_from_compiler_hits(self):
+        self.assertEqual(CACHE.restore_result("new", ""), "cold")
+        self.assertEqual(CACHE.restore_result("new", "old"), "prefix")
+        self.assertEqual(CACHE.restore_result("new", "new"), "exact")
+        with tempfile.TemporaryDirectory() as directory:
+            metrics = Path(directory)
+            (metrics / "sccache.txt").write_text("Cache hits       258\nCache hits (Rust) 210\nCache misses 12\n")
+            (metrics / "phases.tsv").write_text("probe\t9\t0\n")
+            output = io.StringIO()
+            with patch.dict(os.environ, RUST_KEY="new", RUST_MATCH="old"), contextlib.redirect_stdout(output):
+                CACHE.summary(metrics)
+            self.assertIn("**prefix**", output.getvalue())
+            self.assertIn("sccache hits: 258; misses: 12", output.getvalue())
 
 
 class CiScriptsTest(unittest.TestCase):
