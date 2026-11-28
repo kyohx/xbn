@@ -10,7 +10,9 @@
 - [チンチロリン](ccr.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。各ラウンド後にスコアを表示します。`xbn run examples/ccr.xbn -- 10` で遊べます。
 - [TCP チャット](tcp-chat.xbn)は、同じ PC の端末2つで交互にメッセージを送れます。
 
-チャットは片方の端末で `xbn run examples/tcp-chat.xbn -- listen` を実行します。
-接続待ちの表示が出たら、もう片方で `xbn run examples/tcp-chat.xbn -- connect` を実行します。
-接続側から送信し、`/quit` で終了します。既定のポートは `8765` です。
-ポートを変更する場合は両方のコマンドの末尾に同じ番号を指定します。
+### TCP チャットの詳細
+
+- チャットは片方の端末で `xbn run examples/tcp-chat.xbn -- server` を実行します。
+- 接続待ちの表示が出たら、もう片方で `xbn run examples/tcp-chat.xbn -- client` を実行します。
+- 接続側から送信し、`/quit` で終了します。既定のポートは `8765` です。
+- ポートを変更する場合は両方のコマンドの末尾に同じ番号を指定します。

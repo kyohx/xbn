@@ -62,7 +62,7 @@ endfunc
 func parse_args(args: str[]) -> int
     /* パラメータ解析 */
     if len(args) < 1 then
-        print("使い方: ccr <ラウンド数(1-00まで)>")
+        print("使い方: ccr <ラウンド数(1-{MAX_ROUND}まで)>")
         system.exit(1)
     endif
 
