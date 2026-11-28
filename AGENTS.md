@@ -37,6 +37,8 @@ sh tests/smoke.sh
 `check` は構文と型を検査し、成功時は何も出力しません。スモークテストの入力は [`tests/fixtures/smoke`](tests/fixtures/smoke)、期待する出力や診断は [`tests/`](tests) のスクリプトを参照してください。
 
 - Linux ARM64 向けの検証は `docker compose run --rm -T test` を使います。x86-64 向けはコマンドの先頭に `XBN_TEST_ARCH=amd64` を付けます。
+- macOS 向けの検証は [macOS CI](.github/workflows/macos.yml) を手動実行できます。
 - Windows x86-64 向けの検証は [Windows CI](.github/workflows/windows.yml) を手動実行できます。
+- macOS CI と Windows CI がコストがかかるので必ず承認を得てから実行します。
 
 開発版の `run` と `test` を使うときは、`xbn` と `xb-runtime` をビルドします。外部リンカの要件と配布版の作り方は [ビルド手順](docs/BUILD.md)を参照してください。
