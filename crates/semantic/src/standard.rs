@@ -33,19 +33,44 @@ impl Analyzer<'_, '_> {
         if entries.peek().is_none() {
             return Err(unknown(name));
         }
+        let entries: Vec<_> = entries.collect();
+        if !entries
+            .iter()
+            .any(|entry| entry.parameters.len() == args.len())
+        {
+            return Err(argument_count(
+                span,
+                &format!("{}.{}", module.name(), name.text),
+                args.len(),
+                entries
+                    .iter()
+                    .map(|entry| (entry.parameters.len(), entry.parameters.len())),
+            ));
+        }
         let resolved = overload::resolve(
-            entries.filter(|entry| entry.parameters.len() == args.len()),
+            entries
+                .into_iter()
+                .filter(|entry| entry.parameters.len() == args.len()),
             |entry| {
                 let parameters = entry.parameters.iter().copied().map(language_type);
                 Ok(overload::Match {
                     candidate: entry,
-                    arguments: self.check_arguments(args, parameters)?,
+                    arguments: self.check_arguments(args, parameters).map_err(|error| {
+                        error.in_context(format!("関数 `{}.{}`", module.name(), name.text))
+                    })?,
                     arity: entry.parameters.len(),
                 })
             },
-            || Diagnostic {
-                span,
-                message: "引数の個数と型に一致する標準関数がありません".into(),
+            || {
+                Diagnostic::new(
+                    span,
+                    format!(
+                        "標準関数 `{}.{}` の引数の型に一致する定義がありません",
+                        module.name(),
+                        name.text
+                    ),
+                )
+                .with_hint("標準ライブラリの関数リファレンスで、引数の型を確認してください")
             },
             span,
         )?;
@@ -69,10 +94,10 @@ impl Analyzer<'_, '_> {
             }
             "is_closed" => {
                 let [value] = args else {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "`is_closed()` には引数が1つ必要です".into(),
-                    });
+                        "`is_closed()` には引数が1つ必要です".into(),
+                    ));
                 };
                 let value = self.expression(value, false, None)?;
                 use PublicType::{File, TcpListener, TcpStream, UdpSocket};
@@ -80,13 +105,13 @@ impl Analyzer<'_, '_> {
                     value.ty,
                     Type::Stream(_) | Type::Standard(File | TcpStream | TcpListener | UdpSocket)
                 ) {
-                    return Err(Diagnostic {
-                        span: value.span,
-                        message: format!(
+                    return Err(Diagnostic::new(
+                        value.span,
+                        format!(
                             "`is_closed()` にはストリーム、ファイルハンドル、ソケットのいずれかが必要です。引数の型は `{}` です",
                             value.ty
                         ),
-                    });
+                    ));
                 }
                 return Ok(Some(collections::builtin(
                     Operation::IsClosed,
@@ -100,10 +125,10 @@ impl Analyzer<'_, '_> {
                 (Operation::ReadLine, Type::Optional(Box::new(Type::String)))
             }
             "input" | "read_line" => {
-                return Err(Diagnostic {
+                return Err(Diagnostic::new(
                     span,
-                    message: "コンソール入力関数の引数の個数が不正です".into(),
-                });
+                    "コンソール入力関数の引数の個数が不正です".into(),
+                ));
             }
             _ => return Ok(None),
         };
@@ -116,10 +141,7 @@ impl Analyzer<'_, '_> {
 
     fn cast_builtin(&self, name: &Name, args: &[Expr], span: Span) -> Result<HirExpr, Diagnostic> {
         let [arg] = args else {
-            return Err(Diagnostic {
-                span,
-                message: "変換には引数が1つ必要です".into(),
-            });
+            return Err(Diagnostic::new(span, "変換には引数が1つ必要です".into()));
         };
         let mut value = self.expression(arg, false, None)?;
         let (op, ty) = match (name.text.as_str(), &value.ty) {
@@ -141,10 +163,10 @@ impl Analyzer<'_, '_> {
                 (Operation::StrCast, Type::String)
             }
             _ => {
-                return Err(Diagnostic {
+                return Err(Diagnostic::new(
                     span,
-                    message: format!("{} を `{}()` で変換できません", value.ty, name.text),
-                });
+                    format!("{} を `{}()` で変換できません", value.ty, name.text),
+                ));
             }
         };
         let tag = collections::print_tag(&value.ty).unwrap_or(xb_abi::PRINT_ARRAY);

@@ -81,10 +81,10 @@ pub(super) enum KeyMode {
 /// Declaration resolution permits key parameters until a generic type is instantiated.
 pub(super) fn validate_outer(ty: &Type, span: Span, mode: KeyMode) -> Result<(), Diagnostic> {
     match ty {
-        Type::Optional(inner) if matches!(**inner, Type::Optional(_)) => Err(Diagnostic {
+        Type::Optional(inner) if matches!(**inner, Type::Optional(_)) => Err(Diagnostic::new(
             span,
-            message: "Optional 型を二重にできません".into(),
-        }),
+            "Optional 型を二重にできません".into(),
+        )),
         Type::Set(key) | Type::Dict(key, _) => {
             if matches!(mode, KeyMode::Generic) && matches!(**key, Type::Param(_)) {
                 Ok(())

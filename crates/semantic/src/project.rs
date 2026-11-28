@@ -250,10 +250,10 @@ impl<'a> World<'a> {
                         if let Some(span) = yields
                             && !matches!(ast.result, Some(Type::Stream(_)))
                         {
-                            return Err(report(Diagnostic {
+                            return Err(report(Diagnostic::new(
                                 span,
-                                message: "`yield` を含む関数には `-> stream[T]` が必要です".into(),
-                            }));
+                                "`yield` を含む関数には `-> stream[T]` が必要です".into(),
+                            )));
                         }
                         let id = if ast.type_params.is_empty() {
                             let id = FunctionId(concrete_count);
@@ -268,20 +268,16 @@ impl<'a> World<'a> {
                                 || ast.result.is_some()
                                 || !ast.type_params.is_empty()
                             {
-                                return Err(report(Diagnostic {
-                                    span: ast.name.span,
-                                    message: "エントリーファイルには引数と戻り値のない `main()` が1つ必要です".into(),
-                                }));
+                                return Err(report(Diagnostic::new(ast.name.span, "エントリーファイルには引数と戻り値のない `main()` が1つ必要です".into())));
                             }
                             main = Some(id);
                         }
                         if index == 0 && testing && ast.name.text.starts_with("test_") {
                             if !ast.params.is_empty() || !ast.type_params.is_empty() {
-                                return Err(report(Diagnostic {
-                                    span: ast.name.span,
-                                    message: "テスト関数に仮引数や型パラメータは指定できません"
-                                        .into(),
-                                }));
+                                return Err(report(Diagnostic::new(
+                                    ast.name.span,
+                                    "テスト関数に仮引数や型パラメータは指定できません".into(),
+                                )));
                             }
                             tests.push(TestCase {
                                 name: ast.name.text.clone(),
@@ -315,10 +311,10 @@ impl<'a> World<'a> {
                         if let Some(parameter) =
                             ast.params[required..].iter().find(|p| p.default.is_none())
                         {
-                            return Err(report(Diagnostic {
-                                span: parameter.name.span,
-                                message: "デフォルト引数は仮引数の末尾に並べてください".into(),
-                            }));
+                            return Err(report(Diagnostic::new(
+                                parameter.name.span,
+                                "デフォルト引数は仮引数の末尾に並べてください".into(),
+                            )));
                         }
                         group.push(world.functions.len());
                         world.functions.push(DeclaredFunction {
@@ -340,10 +336,10 @@ impl<'a> World<'a> {
         } else {
             EntryPoint::Main(main.ok_or_else(|| ProjectDiagnostic {
                 module: ModuleId(0),
-                diagnostic: Diagnostic {
-                    span: modules[0].program.span,
-                    message: "エントリーファイルに `func main()` が必要です".into(),
-                },
+                diagnostic: Diagnostic::new(
+                    modules[0].program.span,
+                    "エントリーファイルに `func main()` が必要です".into(),
+                ),
             })?)
         };
         let mut next = concrete_count;
@@ -516,10 +512,10 @@ impl<'a> World<'a> {
         let statements = analyzer.statements(&function.ast.statements)?;
         if function.ast.result.is_some() && !function.yields && flow::can_fall_through(&statements)
         {
-            return Err(Diagnostic {
-                span: function.ast.name.span,
-                message: "値を返さずに関数の末尾に到達する経路があります".into(),
-            });
+            return Err(Diagnostic::new(
+                function.ast.name.span,
+                "値を返さずに関数の末尾に到達する経路があります".into(),
+            ));
         }
         Ok(analyzer.function(statements, function.ast.params.len()))
     }
@@ -613,10 +609,10 @@ impl<'a> World<'a> {
             return Ok(ty.clone());
         }
         if declared.inferring.replace(true) {
-            return Err(Diagnostic {
-                span: reference.span,
-                message: "モジュール変数の型が循環しています。型注釈を指定してください".into(),
-            });
+            return Err(Diagnostic::new(
+                reference.span,
+                "モジュール変数の型が循環しています。型注釈を指定してください".into(),
+            ));
         }
         let analyzer = Analyzer::new(self, module, Type::Void);
         let value = analyzer.initializer(declared.ast);
@@ -693,10 +689,10 @@ impl<'a> World<'a> {
                 match found {
                     Type::Struct(mut id) if !arguments.is_empty() => {
                         if self.struct_arity(&id) != arguments.len() {
-                            return Err(Diagnostic {
+                            return Err(Diagnostic::new(
                                 span,
-                                message: "構造体の型引数の個数が不正です".into(),
-                            });
+                                "構造体の型引数の個数が不正です".into(),
+                            ));
                         }
                         id.arguments = arguments
                             .iter()
@@ -705,17 +701,14 @@ impl<'a> World<'a> {
                         Type::Struct(id)
                     }
                     Type::Struct(id) if self.struct_arity(&id) != id.arguments.len() => {
-                        return Err(Diagnostic {
+                        return Err(Diagnostic::new(
                             span,
-                            message: "構造体の型引数を指定してください".into(),
-                        });
+                            "構造体の型引数を指定してください".into(),
+                        ));
                     }
                     found if arguments.is_empty() => found,
                     _ => {
-                        return Err(Diagnostic {
-                            span,
-                            message: "型引数を使える型が必要です".into(),
-                        });
+                        return Err(Diagnostic::new(span, "型引数を使える型が必要です".into()));
                     }
                 }
             }
@@ -745,13 +738,13 @@ impl<'a> World<'a> {
         } else {
             let mut lineage = instances.active.clone();
             if lineage.iter().filter(|&&ancestor| ancestor == key).count() >= 32 {
-                return Err(Diagnostic {
+                return Err(Diagnostic::new(
                     span,
-                    message: format!(
+                    format!(
                         "ジェネリック関数 `{}` の再帰的な具体化が収束しません",
                         template.ast.name.text
                     ),
-                });
+                ));
             }
             lineage.push(key);
             let id = FunctionId(instances.next);
@@ -819,9 +812,11 @@ impl<'a> World<'a> {
                 .imports
                 .get(&qualifier.text)
                 .copied()
-                .ok_or_else(|| Diagnostic {
-                    span: qualifier.span,
-                    message: format!("インポートしていないモジュールです: {}", qualifier.text),
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        qualifier.span,
+                        format!("インポートしていないモジュールです: {}", qualifier.text),
+                    )
                 })?,
             None => caller,
         };
@@ -838,10 +833,10 @@ impl<'a> World<'a> {
             .filter(move |function| qualifier.is_none() || function.ast.public);
         let mut functions = functions.peekable();
         if functions.peek().is_none() {
-            return Err(Diagnostic {
-                span: name.span,
-                message: format!("公開されていない関数です: {}", name.text),
-            });
+            return Err(Diagnostic::new(
+                name.span,
+                format!("公開されていない関数です: {}", name.text),
+            ));
         }
         Ok(functions)
     }
@@ -850,10 +845,7 @@ impl<'a> World<'a> {
 fn duplicate(module: ModuleId, name: &Name) -> ProjectDiagnostic {
     ProjectDiagnostic {
         module,
-        diagnostic: Diagnostic {
-            span: name.span,
-            message: format!("宣言が重複しています: {}", name.text),
-        },
+        diagnostic: Diagnostic::new(name.span, format!("宣言が重複しています: {}", name.text)),
     }
 }
 

@@ -1,0 +1,100 @@
+# Sourced by check-smoke.sh. Check common CLI rendering before the runtime build.
+cat > "$check_dir/diagnostic-type.xbn" <<'XBN'
+func main()
+    let value: str = 1
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-type.xbn" \
+    '変数 `value` の初期値: 型が一致しません。必要な型は `str`、実際の型は `int` です'
+grep -Fq "$check_dir/diagnostic-type.xbn:2:22: エラー:" "$workdir/stderr"
+grep -Fxq '  2 |     let value: str = 1' "$workdir/stderr"
+grep -Fxq '    |                      ^' "$workdir/stderr"
+grep -Fq 'ヒント: 文字列リテラルは二重引用符で囲んでください' "$workdir/stderr"
+cp "$workdir/stderr" "$check_dir/expected-diagnostic"
+
+status=0
+"$check_xbn" build --emit=obj "$check_dir/diagnostic-type.xbn" -o "$check_dir/rejected.o" \
+    > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+test ! -s "$workdir/stdout"
+test ! -e "$check_dir/rejected.o"
+cmp "$check_dir/expected-diagnostic" "$workdir/stderr"
+status=0
+"$check_xbn" run "$check_dir/diagnostic-type.xbn" \
+    > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+test ! -s "$workdir/stdout"
+cmp "$check_dir/expected-diagnostic" "$workdir/stderr"
+
+cat > "$check_dir/diagnostic-missing.xbn" <<'XBN'
+func main()
+    let value: int =
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-missing.xbn" '`=` の後に代入する値がありません'
+grep -Fq "$check_dir/diagnostic-missing.xbn:2:21: エラー:" "$workdir/stderr"
+cp "$workdir/stderr" "$check_dir/expected-diagnostic"
+cp "$check_dir/diagnostic-missing.xbn" "$check_dir/original-source"
+status=0
+"$check_xbn" fmt "$check_dir/diagnostic-missing.xbn" \
+    > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 1
+test ! -s "$workdir/stdout"
+cmp "$check_dir/expected-diagnostic" "$workdir/stderr"
+cmp "$check_dir/original-source" "$check_dir/diagnostic-missing.xbn"
+
+cat > "$check_dir/diagnostic-closing.xbn" <<'XBN'
+func main()
+    if true then
+        print(1)
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-closing.xbn" '`endif`が必要です。見つかったのは `endfunc` です'
+grep -Fq "開始位置: $check_dir/diagnostic-closing.xbn:2:5" "$workdir/stderr"
+grep -Fxq '  2 |     if true then' "$workdir/stderr"
+
+printf 'func main()\n' > "$check_dir/diagnostic-eof.xbn"
+check_rejects "$check_dir/diagnostic-eof.xbn" '`endfunc`が必要です。見つかったのは ファイルの終わり です'
+grep -Fq "$check_dir/diagnostic-eof.xbn:2:1: エラー:" "$workdir/stderr"
+grep -Fxq '  2 | ' "$workdir/stderr"
+grep -Fxq '    | ^' "$workdir/stderr"
+
+printf 'func main()\r\n\tprint("日本語") @\r\nendfunc\r\n' > "$check_dir/日本語.xbn"
+check_rejects "$check_dir/日本語.xbn" '使用できない文字です'
+grep -Fq "$check_dir/日本語.xbn:2:15: エラー:" "$workdir/stderr"
+grep -Fxq '  2 |     print("日本語") @' "$workdir/stderr"
+grep -Fxq '    |                     ^' "$workdir/stderr"
+
+cat > "$check_dir/diagnostic-unknown.xbn" <<'XBN'
+func main()
+    print(total)
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-unknown.xbn" '未定義の名前です: total'
+grep -Fq '名前のつづりと大文字・小文字' "$workdir/stderr"
+
+cat > "$check_dir/diagnostic-arity.xbn" <<'XBN'
+func greet(name: str, count: int = 1)
+endfunc
+func main()
+    greet()
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-arity.xbn" '必要な個数は 1〜2 個、実際の個数は 0 個です'
+
+cat > "$check_dir/diagnostic_module.xbn" <<'XBN'
+pub func value() -> int
+    return true
+endfunc
+XBN
+cat > "$check_dir/diagnostic-import.xbn" <<'XBN'
+import diagnostic_module
+func main()
+    print(diagnostic_module.value())
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-import.xbn" '戻り値: 型が一致しません。必要な型は `int`、実際の型は `bool` です'
+grep -Fq "$check_dir/diagnostic_module.xbn:2:12: エラー:" "$workdir/stderr"
+grep -Fxq '  2 |     return true' "$workdir/stderr"
+
+printf 'Friendly diagnostic smoke tests passed\n'

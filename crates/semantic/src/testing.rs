@@ -32,15 +32,13 @@ impl Analyzer<'_, '_> {
         type_args: Option<&[Type]>,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
-        let wrong_arity = || Diagnostic {
-            span,
-            message: format!("test.{} の引数の個数が不正です", name.text),
-        };
+        let wrong_arity =
+            || Diagnostic::new(span, format!("test.{} の引数の個数が不正です", name.text));
         if name.text != "assert_throws" && type_args.is_some() {
-            return Err(Diagnostic {
+            return Err(Diagnostic::new(
                 span,
-                message: format!("test.{} に型引数は指定できません", name.text),
-            });
+                format!("test.{} に型引数は指定できません", name.text),
+            ));
         }
         let (assertion, mut args, message) = match name.text.as_str() {
             "assert" => {
@@ -58,12 +56,14 @@ impl Analyzer<'_, '_> {
                     return Err(wrong_arity());
                 };
                 let (actual, expected) = self.equality_operands(actual, expected, false)?;
-                let invalid = || Diagnostic {
-                    span,
-                    message: format!(
-                        "test.assert_equal では {} と {} を比較できません",
-                        actual.ty, expected.ty
-                    ),
+                let invalid = || {
+                    Diagnostic::new(
+                        span,
+                        format!(
+                            "test.assert_equal では {} と {} を比較できません",
+                            actual.ty, expected.ty
+                        ),
+                    )
                 };
                 let actual_tag = collections::print_tag(&actual.ty).ok_or_else(invalid)?;
                 let expected_tag = collections::print_tag(&expected.ty).ok_or_else(invalid)?;
@@ -80,10 +80,10 @@ impl Analyzer<'_, '_> {
             }
             "assert_throws" => {
                 let Some([Type::Exception(kind)]) = type_args else {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "test.assert_throws には標準例外型を1つ指定してください".into(),
-                    });
+                        "test.assert_throws には標準例外型を1つ指定してください".into(),
+                    ));
                 };
                 let [action, message @ ..] = args else {
                     return Err(wrong_arity());

@@ -1,3 +1,4 @@
+mod diagnostic;
 mod format;
 mod native;
 mod project;
@@ -9,12 +10,12 @@ mod standalone_macos;
 mod standalone_windows;
 mod testing;
 
+use diagnostic::render;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use xb_syntax::Diagnostic;
 
 const SOURCE_EXTENSION: &str = "xbn";
 const OBJECT_EXTENSION: &str = if cfg!(windows) { "obj" } else { "o" };
@@ -158,11 +159,4 @@ fn same_file(input: &Path, output: &Path) -> bool {
         (Ok(input), Ok(output)) => input == output,
         _ => false,
     }
-}
-
-fn render(path: &Path, source: &str, error: &Diagnostic) -> String {
-    let prefix = &source[..error.span.start];
-    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    format!("{}:{line}:{column}: {}", path.display(), error.message)
 }

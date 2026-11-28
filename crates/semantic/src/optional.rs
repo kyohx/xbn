@@ -42,10 +42,10 @@ impl Analyzer<'_, '_> {
             }
             let lhs = self.expression(lhs, false, Some(&Type::Null))?;
             let Type::Optional(inner) = &lhs.ty else {
-                return Err(Diagnostic {
-                    span: lhs.span,
-                    message: "`??` の左辺に Optional 型が必要です".into(),
-                });
+                return Err(Diagnostic::new(
+                    lhs.span,
+                    "`??` の左辺に Optional 型が必要です".into(),
+                ));
             };
             let ty = inner.as_ref().clone();
             let rhs = self.typed(rhs, ty.clone())?;

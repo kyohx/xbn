@@ -38,10 +38,10 @@ impl Analyzer<'_, '_> {
             Some(Type::Array(element, 1)) => element.as_ref().clone(),
             _ => {
                 let Some(first) = elements.first() else {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "空の配列には要素型の指定が必要です".into(),
-                    });
+                        "空の配列には要素型の指定が必要です".into(),
+                    ));
                 };
                 let ty = self.expression(first, false, None)?.ty;
                 if matches!(ty, Type::Int | Type::Byte)
@@ -59,10 +59,7 @@ impl Analyzer<'_, '_> {
             }
         };
         if matches!(element_type, Type::Void | Type::Null) {
-            return Err(Diagnostic {
-                span,
-                message: "配列の要素には値が必要です".into(),
-            });
+            return Err(Diagnostic::new(span, "配列の要素には値が必要です".into()));
         }
         let mut args = vec![integer(element_type.storage_kind(), span)];
         for element in elements {
@@ -87,10 +84,10 @@ impl Analyzer<'_, '_> {
             Some(Type::Set(key)) => (key.as_ref().clone(), None),
             _ => {
                 let Some((key, value)) = elements.first() else {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "空の辞書・集合には型の指定が必要です".into(),
-                    });
+                        "空の辞書・集合には型の指定が必要です".into(),
+                    ));
                 };
                 let key = self.expression(key, false, None)?.ty;
                 let value = value
@@ -104,10 +101,7 @@ impl Analyzer<'_, '_> {
         let mut args = vec![integer(i64::from(key.is_managed()), span)];
         if let Some(ty) = &value {
             if matches!(*ty, Type::Void | Type::Null) {
-                return Err(Diagnostic {
-                    span,
-                    message: "辞書の項目には値が必要です".into(),
-                });
+                return Err(Diagnostic::new(span, "辞書の項目には値が必要です".into()));
             }
             args.push(integer(ty.storage_kind(), span));
         }
@@ -117,10 +111,10 @@ impl Analyzer<'_, '_> {
                 (Some(ty), Some(expr)) => args.push(self.typed(expr, ty.clone())?),
                 (None, None) => {}
                 _ => {
-                    return Err(Diagnostic {
-                        span: expr.span,
-                        message: "辞書と集合の要素を混在できません".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "辞書と集合の要素を混在できません".into(),
+                    ));
                 }
             }
         }
@@ -140,18 +134,18 @@ impl Analyzer<'_, '_> {
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
                 match binding.value {
                     BindingValue::Local { writable: true, .. } | BindingValue::Global(_) => Ok(()),
-                    _ => Err(Diagnostic {
-                        span: name.span,
-                        message: "読み取り専用の値には代入できません".into(),
-                    }),
+                    _ => Err(Diagnostic::new(
+                        name.span,
+                        "読み取り専用の値には代入できません".into(),
+                    )),
                 }
             }
             ExprKind::Member { target, .. } => self.require_writable_record(target),
             ExprKind::Index { .. } => Ok(()), // The container may be shared, including through a read-only binding.
-            _ => Err(Diagnostic {
-                span: target.span,
-                message: "フィールドの代入先が必要です".into(),
-            }),
+            _ => Err(Diagnostic::new(
+                target.span,
+                "フィールドの代入先が必要です".into(),
+            )),
         }
     }
 
@@ -164,10 +158,10 @@ impl Analyzer<'_, '_> {
         let mut receiver = self.expression(target, false, None)?;
         if let Type::Standard(ty) = receiver.ty {
             if borrow && ty != xb_abi::standard::PublicType::Options {
-                return Err(Diagnostic {
-                    span: name.span,
-                    message: "この標準型のフィールドには代入できません".into(),
-                });
+                return Err(Diagnostic::new(
+                    name.span,
+                    "この標準型のフィールドには代入できません".into(),
+                ));
             }
             if borrow {
                 self.borrow_record(target, &mut receiver)?;
@@ -184,10 +178,10 @@ impl Analyzer<'_, '_> {
             self.borrow_record(target, &mut receiver)?;
         }
         let Type::Struct(id) = &receiver.ty else {
-            return Err(Diagnostic {
-                span: target.span,
-                message: "フィールド参照には構造体が必要です".into(),
-            });
+            return Err(Diagnostic::new(
+                target.span,
+                "フィールド参照には構造体が必要です".into(),
+            ));
         };
         let (index, (_, ty)) = self
             .world
@@ -248,30 +242,30 @@ impl Analyzer<'_, '_> {
         let receiver = self.expression(target, false, None)?;
         if receiver.ty == Type::Standard(xb_abi::standard::PublicType::Json) {
             let [index] = indices else {
-                return Err(Diagnostic {
-                    span: target.span,
-                    message: "JSON の添字を1つ指定してください".into(),
-                });
+                return Err(Diagnostic::new(
+                    target.span,
+                    "JSON の添字を1つ指定してください".into(),
+                ));
             };
             let mut index = self.expression(index, false, None)?;
             if index.ty == Type::Byte {
                 promote(&mut index, &Type::Int);
             }
             if !matches!(index.ty, Type::Int | Type::String) {
-                return Err(Diagnostic {
-                    span: index.span,
-                    message: "JSON の添字には int または str が必要です".into(),
-                });
+                return Err(Diagnostic::new(
+                    index.span,
+                    "JSON の添字には int または str が必要です".into(),
+                ));
             }
             let ty = receiver.ty.clone();
             return Ok((receiver, vec![index], ty));
         }
         if let Type::Dict(key, value) = &receiver.ty {
             let [index] = indices else {
-                return Err(Diagnostic {
-                    span: target.span,
-                    message: "辞書にはキーを1つ指定してください".into(),
-                });
+                return Err(Diagnostic::new(
+                    target.span,
+                    "辞書にはキーを1つ指定してください".into(),
+                ));
             };
             let index = self.typed(index, key.as_ref().clone())?;
             let value = value.as_ref().clone();
@@ -281,17 +275,17 @@ impl Analyzer<'_, '_> {
             Type::Array(element, rank) => (element.as_ref().clone(), *rank),
             Type::Bytes => (Type::Byte, 1),
             _ => {
-                return Err(Diagnostic {
-                    span: target.span,
-                    message: "添字を使える値が必要です".into(),
-                });
+                return Err(Diagnostic::new(
+                    target.span,
+                    "添字を使える値が必要です".into(),
+                ));
             }
         };
         if indices.len() != rank {
-            return Err(Diagnostic {
-                span: target.span,
-                message: format!("添字を {rank} 個指定してください"),
-            });
+            return Err(Diagnostic::new(
+                target.span,
+                format!("添字を {rank} 個指定してください"),
+            ));
         }
         let shape = self.known_shape(&receiver);
         let mut resolved = Vec::with_capacity(indices.len());
@@ -300,10 +294,7 @@ impl Analyzer<'_, '_> {
             if let Some(value) = flow::known_int(&index) {
                 let length = shape.as_ref().and_then(|dims| dims[axis]);
                 if value < 0 || length.is_some_and(|length| value >= length) {
-                    return Err(Diagnostic {
-                        span: index.span,
-                        message: "添字が範囲外です".into(),
-                    });
+                    return Err(Diagnostic::new(index.span, "添字が範囲外です".into()));
                 }
             }
             resolved.push(index);
@@ -321,10 +312,8 @@ impl Analyzer<'_, '_> {
         }
         let mut args = Vec::with_capacity(values.len() * 2);
         for value in values {
-            let tag = print_tag(&value.ty).ok_or_else(|| Diagnostic {
-                span: value.span,
-                message: "表示できる型の値が必要です".into(),
-            })?;
+            let tag = print_tag(&value.ty)
+                .ok_or_else(|| Diagnostic::new(value.span, "表示できる型の値が必要です".into()))?;
             args.push(integer(tag, value.span));
             args.push(value);
         }
@@ -341,10 +330,10 @@ impl Analyzer<'_, '_> {
         if let Some(number) = flow::known_int(&value)
             && u8::try_from(number).is_err()
         {
-            return Err(Diagnostic {
-                span: expr.span,
-                message: "byte の値は 0 から 255 の範囲が必要です".into(),
-            });
+            return Err(Diagnostic::new(
+                expr.span,
+                "byte の値は 0 から 255 の範囲が必要です".into(),
+            ));
         }
         Ok(builtin(
             Operation::ByteCast,
@@ -361,9 +350,24 @@ impl Analyzer<'_, '_> {
         span: Span,
         expected: Option<&Type>,
     ) -> Result<Option<HirExpr>, Diagnostic> {
-        let wrong_arity = || Diagnostic {
-            span,
-            message: format!("`{}` の引数の個数が不正です", name.text),
+        let wrong_arity = || {
+            let expected = match name.text.as_str() {
+                "array" => "2個以上",
+                "len" => "1個または2個",
+                "append" | "remove_at" | "get" | "contains" | "remove" | "add" | "union"
+                | "intersection" => "2個",
+                "slice" => "3個",
+                _ => "1個",
+            };
+            Diagnostic::new(
+                span,
+                format!(
+                    "`{}` の引数の個数が不正です。必要な個数は {expected}、実際の個数は {} 個です",
+                    name.text,
+                    args.len()
+                ),
+            )
+            .with_hint("関数リファレンスで引数の個数と順序を確認してください")
         };
         let result = match name.text.as_str() {
             "copy" => {
@@ -375,12 +379,11 @@ impl Analyzer<'_, '_> {
                     target.ty,
                     Type::Array(..) | Type::Bytes | Type::Dict(..) | Type::Set(_)
                 ) {
-                    return Err(Diagnostic {
-                        span: target.span,
-                        message:
-                            "`copy()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です"
-                                .into(),
-                    });
+                    return Err(Diagnostic::new(
+                        target.span,
+                        "`copy()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です"
+                            .into(),
+                    ));
                 }
                 let ty = target.ty.clone();
                 builtin(Operation::Copy, vec![target], ty, span)
@@ -400,10 +403,10 @@ impl Analyzer<'_, '_> {
                 };
                 let initial = self.expression(initial, false, hint)?;
                 if matches!(initial.ty, Type::Void | Type::Null) {
-                    return Err(Diagnostic {
-                        span: initial.span,
-                        message: "配列の初期値が必要です".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        initial.span,
+                        "配列の初期値が必要です".into(),
+                    ));
                 }
                 let element = initial.ty.clone();
                 let mut resolved = vec![integer(element.storage_kind(), span), initial];
@@ -523,10 +526,10 @@ impl Analyzer<'_, '_> {
                         builtin(op, vec![target, other], ty, span)
                     }
                     _ => {
-                        return Err(Diagnostic {
+                        return Err(Diagnostic::new(
                             span,
-                            message: format!("`{}` の引数の型または個数が不正です", name.text),
-                        });
+                            format!("`{}` の引数の型または個数が不正です", name.text),
+                        ));
                     }
                 }
             }
@@ -559,10 +562,7 @@ impl Analyzer<'_, '_> {
                         } else {
                             "配列が必要です"
                         };
-                        return Err(Diagnostic {
-                            span: target.span,
-                            message: message.into(),
-                        });
+                        return Err(Diagnostic::new(target.span, message.into()));
                     }
                 };
                 match (name.text.as_str(), tail) {
@@ -577,10 +577,7 @@ impl Analyzer<'_, '_> {
                         )
                     }
                     ("append" | "remove_at", [_]) if rank != 1 => {
-                        return Err(Diagnostic {
-                            span: target.span,
-                            message: "一次元配列が必要です".into(),
-                        });
+                        return Err(Diagnostic::new(target.span, "一次元配列が必要です".into()));
                     }
                     ("append", [value]) => {
                         let value = self.typed(value, element.as_ref().clone())?;
@@ -625,10 +622,10 @@ pub(super) fn require_key(ty: &Type, span: Span) -> Result<(), Diagnostic> {
     ) {
         Ok(())
     } else {
-        Err(Diagnostic {
+        Err(Diagnostic::new(
             span,
-            message: format!("型 `{ty}` は辞書キーや集合要素には使えません"),
-        })
+            format!("型 `{ty}` は辞書キーや集合要素には使えません"),
+        ))
     }
 }
 
