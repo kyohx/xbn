@@ -12,5 +12,6 @@ cranelift-module.workspace = true
 cranelift-object.workspace = true
 
 [dev-dependencies]
+xb-abi = { path = "../abi" }
 xb-syntax = { path = "../syntax" }
 xb-semantic = { path = "../semantic" }

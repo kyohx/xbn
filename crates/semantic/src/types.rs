@@ -243,26 +243,15 @@ impl Resolver<'_, '_> {
                     }
                 };
             }
-            Type::Optional(element) => {
-                self.ty(caller, element, params, active)?;
-                if matches!(**element, Type::Optional(_)) {
-                    return Err(Diagnostic {
-                        span: Span { start: 0, end: 0 },
-                        message: "Optional 型を二重にできません".into(),
-                    });
-                }
-            }
-            Type::Array(element, _) | Type::Stream(element) => {
+            Type::Optional(element)
+            | Type::Array(element, _)
+            | Type::Stream(element)
+            | Type::Set(element) => {
                 self.ty(caller, element, params, active)?;
             }
             Type::Dict(key, value) => {
                 self.ty(caller, key, params, active)?;
                 self.ty(caller, value, params, active)?;
-                validate_key(key)?;
-            }
-            Type::Set(key) => {
-                self.ty(caller, key, params, active)?;
-                validate_key(key)?;
             }
             Type::Function(args, result) => {
                 for arg in args {
@@ -274,7 +263,7 @@ impl Resolver<'_, '_> {
             }
             _ => {}
         }
-        Ok(())
+        type_walk::validate_outer(ty, Span { start: 0, end: 0 }, type_walk::KeyMode::Generic)
     }
 
     fn declaration(
@@ -343,13 +332,6 @@ fn check_params(params: &[Name]) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
-}
-
-fn validate_key(key: &Type) -> Result<(), Diagnostic> {
-    if matches!(key, Type::Param(_)) {
-        return Ok(());
-    }
-    collections::require_key(key, Span { start: 0, end: 0 })
 }
 
 pub(super) fn enum_members(

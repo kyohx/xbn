@@ -719,34 +719,9 @@ impl<'a> World<'a> {
                     }
                 }
             }
-            Type::Array(inner, n) => Type::Array(
-                Box::new(self.type_argument(module, inner, scope, span)?),
-                *n,
-            ),
-            Type::Optional(inner) => {
-                Type::Optional(Box::new(self.type_argument(module, inner, scope, span)?))
+            ty => {
+                type_walk::map_children(ty, |child| self.type_argument(module, child, scope, span))?
             }
-            Type::Stream(inner) => {
-                Type::Stream(Box::new(self.type_argument(module, inner, scope, span)?))
-            }
-            Type::Set(inner) => {
-                Type::Set(Box::new(self.type_argument(module, inner, scope, span)?))
-            }
-            Type::Dict(key, value) => Type::Dict(
-                Box::new(self.type_argument(module, key, scope, span)?),
-                Box::new(self.type_argument(module, value, scope, span)?),
-            ),
-            Type::Function(params, result) => Type::Function(
-                params
-                    .iter()
-                    .map(|ty| self.type_argument(module, ty, scope, span))
-                    .collect::<Result<_, _>>()?,
-                result
-                    .as_deref()
-                    .map(|ty| self.type_argument(module, ty, scope, span).map(Box::new))
-                    .transpose()?,
-            ),
-            ty => ty.clone(),
         };
         generics::validate(&ty, span)?;
         Ok(ty)

@@ -3,6 +3,9 @@ mod exceptions;
 mod ownership;
 mod standard;
 mod streams;
+mod text_bytes;
+
+use text_bytes::byte;
 
 use associative::{Dict, Set};
 use ownership::{Handle, object_at};
@@ -259,17 +262,17 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
     }
 
     match operation {
-        Operation::TextLiteral | Operation::BytesLiteral => {
-            let bytes =
-                unsafe { std::slice::from_raw_parts(args[0] as *const u8, args[1] as usize) }
-                    .to_vec();
-            return if operation == Operation::BytesLiteral {
-                Ok(object(Object::Bytes(bytes)))
-            } else {
-                let text = String::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
-                Ok(object(Object::Text(text)))
-            };
-        }
+        Operation::TextLiteral
+        | Operation::BytesLiteral
+        | Operation::Concat
+        | Operation::TextEqual
+        | Operation::TextNotEqual
+        | Operation::TextLen
+        | Operation::CharAt
+        | Operation::Substr
+        | Operation::Encode
+        | Operation::Decode
+        | Operation::Slice => return unsafe { text_bytes::execute(operation, args) },
         Operation::DictLiteral => return unsafe { Dict::create(args) },
         Operation::SetLiteral => return unsafe { Set::create(args) },
         Operation::StructLiteral => {
@@ -496,85 +499,8 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             };
             receiver.combine(other, operation == Operation::Union)
         }
-        Operation::Concat | Operation::TextEqual | Operation::TextNotEqual => {
-            let right = unsafe { object_at(&args[1]) }.borrow();
-            let left = receiver.borrow();
-            let (Object::Text(left), Object::Text(right)) = (&*left, &*right) else {
-                return Err(VALUE_ERROR);
-            };
-            match operation {
-                Operation::Concat => {
-                    let mut text = String::new();
-                    let size = left.len().checked_add(right.len()).ok_or(SIZE_OVERFLOW)?;
-                    text.try_reserve_exact(size).map_err(|_| SIZE_OVERFLOW)?;
-                    text.push_str(left);
-                    text.push_str(right);
-                    Ok(object(Object::Text(text)))
-                }
-                Operation::TextEqual => Ok(Word::from(left == right)),
-                Operation::TextNotEqual => Ok(Word::from(left != right)),
-                _ => unreachable!(),
-            }
-        }
-        Operation::TextLen | Operation::CharAt | Operation::Substr | Operation::Encode => {
-            let data = receiver.borrow();
-            let Object::Text(text) = &*data else {
-                return Err(VALUE_ERROR);
-            };
-            match operation {
-                Operation::TextLen => Ok(text.chars().count() as Word),
-                Operation::CharAt | Operation::Substr => {
-                    let start = args[1];
-                    let count = if operation == Operation::CharAt {
-                        1
-                    } else {
-                        args[2]
-                    };
-                    let characters = text.chars().count();
-                    let range = range(start, count, characters)?;
-                    let start = text
-                        .char_indices()
-                        .nth(range.start)
-                        .map_or(text.len(), |(at, _)| at);
-                    let end = text
-                        .char_indices()
-                        .nth(range.end)
-                        .map_or(text.len(), |(at, _)| at);
-                    Ok(object(Object::Text(text[start..end].to_owned())))
-                }
-                Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
-                _ => unreachable!(),
-            }
-        }
-        Operation::Decode | Operation::Slice => {
-            let data = receiver.borrow();
-            let Object::Bytes(bytes) = &*data else {
-                return Err(VALUE_ERROR);
-            };
-            if operation == Operation::Decode {
-                let text = std::str::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
-                Ok(object(Object::Text(text.to_owned())))
-            } else {
-                let range = range(args[1], args[2], bytes.len())?;
-                Ok(object(Object::Bytes(bytes[range].to_vec())))
-            }
-        }
         _ => Err(VALUE_ERROR),
     }
-}
-
-fn range(start: Word, count: Word, len: usize) -> Result<std::ops::Range<usize>, i32> {
-    let start = usize::try_from(start).map_err(|_| INDEX_ERROR)?;
-    let count = usize::try_from(count).map_err(|_| INDEX_ERROR)?;
-    let end = start
-        .checked_add(count)
-        .filter(|&end| end <= len)
-        .ok_or(INDEX_ERROR)?;
-    Ok(start..end)
-}
-
-fn byte(value: Word) -> Result<u8, i32> {
-    u8::try_from(value).map_err(|_| VALUE_ERROR)
 }
 
 unsafe fn print_values(args: &[Word]) -> Result<Word, i32> {

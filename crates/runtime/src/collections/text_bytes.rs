@@ -1,0 +1,256 @@
+use super::*;
+
+// Argument handles and literal pointers come from type-checked generated code.
+pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word, i32> {
+    match operation {
+        Operation::TextLiteral | Operation::BytesLiteral => {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(args[0] as *const u8, args[1] as usize) }
+                    .to_vec();
+            return if operation == Operation::BytesLiteral {
+                Ok(object(Object::Bytes(bytes)))
+            } else {
+                let text = String::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
+                Ok(object(Object::Text(text)))
+            };
+        }
+        _ => {}
+    }
+    if args[0] == 0 {
+        return Err(VALUE_ERROR);
+    }
+    let receiver = unsafe { object_at(&args[0]) };
+    match operation {
+        Operation::Concat | Operation::TextEqual | Operation::TextNotEqual => {
+            let right = unsafe { object_at(&args[1]) }.borrow();
+            let left = receiver.borrow();
+            let (Object::Text(left), Object::Text(right)) = (&*left, &*right) else {
+                return Err(VALUE_ERROR);
+            };
+            match operation {
+                Operation::Concat => {
+                    let mut text = String::new();
+                    let size = left.len().checked_add(right.len()).ok_or(SIZE_OVERFLOW)?;
+                    text.try_reserve_exact(size).map_err(|_| SIZE_OVERFLOW)?;
+                    text.push_str(left);
+                    text.push_str(right);
+                    Ok(object(Object::Text(text)))
+                }
+                Operation::TextEqual => Ok(Word::from(left == right)),
+                Operation::TextNotEqual => Ok(Word::from(left != right)),
+                _ => unreachable!(),
+            }
+        }
+        Operation::TextLen | Operation::CharAt | Operation::Substr | Operation::Encode => {
+            let data = receiver.borrow();
+            let Object::Text(text) = &*data else {
+                return Err(VALUE_ERROR);
+            };
+            match operation {
+                Operation::TextLen => Ok(text.chars().count() as Word),
+                Operation::CharAt | Operation::Substr => {
+                    let start = args[1];
+                    let count = if operation == Operation::CharAt {
+                        1
+                    } else {
+                        args[2]
+                    };
+                    let characters = text.chars().count();
+                    let range = range(start, count, characters)?;
+                    let start = text
+                        .char_indices()
+                        .nth(range.start)
+                        .map_or(text.len(), |(at, _)| at);
+                    let end = text
+                        .char_indices()
+                        .nth(range.end)
+                        .map_or(text.len(), |(at, _)| at);
+                    Ok(object(Object::Text(text[start..end].to_owned())))
+                }
+                Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
+                _ => unreachable!(),
+            }
+        }
+        Operation::Decode | Operation::Slice => {
+            let data = receiver.borrow();
+            let Object::Bytes(bytes) = &*data else {
+                return Err(VALUE_ERROR);
+            };
+            if operation == Operation::Decode {
+                let text = std::str::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
+                Ok(object(Object::Text(text.to_owned())))
+            } else {
+                let range = range(args[1], args[2], bytes.len())?;
+                Ok(object(Object::Bytes(bytes[range].to_vec())))
+            }
+        }
+        _ => Err(VALUE_ERROR),
+    }
+}
+
+fn range(start: Word, count: Word, len: usize) -> Result<std::ops::Range<usize>, i32> {
+    let start = usize::try_from(start).map_err(|_| INDEX_ERROR)?;
+    let count = usize::try_from(count).map_err(|_| INDEX_ERROR)?;
+    let end = start
+        .checked_add(count)
+        .filter(|&end| end <= len)
+        .ok_or(INDEX_ERROR)?;
+    Ok(start..end)
+}
+
+pub(super) fn byte(value: Word) -> Result<u8, i32> {
+    u8::try_from(value).map_err(|_| VALUE_ERROR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise the exported ABI as well as the extracted implementation. A failed
+    // operation must not publish a result or replace the pending exception word.
+    fn call(op: Operation, args: &[Word]) -> Result<Word, i32> {
+        let mut result = -123;
+        let mut pending = 0;
+        let status = unsafe {
+            xb_collection_op(
+                op as Word,
+                args.as_ptr(),
+                args.len(),
+                &mut result,
+                &mut pending,
+            )
+        };
+        assert_eq!(pending, 0);
+        if status == 0 {
+            Ok(result)
+        } else {
+            assert_eq!(result, -123);
+            Err(status)
+        }
+    }
+
+    fn owned(op: Operation, args: &[Word]) -> Handle {
+        unsafe { Handle::from_owned_word(call(op, args).unwrap()) }.unwrap()
+    }
+
+    fn text_value(handle: &Handle) -> String {
+        let value = handle.borrow();
+        let Object::Text(text) = &*value else {
+            panic!("expected text")
+        };
+        text.clone()
+    }
+
+    fn byte_value(handle: &Handle) -> Vec<u8> {
+        let value = handle.borrow();
+        let Object::Bytes(bytes) = &*value else {
+            panic!("expected bytes")
+        };
+        bytes.clone()
+    }
+
+    #[test]
+    fn text_ranges_use_code_points_and_accept_an_empty_range_at_the_end() {
+        let text = Handle::new(Object::Text("A😀éB".into()));
+        let word = text.borrowed_word();
+        assert_eq!(call(Operation::TextLen, &[word]), Ok(4));
+        assert_eq!(call(Operation::Len, &[word]), Ok(8));
+        assert_eq!(text_value(&owned(Operation::CharAt, &[word, 1])), "😀");
+        assert_eq!(text_value(&owned(Operation::Substr, &[word, 1, 2])), "😀é");
+        assert_eq!(text_value(&owned(Operation::Substr, &[word, 4, 0])), "");
+        for args in [
+            [word, -1, 0],
+            [word, 0, -1],
+            [word, 3, 2],
+            [word, 1, i64::MAX],
+        ] {
+            assert_eq!(call(Operation::Substr, &args), Err(INDEX_ERROR));
+        }
+        assert_eq!(call(Operation::CharAt, &[word, 4]), Err(INDEX_ERROR));
+        assert_eq!(call(Operation::TextLen, &[0]), Err(VALUE_ERROR));
+    }
+
+    #[test]
+    fn literals_copy_input_and_only_text_requires_utf8() {
+        let mut input = b"a\0b".to_vec();
+        let args = [input.as_ptr() as Word, input.len() as Word];
+        let text = owned(Operation::TextLiteral, &args);
+        let bytes = owned(Operation::BytesLiteral, &args);
+        input.fill(b'x');
+        assert_eq!(text_value(&text), "a\0b");
+        assert_eq!(byte_value(&bytes), b"a\0b");
+        let invalid = [0xffu8];
+        let args = [invalid.as_ptr() as Word, invalid.len() as Word];
+        assert_eq!(call(Operation::TextLiteral, &args), Err(VALUE_ERROR));
+        assert_eq!(byte_value(&owned(Operation::BytesLiteral, &args)), invalid);
+        let empty = [invalid.as_ptr() as Word, 0];
+        assert_eq!(text_value(&owned(Operation::TextLiteral, &empty)), "");
+        assert!(byte_value(&owned(Operation::BytesLiteral, &empty)).is_empty());
+    }
+
+    #[test]
+    fn text_concatenation_and_comparison_preserve_the_inputs() {
+        let first = Handle::new(Object::Text("é".into()));
+        let second = Handle::new(Object::Text("😀".into()));
+        let joined = owned(
+            Operation::Concat,
+            &[first.borrowed_word(), second.borrowed_word()],
+        );
+        let same = Handle::new(Object::Text("é😀".into()));
+        assert_eq!(text_value(&joined), "é😀");
+        assert_eq!(text_value(&first), "é");
+        assert_eq!(text_value(&second), "😀");
+        assert_eq!(
+            call(
+                Operation::TextEqual,
+                &[joined.borrowed_word(), same.borrowed_word()]
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            call(
+                Operation::TextNotEqual,
+                &[first.borrowed_word(), second.borrowed_word()]
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            call(
+                Operation::TextNotEqual,
+                &[joined.borrowed_word(), same.borrowed_word()]
+            ),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn byte_slices_are_copies_and_utf8_round_trips_without_losing_nuls() {
+        let text = Handle::new(Object::Text("é\0😀".into()));
+        let bytes = owned(Operation::Encode, &[text.borrowed_word()]);
+        assert_eq!(byte_value(&bytes), "é\0😀".as_bytes());
+        let decoded = owned(Operation::Decode, &[bytes.borrowed_word()]);
+        assert_eq!(text_value(&decoded), "é\0😀");
+        let slice = owned(Operation::Slice, &[bytes.borrowed_word(), 0, 2]);
+        call(Operation::Set, &[slice.borrowed_word(), 0xff, 0]).unwrap();
+        assert_eq!(
+            call(Operation::Decode, &[slice.borrowed_word()]),
+            Err(VALUE_ERROR)
+        );
+        assert_eq!(byte_value(&bytes), "é\0😀".as_bytes());
+        call(Operation::Append, &[slice.borrowed_word(), 0]).unwrap();
+        assert_eq!(call(Operation::Get, &[slice.borrowed_word(), 2]), Ok(0));
+        assert_eq!(call(Operation::Len, &[slice.borrowed_word()]), Ok(3));
+        assert!(byte_value(&owned(Operation::Slice, &[bytes.borrowed_word(), 7, 0])).is_empty());
+        for args in [
+            [bytes.borrowed_word(), -1, 0],
+            [bytes.borrowed_word(), 6, 2],
+            [bytes.borrowed_word(), 1, i64::MAX],
+        ] {
+            assert_eq!(call(Operation::Slice, &args), Err(INDEX_ERROR));
+        }
+        assert_eq!(call(Operation::ByteCast, &[0]), Ok(0));
+        assert_eq!(call(Operation::ByteCast, &[255]), Ok(255));
+        assert_eq!(call(Operation::ByteCast, &[-1]), Err(VALUE_ERROR));
+        assert_eq!(call(Operation::ByteCast, &[256]), Err(VALUE_ERROR));
+    }
+}

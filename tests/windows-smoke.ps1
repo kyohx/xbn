@@ -11,7 +11,7 @@ $temp = Join-Path ([System.IO.Path]::GetTempPath()) "xbn smoke $([guid]::NewGuid
 New-Item -ItemType Directory -Path $temp | Out-Null
 
 try {
-    if ((& $compiler --version) -ne 'XBN v0.1.26') {
+    if ((& $compiler --version) -ne 'XBN v0.1.27') {
         throw 'Unexpected XBN version'
     }
 
