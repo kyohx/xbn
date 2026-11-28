@@ -1,0 +1,18 @@
+pub func identity[T](value: T) -> T
+struct Box[T]
+enum Color = 1
+alias Handler = func(int) -> int?
+let values: dict[str, stream[bytes]?] = {}
+let n = 8 // 2 ' 日本語コメント
+/* outer /* inner
+still comment */ print(n)
+let text = "' /* // \n\r\t\"\\\u{1F600}\xFF"
+let data = b"\x00\xFF\n\u{41}"
+print(f"{{literal}} \u{1F600} {len("abc")} {get({"x": 2}, "x")} {f"{3}"} {value:04d} {value:.2f} end")
+let raw = """
+' /* \n {value} "quote"
+""" + "done"
+print(raw)
+len(value) string.len(value) string . len(value) custom(value) is_closed(value)
+identity[str](value) Box[int[]](items) module.apply[dict[str, func(int) -> int?]](handlers)
+print(f"{get({"x": {"y": 5}}, "x")} {array[int](2)} {f"inside {len(b"ok") :04d}"} tail")

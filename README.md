@@ -67,6 +67,7 @@ endfunc
 
 - [VS Code 向けの構文ハイライト](tools/vscode-xbn/README.md)
 - [Zed 向けの構文ハイライト](tools/zed-xbn/README.md)
+- [Vim 向けの構文ハイライト](tools/vim-xbn/README.md)
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md) · [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
 - [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
 - [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
