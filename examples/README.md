@@ -7,10 +7,12 @@
 - [気象庁の天気予報 CLI](weather.xbn)は、指定した地域の天気予報を取得します。`xbn run examples/weather.xbn -- 130000` は東京都の例です。
 - [ハイ＆ロー](high-low.xbn)は、上か下かのヒントを頼りに、1〜100の隠された数字を当てます。`xbn run examples/high-low.xbn` で遊べます。
 - [フィボナッチ数](fibonacci.xbn)は再帰で計算し、計算時間をナノ秒で表示します。`xbn run examples/fibonacci.xbn -- 10` のように0〜47の整数を指定します。
-- [チンチロリン](chinchirorin.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。各ラウンド後にスコアを表示します。`xbn run examples/chinchirorin.xbn` で遊べます。
+- [チンチロリン](ccr.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。各ラウンド後にスコアを表示します。`xbn run examples/ccr.xbn -- 10` で遊べます。
 - [TCP チャット](tcp-chat.xbn)は、同じ PC の端末2つで交互にメッセージを送れます。
 
-チャットは片方の端末で `xbn run examples/tcp-chat.xbn -- listen` を実行します。
-接続待ちの表示が出たら、もう片方で `xbn run examples/tcp-chat.xbn -- connect` を実行します。
-接続側から送信し、`/quit` で終了します。既定のポートは `8765` です。
-ポートを変更する場合は両方のコマンドの末尾に同じ番号を指定します。
+### TCP チャットの詳細
+
+- チャットは片方の端末で `xbn run examples/tcp-chat.xbn -- server` を実行します。
+- 接続待ちの表示が出たら、もう片方で `xbn run examples/tcp-chat.xbn -- client` を実行します。
+- 接続側から送信し、`/quit` で終了します。既定のポートは `8765` です。
+- ポートを変更する場合は両方のコマンドの末尾に同じ番号を指定します。
