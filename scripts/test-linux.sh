@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+# compose.yaml mounts the checkout at /source and runs in disposable /work.
+
 . /source/scripts/ci-timing.sh
 
 prepare() {

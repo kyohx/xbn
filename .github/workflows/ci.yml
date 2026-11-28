@@ -83,6 +83,7 @@ jobs:
         env:
           XBN_TEST_ARCH: ${{ matrix.docker_arch }}
         run: |
+          # Persist only smoke release artifacts; workspace and distribution builds stay separate.
           XBN_CACHE_ROOT="$RUNNER_TEMP/xbn-ci-cache"
           docker compose run --rm -T \
             --env RUSTC_WRAPPER=/usr/local/bin/sccache \
