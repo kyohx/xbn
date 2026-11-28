@@ -1,0 +1,17 @@
+{
+  "name": "xbn-zed",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "generate": "cd tree-sitter-xbn && tree-sitter generate --abi 14",
+    "build": "cd tree-sitter-xbn && tree-sitter build --wasm",
+    "test": "node --test test/*.test.cjs",
+    "dev": "node scripts/prepare-dev.cjs"
+  },
+  "devDependencies": {
+    "smol-toml": "1.9.1",
+    "tree-sitter-cli": "0.27.2",
+    "web-tree-sitter": "0.27.2"
+  }
+}

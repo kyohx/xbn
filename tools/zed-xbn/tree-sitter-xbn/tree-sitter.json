@@ -1,0 +1,19 @@
+{
+  "grammars": [
+    {
+      "name": "xbn",
+      "camelcase": "Xbn",
+      "scope": "source.xbn",
+      "path": ".",
+      "file-types": ["xbn"],
+      "highlights": "../languages/xbn/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "UNLICENSED",
+    "description": "XBN syntax-highlighting grammar",
+    "authors": [{ "name": "kyohx" }],
+    "links": { "repository": "https://github.com/kyohx/xbn" }
+  }
+}

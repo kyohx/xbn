@@ -1,0 +1,12 @@
+id = "xbn"
+name = "XBN"
+version = "0.1.0"
+schema_version = 1
+authors = ["kyohx"]
+description = "XBN syntax highlighting and bracket matching."
+repository = "https://github.com/kyohx/xbn"
+
+[grammars.xbn]
+repository = "https://github.com/kyohx/xbn"
+rev = "269baba246a6b19b80551eea1e848d791acc6d38"
+path = "tools/zed-xbn/tree-sitter-xbn"
