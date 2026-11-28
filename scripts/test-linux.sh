@@ -32,10 +32,11 @@ case "${1:-}" in
 esac
 
 if [ "${RUSTC_WRAPPER:-}" = /usr/local/bin/sccache ]; then
-    trap 'sccache --show-stats; sccache --stop-server >/dev/null' EXIT
+    trap 'sccache --show-stats || true; sccache --stop-server >/dev/null || true' EXIT
 fi
 
 xbn_time 'Container preparation' sh /source/scripts/test-linux.sh prepare
+xbn_time 'CI script regression tests' python3 tests/ci-scripts.py
 xbn_time 'Rust workspace tests' cargo test --workspace --locked
 xbn_time 'Smoke total (build and tests)' sh tests/linux-smoke.sh
 xbn_time 'Distribution preparation' sh scripts/test-linux.sh prepare-distribution

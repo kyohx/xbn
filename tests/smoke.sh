@@ -3,7 +3,19 @@ set -eu
 
 cd "$(dirname "$0")/.."
 workdir=$(mktemp -d)
-trap 'rm -rf "$workdir"' EXIT
+smoke_phase=
+finish_smoke() {
+    smoke_status=$?
+    trap - EXIT
+    # Keep sourced tests under set -e. Record the active phase even if a
+    # command exits before the normal success record below.
+    if [ -n "$smoke_phase" ]; then
+        xbn_record_timing "$smoke_phase" "$smoke_started" "$smoke_status" || true
+    fi
+    rm -rf "$workdir" || true
+    exit "$smoke_status"
+}
+trap finish_smoke EXIT
 smoke_target="$workdir/target"
 # A caller may retain just Cargo's build output; all test files stay temporary.
 if [ -n "${XBN_SMOKE_TARGET_DIR:-}" ]; then
@@ -23,22 +35,27 @@ fi
 
 xbn_time 'Smoke compiler build' cargo build --locked --target-dir "$smoke_target" -p xbn --release
 
+smoke_phase='Smoke check tests'
 smoke_started=$(date +%s)
 . ./tests/check-smoke.sh
-xbn_record_timing 'Smoke check tests' "$smoke_started" 0
+xbn_record_timing "$smoke_phase" "$smoke_started" 0
 
+smoke_phase='Smoke runtime build'
 smoke_started=$(date +%s)
 runtime_build=$(cargo rustc --locked --target-dir "$smoke_target" -p xb-runtime --features track-allocations --release -- --print native-static-libs 2>&1) || {
+    smoke_status=$?
     printf '%s\n' "$runtime_build" >&2
-    exit 1
+    exit "$smoke_status"
 }
-xbn_record_timing 'Smoke runtime build' "$smoke_started" 0
+xbn_record_timing "$smoke_phase" "$smoke_started" 0
+smoke_phase=
 native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p')
 # Apple cc links libSystem automatically.
 if [ "$(uname -s)" = Darwin ]; then
     native_libs=$(printf '%s\n' "$native_libs" | sed -E 's/(^| )-lSystem( |$)/ /')
 fi
 
+smoke_phase='Smoke execution tests'
 smoke_started=$(date +%s)
 
 build() {
@@ -178,5 +195,3 @@ fi
 
 . ./tests/linux-test-module.sh
 . ./tests/runner-smoke.sh
-
-xbn_record_timing 'Smoke execution tests' "$smoke_started" 0
