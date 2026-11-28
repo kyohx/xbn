@@ -30,7 +30,7 @@ case "${1:-}" in
 esac
 
 if [ "${RUSTC_WRAPPER:-}" = /usr/local/bin/sccache ]; then
-    trap 'sccache --show-stats; sccache --stop-server' EXIT
+    trap 'sccache --show-stats; sccache --stop-server >/dev/null' EXIT
 fi
 
 xbn_time 'Container preparation' sh /source/scripts/test-linux.sh prepare

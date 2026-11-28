@@ -64,6 +64,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/xbn-ci-cache
+          # Cache entries are immutable: a new SHA also saves source-only builds.
           key: linux-v2-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml', '**/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
             linux-v2-${{ matrix.docker_arch }}-sccache-0.20.0-${{ hashFiles('rust-toolchain.toml', 'compose.yaml', '**/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
