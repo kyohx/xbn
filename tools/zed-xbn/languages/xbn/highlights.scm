@@ -18,7 +18,7 @@
 ((builtin_type) @function . (parenthesized))
 
 ((identifier) @function
-  (#any-of? @function "input" "read_line" "format" "len" "array"
+  (#any-of? @function "input" "read_line" "format" "len" "array" "copy"
     "append" "remove_at" "slice" "encode" "decode" "get" "contains"
     "remove" "keys" "values" "add" "union" "intersection" "is_closed"))
 ((keyword) @function (#eq? @function "print"))

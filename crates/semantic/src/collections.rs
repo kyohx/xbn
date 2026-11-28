@@ -366,6 +366,25 @@ impl Analyzer<'_, '_> {
             message: format!("`{}` の引数の個数が不正です", name.text),
         };
         let result = match name.text.as_str() {
+            "copy" => {
+                let [target] = args else {
+                    return Err(wrong_arity());
+                };
+                let target = self.expression(target, false, optional_payload(expected))?;
+                if !matches!(
+                    target.ty,
+                    Type::Array(..) | Type::Bytes | Type::Dict(..) | Type::Set(_)
+                ) {
+                    return Err(Diagnostic {
+                        span: target.span,
+                        message:
+                            "`copy()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です"
+                                .into(),
+                    });
+                }
+                let ty = target.ty.clone();
+                builtin(Operation::Copy, vec![target], ty, span)
+            }
             "array" => {
                 let [initial, dimensions @ ..] = args else {
                     return Err(wrong_arity());

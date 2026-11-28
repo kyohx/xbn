@@ -18,6 +18,53 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn copy_rejects_noncontainers_and_wrong_arity() {
+    let prefix = "import files\nimport net\nenum Color\nRed\nendenum\nstruct Box\nvalue: int\nendstruct\nfunc action()\nendfunc\nfunc values() -> stream[int]\nyield 1\nendfunc\n";
+    for (declaration, value) in [
+        ("", "1"),
+        ("", "1.5"),
+        ("", "true"),
+        ("", "byte(1)"),
+        ("", "\"text\""),
+        ("", "Color.Red"),
+        ("", "Box(1)"),
+        ("", "action"),
+        ("", "values()"),
+        ("", "files.open(\"unused\", \"rb\")"),
+        ("", "net.tcp_connect(\"localhost\", 1234)"),
+        ("", "net.tcp_listen(\"localhost\", 1234)"),
+        ("", "net.udp_bind(\"localhost\", 1234)"),
+        ("let optional: int[]? = null\n", "optional"),
+        ("", "null"),
+    ] {
+        let source = format!("{prefix}func main()\n{declaration}copy({value})\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert_eq!(
+            error.message, "`copy()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です",
+            "{value}: {error:?}"
+        );
+        assert_eq!(&source[error.span.start..error.span.end], value);
+    }
+    for call in ["copy()", "copy([1], [2])"] {
+        let source = format!("func main()\n{call}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert_eq!(error.message, "`copy` の引数の個数が不正です");
+        assert_eq!(&source[error.span.start..error.span.end], call);
+    }
+}
+
+#[test]
+fn copy_preserves_container_types_and_respects_user_functions() {
+    check(
+        "alias Numbers = int[]\nfunc duplicate[T](value: T) -> T\nreturn copy(value)\nendfunc\nfunc main()\nlet a: Numbers = duplicate([1])\nlet b: int[,] = copy(array(0, 2, 3))\nlet c: dict[str, int] = copy({})\nlet d: set[str] = copy({})\nlet e: int[] = copy([])\nlet f: bytes = duplicate(b\"\")\nlet optional: int[]? = [1]\nif optional != null then\nlet g = copy(optional)\nendif\nendfunc\n",
+    )
+    .unwrap();
+    check("func copy(value: int) -> int\nreturn value\nendfunc\nfunc main()\nlet n = copy(1)\nendfunc\n").unwrap();
+    let error = check("func main()\nlet value: str[] = copy([1])\nendfunc\n").unwrap_err();
+    assert!(error.message.contains("型の式が必要です"));
+}
+
+#[test]
 fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spans() {
     for (definitions, call, message, marked) in [
         (

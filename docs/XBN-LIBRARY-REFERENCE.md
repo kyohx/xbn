@@ -1,4 +1,4 @@
-# XBN 組み込み関数・標準ライブラリリファレンス v0.1.27（ベータ）
+# XBN 組み込み関数・標準ライブラリリファレンス v0.1.28（ベータ）
 
 XBN の組み込み関数と標準モジュールの公開関数をまとめた。動作規則は [組み込み関数・標準ライブラリ仕様](XBN-STANDARD-LIBRARY.md) と [言語仕様書](XBN-LANGUAGE-SPEC.md) を参照。
 
@@ -461,6 +461,56 @@ endfunc
 
 ```text
 6 7
+```
+
+### `copy`
+
+**関数名**　`copy`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+copy(value: T 配列) -> T 配列
+copy(value: dict[K, V]) -> dict[K, V]
+copy(value: set[T]) -> set[T]
+copy(value: bytes) -> bytes
+```
+
+**引数**
+
+- `value` — コピー元の配列、辞書、集合、バイト列。一度だけ評価する。
+
+**戻り値**　引数と同じ型の新しいコンテナ。
+
+**機能説明**　浅いコピーを作る。配列の階数と各次元の長さ、辞書の挿入順を保つ。コピー後の要素の置換や追加・削除は、元のコンテナに影響しない。各要素には通常の代入規則を適用するため、入れ子の参照型は参照先を共有する。構造体の要素はフィールドをコピーし、参照型フィールドの参照先を共有する。
+
+構造体、列挙型、`bytes` 以外の基本型、関数値、ファイル・ソケット・ストリームを直接渡すとコンパイルエラーになる。Optional のコンテナは、非 `null` に絞り込むか `??` で値を取り出してから渡す。参照先まで再帰的にコピーする機能ではない。
+
+**サンプルコード**
+
+```basic
+enum Cell
+    Empty
+    Black
+    White
+endenum
+
+func main()
+    let board = array(Cell.Empty, 8, 8)
+    let trial = copy(board)
+    trial[2, 3] = Cell.Black
+    print(board[2, 3] == Cell.Empty, trial[2, 3] == Cell.Black)
+    print(len(trial, 0), len(trial, 1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true true
+8 8
 ```
 
 ### `append`

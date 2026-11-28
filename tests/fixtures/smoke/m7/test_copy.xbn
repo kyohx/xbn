@@ -1,0 +1,196 @@
+' 浅いコピーの独立性、矩形配列の形状、内側の参照共有、解放順序を検証する。
+import test
+
+enum Cell
+    Empty
+    Black
+    White
+endenum
+
+struct Entry
+    score: int
+    items: int[]
+endstruct
+
+struct Wrapper
+    entry: Entry
+endstruct
+
+let evaluations = 0
+
+func source() -> int[]
+    evaluations += 1
+    return [10, 20]
+endfunc
+
+func copied_source() -> int[]
+    let original = [30, 40]
+    return copy(original)
+endfunc
+
+func duplicate[T](value: T) -> T
+    return copy(value)
+endfunc
+
+func add_numbers(a: int, b: int) -> int
+    return a + b
+endfunc
+
+func test_copy()
+    let original = [1, 2]
+    let changed = copy(original)
+    changed[0] = 9
+    append(changed, 3)
+    remove_at(changed, 1)
+    test.assert_equal(original[0], 1)
+    test.assert_equal(original[1], 2)
+    test.assert_equal(len(original), 2)
+    test.assert_equal(changed[0], 9)
+    test.assert_equal(changed[1], 3)
+    original[0] = 7
+    test.assert_equal(changed[0], 9)
+
+    let board = array(Cell.Empty, 8, 8)
+    let trial: Cell[,] = copy(board)
+    trial[2, 3] = Cell.Black
+    test.assert(board[2, 3] == Cell.Empty)
+    test.assert(trial[2, 3] == Cell.Black)
+    test.assert_equal(len(trial), 64)
+    test.assert_equal(len(trial, 0), 8)
+    test.assert_equal(len(trial, 1), 8)
+    let cube = copy(array(byte(4), 2, 3, 4))
+    cube[1, 2, 3] = byte(5)
+    test.assert_equal(cube[0, 0, 0], byte(4))
+    test.assert_equal(cube[1, 2, 3], byte(5))
+    test.assert_equal(len(cube, 2), 4)
+
+    let rows = [[1, 2], [3, 4]]
+    let copied_rows = copy(rows)
+    copied_rows[0][0] = 99
+    test.assert_equal(rows[0][0], 99)
+    copied_rows[1] = [5, 6]
+    test.assert_equal(rows[1][0], 3)
+    let matrix = array([1], 2, 3)
+    let copied_matrix = copy(matrix)
+    copied_matrix[1, 2][0] = 8
+    test.assert_equal(matrix[0, 0][0], 8)
+    copied_matrix[0, 0] = [9]
+    test.assert_equal(matrix[0, 0][0], 8)
+
+    let entries = [Wrapper(Entry(1, [10]))]
+    let copied_entries = copy(entries)
+    copied_entries[0].entry.score = 2
+    copied_entries[0].entry.items[0] = 20
+    test.assert_equal(entries[0].entry.score, 1)
+    test.assert_equal(entries[0].entry.items[0], 20)
+    let records: dict[str, Entry] = {"a": Entry(3, [30])}
+    let copied_records = copy(records)
+    copied_records["a"].score = 4
+    copied_records["a"].items[0] = 40
+    test.assert_equal(records["a"].score, 3)
+    test.assert_equal(records["a"].items[0], 40)
+
+    let scores: dict[str, int] = {"first": 10, "second": 20}
+    let copied_scores = copy(scores)
+    copied_scores["first"] = 99
+    remove(copied_scores, "second")
+    copied_scores["third"] = 30
+    let ordered = keys(copied_scores)
+    test.assert_equal(ordered[0], "first")
+    test.assert_equal(ordered[1], "third")
+    test.assert_equal(scores["first"], 10)
+    test.assert(contains(scores, "second"))
+    test.assert(not contains(scores, "third"))
+    scores["fourth"] = 40
+    test.assert(not contains(copied_scores, "fourth"))
+    let groups: dict[str, int[]] = {"a": [1]}
+    let copied_groups = copy(groups)
+    copied_groups["a"][0] = 2
+    test.assert_equal(groups["a"][0], 2)
+    copied_groups["a"] = [3]
+    test.assert_equal(groups["a"][0], 2)
+
+    let names: set[str] = {"a", "b"}
+    let copied_names = copy(names)
+    add(copied_names, "c")
+    add(names, "d")
+    test.assert(contains(copied_names, "a"))
+    test.assert(contains(copied_names, "b"))
+    test.assert(not contains(names, "c"))
+    test.assert(not contains(copied_names, "d"))
+    let cells: set[Cell] = {Cell.Empty}
+    let copied_cells = copy(cells)
+    add(copied_cells, Cell.Black)
+    test.assert(not contains(cells, Cell.Black))
+
+    let data = b"AB"
+    let copied_data = copy(data)
+    copied_data[0] = 67
+    append(copied_data, 68)
+    append(data, 69)
+    test.assert_equal(decode(data), "ABE")
+    test.assert_equal(decode(copied_data), "CBD")
+
+    let empty_array: int[] = copy([])
+    let empty_dict: dict[str, int] = copy({})
+    let empty_set: set[str] = copy({})
+    test.assert_equal(len(empty_array), 0)
+    test.assert_equal(len(empty_dict), 0)
+    test.assert_equal(len(empty_set), 0)
+    test.assert_equal(len(copy(b"")), 0)
+    let empty_matrix = copy(array(Cell.Empty, 0, 8))
+    test.assert_equal(len(empty_matrix), 0)
+    test.assert_equal(len(empty_matrix, 0), 0)
+    test.assert_equal(len(empty_matrix, 1), 8)
+    let empty_cube = copy(array(0, 2, 0, 4))
+    test.assert_equal(len(empty_cube), 0)
+    test.assert_equal(len(empty_cube, 0), 2)
+    test.assert_equal(len(empty_cube, 1), 0)
+    test.assert_equal(len(empty_cube, 2), 4)
+
+    let optional_items: int[]?[] = [[1], null]
+    let copied_optional = copy(optional_items)
+    let inner = copied_optional[0]
+    if inner != null then
+        inner[0] = 5
+    endif
+    let original_inner = optional_items[0]
+    if original_inner != null then
+        test.assert_equal(original_inner[0], 5)
+    endif
+    copied_optional[0] = null
+    test.assert(optional_items[0] != null)
+    test.assert(copied_optional[1] == null)
+    let optional_scores: dict[str, int?] = {"a": 7, "b": null}
+    let copied_optional_scores = copy(optional_scores)
+    copied_optional_scores["a"] = null
+    test.assert_equal(optional_scores["a"] ?? 0, 7)
+    test.assert(copied_optional_scores["b"] == null)
+    let operations: (func(int, int) -> int)[] = [add_numbers]
+    let copied_operations = copy(operations)
+    test.assert_equal(copied_operations[0](2, 3), 5)
+
+    let once = duplicate(source())
+    test.assert_equal(evaluations, 1)
+    test.assert_equal(once[1], 20)
+    let surviving = copied_source()
+    test.assert_equal(surviving[0], 30)
+    let container: dict[str, int[]] = {"values": [1]}
+    let surviving_container = copy(container)
+    container = {}
+    test.assert_equal(surviving_container["values"][0], 1)
+    let retained = ["live"]
+    let disposable = copy(retained)
+    disposable = []
+    test.assert_equal(retained[0], "live")
+
+    let caught = false
+    try
+        let temporary = copy([Entry(1, [2])])
+        test.assert_equal(temporary[0].items[0], 2)
+        throw ValueError("cleanup")
+    catch error: ValueError
+        caught = true
+    endtry
+    test.assert(caught)
+endfunc

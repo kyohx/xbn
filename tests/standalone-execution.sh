@@ -35,6 +35,6 @@ test ! -s "$workdir/stderr"
 test -z "$(ls -A "$standalone_tmp")"
 
 standalone_execute test --quiet "$fixtures" > "$workdir/stdout" 2> "$workdir/stderr"
-printf '8 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
+printf '9 passed, 0 failed, 0 errors\n' | cmp - "$workdir/stdout"
 test ! -s "$workdir/stderr"
 test -z "$(ls -A "$standalone_tmp")"

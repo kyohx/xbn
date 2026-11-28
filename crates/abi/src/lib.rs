@@ -174,6 +174,7 @@ operations! {
     StreamNext,
     StreamClose,
     IsClosed,
+    Copy,
 }
 
 pub const PRINT_INT: i64 = 0;

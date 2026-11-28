@@ -83,7 +83,7 @@ test('function calls, explicit generic arguments and qualified calls', () => {
   ]) {
     highlight(source).has(name, 'function');
   }
-  for (const name of ['print', 'len', 'is_closed', 'read_line', 'intersection']) {
+  for (const name of ['print', 'len', 'is_closed', 'copy', 'read_line', 'intersection']) {
     highlight(`${name}(value)`).has(name, 'function');
   }
 });
