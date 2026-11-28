@@ -147,11 +147,12 @@ test('interpolation handles escapes, nested strings, dictionaries and format spe
 test('builtins do not override qualified calls or declarations', () => {
   const [line] = highlight('func len(value: int)').lines;
   assert.equal(line.scope('len'), 'entity.name.function.xbn');
-  const [call] = highlight('len(value) string.len(value) custom(value) is_closed(value)').lines;
+  const [call] = highlight('len(value) string.len(value) custom(value) is_closed(value) copy(value)').lines;
   assert.equal(call.scope('len'), 'support.function.builtin.xbn');
   assert.equal(call.scope('len', 1), 'entity.name.function.xbn');
   assert.equal(call.scope('custom'), 'entity.name.function.xbn');
   assert.equal(call.scope('is_closed'), 'support.function.builtin.xbn');
+  assert.equal(call.scope('copy'), 'support.function.builtin.xbn');
   const [spaced] = highlight('string . len(value) random.int(1, 6)').lines;
   assert.equal(spaced.scope('len'), 'entity.name.function.xbn');
   assert.equal(spaced.scope('int'), 'entity.name.function.xbn');

@@ -1,12 +1,14 @@
 use super::*;
 use xb_abi::KEY_ERROR;
 
+#[derive(Clone)]
 pub(super) struct Dict {
     pub(super) entries: Vec<(Value, Value)>,
     key_ref: Word,
     value_ref: Word,
 }
 
+#[derive(Clone)]
 pub(super) struct Set {
     pub(super) items: Vec<Value>,
     key_ref: Word,

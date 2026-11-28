@@ -73,6 +73,7 @@ impl Object {
     }
 }
 
+#[derive(Clone)]
 struct Array {
     elements: Vec<Value>,
     shape: Vec<usize>,
@@ -321,6 +322,16 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
     }
     let receiver = unsafe { object_at(&args[0]) };
     match operation {
+        Operation::Copy => {
+            let copied = match &*receiver.borrow() {
+                Object::Array(array) => Object::Array(array.clone()),
+                Object::Bytes(bytes) => Object::Bytes(bytes.clone()),
+                Object::Dict(dict) => Object::Dict(dict.clone()),
+                Object::Set(set) => Object::Set(set.clone()),
+                _ => return Err(VALUE_ERROR),
+            };
+            Ok(object(copied))
+        }
         Operation::IsClosed => Ok(Word::from(match &*receiver.borrow() {
             Object::Stream(stream) => stream.is_closed(),
             Object::File(file) => file.is_none(),

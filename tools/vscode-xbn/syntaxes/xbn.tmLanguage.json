@@ -52,7 +52,7 @@
         },
         {
           "name": "support.function.builtin.xbn",
-          "match": "(?<![A-Za-z0-9_.])(?:print|input|read_line|format|len|array|append|remove_at|slice|encode|decode|get|contains|remove|keys|values|add|union|intersection|is_closed)\\b(?=[ \\t]*\\()"
+          "match": "(?<![A-Za-z0-9_.])(?:print|input|read_line|format|len|array|copy|append|remove_at|slice|encode|decode|get|contains|remove|keys|values|add|union|intersection|is_closed)\\b(?=[ \\t]*\\()"
         },
         {
           "name": "entity.name.function.xbn",

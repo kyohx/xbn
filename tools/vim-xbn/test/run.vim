@@ -131,7 +131,7 @@ try
     call s:Open([word])
     call s:Group(1, word, 'xbnException')
   endfor
-  for word in ['print', 'input', 'read_line', 'format', 'len', 'array', 'append', 'remove_at', 'slice', 'encode', 'decode', 'get', 'contains', 'remove', 'keys', 'values', 'add', 'union', 'intersection', 'is_closed']
+  for word in ['print', 'input', 'read_line', 'format', 'len', 'array', 'copy', 'append', 'remove_at', 'slice', 'encode', 'decode', 'get', 'contains', 'remove', 'keys', 'values', 'add', 'union', 'intersection', 'is_closed']
     call s:Open([word . '(value)'])
     call s:Group(1, word, 'xbnBuiltin')
   endfor
