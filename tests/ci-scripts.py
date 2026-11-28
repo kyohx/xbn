@@ -42,6 +42,46 @@ class CiScriptsTest(unittest.TestCase):
             capture_output=True, text=True,
         )
 
+    def test_timing_output_failure_preserves_phase_status(self):
+        self.copy("scripts/ci-timing.sh")
+        metrics = self.root / "phases.tsv"
+        destinations = {
+            "unset": None,
+            "file": metrics,
+            "directory": self.root,
+            "missing-parent": self.root / "missing" / "phases.tsv",
+            "closed-stderr": metrics,
+        }
+        if Path("/dev/full").exists():
+            destinations["full-device"] = Path("/dev/full")
+        script = self.root / "timing.sh"
+        for mode in ("wrapped", "direct"):
+            for name, destination in destinations.items():
+                for status in (0, 23):
+                    with self.subTest(mode=mode, destination=name, phase=status):
+                        metrics.unlink(missing_ok=True)
+                        self.env.pop("XBN_CI_TIMINGS", None)
+                        if destination is not None:
+                            self.env["XBN_CI_TIMINGS"] = str(destination)
+                        self.env["PHASE_STATUS"] = str(status)
+                        body = "set -eu\n. ./scripts/ci-timing.sh\n"
+                        if name == "closed-stderr":
+                            body += "exec 2>&-\n"
+                        if mode == "wrapped":
+                            body += 'xbn_time probe /bin/sh -c \'exit "$PHASE_STATUS"\'\n'
+                        else:
+                            body += 'xbn_record_timing probe "$(date +%s)" "$PHASE_STATUS"\n'
+                        script.write_text(body + "printf continued\n")
+                        result = self.run_script(script)
+                        expected = status if mode == "wrapped" else 0
+                        self.assertEqual(result.returncode, expected, result.stderr)
+                        self.assertEqual(result.stdout, "continued" if expected == 0 else "")
+                        if destination == metrics:
+                            rows = [line.split("\t") for line in metrics.read_text().splitlines()]
+                            self.assertEqual(len(rows), 1)
+                            self.assertEqual(rows[0][0], "probe")
+                            self.assertEqual(int(rows[0][2]), status)
+
     def test_sccache_cleanup_preserves_test_status(self):
         script = self.copy("scripts/test-linux.sh")
         self.copy("scripts/ci-timing.sh")
