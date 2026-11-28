@@ -1,0 +1,7 @@
+/node_modules/
+/grammars/
+/tree-sitter-xbn/*.wasm
+/tree-sitter-xbn/*.dylib
+/tree-sitter-xbn/*.so
+/tree-sitter-xbn/*.dll
+/.dev/

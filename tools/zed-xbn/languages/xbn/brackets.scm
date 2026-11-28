@@ -1,0 +1,7 @@
+(parenthesized "(" @open ")" @close)
+(bracketed "[" @open "]" @close)
+(braced "{" @open "}" @close)
+(interpolation "{" @open "}" @close)
+(string "\"" @open "\"" @close)
+(bytes "b\"" @open "\"" @close)
+(interpolated_string "f\"" @open "\"" @close)
