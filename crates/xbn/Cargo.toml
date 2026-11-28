@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+unicode-width = "=0.2.2"
 xb-abi = { path = "../abi" }
 xb-syntax = { path = "../syntax" }
 xb-semantic = { path = "../semantic" }

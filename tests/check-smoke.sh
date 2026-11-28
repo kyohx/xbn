@@ -27,7 +27,7 @@ check_rejects() {
 
 check_rejects "$check_dir/left.xbn" 'エントリーファイルに `func main()` が必要です'
 check_rejects "$fixtures/m5/invalid-condition.xbn" \
-    "$fixtures/m5/invalid-condition.xbn:3:8: "'`bool` 型の式が必要です'
+    "$fixtures/m5/invalid-condition.xbn:3:8: エラー: "'型が一致しません。必要な型は `bool`、実際の型は `int` です'
 
 cp "$fixtures/m6/invalid-import/broken.xbn" "$check_dir/shared.xbn"
 check_rejects "$check_dir/main.xbn" "$check_dir/shared.xbn:3:12:"
@@ -38,7 +38,7 @@ check_string_source_rejects() {
 }
 
 check_string_source_rejects 'let value: string = "text"' 'string'
-check_string_source_rejects 'let value: str = 1' '`str` 型の式が必要です'
+check_string_source_rejects 'let value: str = 1' '必要な型は `str`、実際の型は `int` です'
 check_string_source_rejects 'print(string.len("text"))' '未定義の名前です: string'
 check_string_source_rejects 'print(len("text"))' \
     '`len()` の引数には配列、`bytes`、`dict`、`set` のいずれかが必要です'
@@ -76,7 +76,7 @@ check_stream_source_rejects 'func produce[T](value: T)
 endfunc' '`yield` を含む関数には `-> stream[T]` が必要です'
 check_stream_source_rejects 'func produce() -> stream[int]
     yield "text"
-endfunc' '`int` 型の式が必要です'
+endfunc' '必要な型は `int`、実際の型は `str` です'
 check_stream_source_rejects 'func produce() -> stream[int]
     yield 1
     return 2
@@ -89,4 +89,5 @@ check_stream_source_rejects 'func produce() -> stream[int]
     endtry
 endfunc' '`finally` の中で `yield` は使えません'
 
+. ./tests/diagnostics-smoke.sh
 printf 'XBN check smoke tests passed\n'

@@ -26,6 +26,34 @@ impl Span {
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
+    pub hint: Option<String>,
+    pub related: Option<Span>,
+}
+
+impl Diagnostic {
+    pub fn new(span: Span, message: String) -> Self {
+        Self {
+            span,
+            message,
+            hint: None,
+            related: None,
+        }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_related(mut self, span: Option<Span>) -> Self {
+        self.related = span;
+        self
+    }
+
+    pub fn in_context(mut self, context: impl std::fmt::Display) -> Self {
+        self.message = format!("{context}: {}", self.message);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

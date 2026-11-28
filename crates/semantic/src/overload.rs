@@ -20,12 +20,13 @@ impl Analyzer<'_, '_> {
     ) -> Result<Arguments, Diagnostic> {
         let mut values = Vec::with_capacity(args.len());
         let mut converted = Vec::with_capacity(args.len());
-        for (arg, ty) in args.iter().zip(parameters) {
+        for (index, (arg, ty)) in args.iter().zip(parameters).enumerate() {
             generics::validate(&ty, arg.span)?;
             let mut value = self.expression(arg, false, Some(&ty))?;
             converted.push(value.ty != ty);
             promote(&mut value, &ty);
-            require_type(&value, &ty)?;
+            require_type(&value, &ty)
+                .map_err(|error| error.in_context(format!("{} 番目の引数", index + 1)))?;
             values.push(value);
         }
         Ok(Arguments { values, converted })
@@ -46,9 +47,16 @@ pub(super) fn resolve<C, T>(
     if candidates.peek().is_none() {
         return check(first);
     }
+    let mut rejected = Vec::new();
     let mut matching: Vec<_> = std::iter::once(first)
         .chain(candidates)
-        .filter_map(|candidate| check(candidate).ok())
+        .filter_map(|candidate| match check(candidate) {
+            Ok(candidate) => Some(candidate),
+            Err(error) => {
+                rejected.push(error);
+                None
+            }
+        })
         .collect();
     let mut best = matching.iter().enumerate().filter(|(index, candidate)| {
         !matching
@@ -57,7 +65,14 @@ pub(super) fn resolve<C, T>(
             .any(|(other_index, other)| other_index != *index && preferred(other, candidate))
     });
     let Some((index, _)) = best.next() else {
-        return Err(no_match());
+        let details = rejected
+            .iter()
+            .map(|error| format!("  - {}", error.message))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(no_match().with_hint(format!(
+            "呼び出し先の候補ごとに、次の不一致を確認してください。\n{details}"
+        )));
     };
     if best.next().is_some() {
         return Err(ambiguous(ambiguous_span));

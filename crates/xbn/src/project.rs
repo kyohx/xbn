@@ -84,10 +84,9 @@ impl Project {
         let io_error = |error| {
             let message = format!("{}: 入力を読み込めません: {error}", path.display());
             match origin {
-                Some((module, name)) => self.files[module.0].render(&Diagnostic {
-                    span: name.span,
-                    message,
-                }),
+                Some((module, name)) => {
+                    self.files[module.0].render(&Diagnostic::new(name.span, message))
+                }
                 None => message,
             }
         };
@@ -97,10 +96,10 @@ impl Project {
                 return Ok(id);
             }
             let (module, name) = origin.expect("only an import can form a cycle");
-            return Err(self.files[module.0].render(&Diagnostic {
-                span: name.span,
-                message: format!("循環する import です: {}", name.text),
-            }));
+            return Err(self.files[module.0].render(&Diagnostic::new(
+                name.span,
+                format!("循環する import です: {}", name.text),
+            )));
         }
 
         let source = fs::read_to_string(&canonical).map_err(io_error)?;
@@ -124,7 +123,9 @@ impl Project {
         });
         self.by_path.insert(canonical, id);
         for name in names {
-            let import_path = self.directory.join(format!("{}.{SOURCE_EXTENSION}", name.text));
+            let import_path = self
+                .directory
+                .join(format!("{}.{SOURCE_EXTENSION}", name.text));
             let imported = if let Some(standard) = xb_abi::standard::Module::named(&name.text)
                 && matches!(fs::symlink_metadata(&import_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
             {

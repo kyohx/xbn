@@ -15,10 +15,10 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
             {
                 return Err(ProjectDiagnostic {
                     module: ModuleId(index),
-                    diagnostic: Diagnostic {
-                        span: name.span,
-                        message: format!("型名が重複しています: {}", name.text),
-                    },
+                    diagnostic: Diagnostic::new(
+                        name.span,
+                        format!("型名が重複しています: {}", name.text),
+                    ),
                 });
             }
         }
@@ -46,10 +46,10 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                     let mut seen = HashSet::new();
                     for (name, ty) in fields {
                         if !seen.insert(name.text.as_str()) {
-                            return Err(check(Diagnostic {
-                                span: name.span,
-                                message: format!("フィールドが重複しています: {}", name.text),
-                            }));
+                            return Err(check(Diagnostic::new(
+                                name.span,
+                                format!("フィールドが重複しています: {}", name.text),
+                            )));
                         }
                         resolver
                             .ty(index, ty, type_params, &mut Vec::new())
@@ -95,10 +95,10 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                 )
                 .map_err(|()| ProjectDiagnostic {
                     module: ModuleId(module),
-                    diagnostic: Diagnostic {
-                        span: name.span,
-                        message: "構造体を値として再帰的に含めることはできません".into(),
-                    },
+                    diagnostic: Diagnostic::new(
+                        name.span,
+                        "構造体を値として再帰的に含めることはできません".into(),
+                    ),
                 })?;
             }
         }
@@ -204,10 +204,10 @@ impl Resolver<'_, '_> {
                         ..
                     } if module.is_none() || *public => {
                         if id.arguments.len() != type_params.len() {
-                            return Err(Diagnostic {
-                                span: name.span,
-                                message: "構造体の型引数の個数が不正です".into(),
-                            });
+                            return Err(Diagnostic::new(
+                                name.span,
+                                "構造体の型引数の個数が不正です".into(),
+                            ));
                         }
                         Type::Struct(id)
                     }
@@ -218,10 +218,10 @@ impl Resolver<'_, '_> {
                         if (module.is_none() || *public) && id.arguments.is_empty() =>
                     {
                         if active.contains(&(index, item)) {
-                            return Err(Diagnostic {
-                                span: name.span,
-                                message: "型エイリアスが循環しています".into(),
-                            });
+                            return Err(Diagnostic::new(
+                                name.span,
+                                "型エイリアスが循環しています".into(),
+                            ));
                         }
                         active.push((index, item));
                         let mut ty = ty.clone();
@@ -236,10 +236,7 @@ impl Resolver<'_, '_> {
                         ty
                     }
                     _ => {
-                        return Err(Diagnostic {
-                            span: name.span,
-                            message: "公開されていない型です".into(),
-                        });
+                        return Err(Diagnostic::new(name.span, "公開されていない型です".into()));
                     }
                 };
             }
@@ -325,10 +322,10 @@ fn check_params(params: &[Name]) -> Result<(), Diagnostic> {
     let mut seen = HashSet::new();
     for param in params {
         if !seen.insert(&param.text) {
-            return Err(Diagnostic {
-                span: param.span,
-                message: "型パラメータが重複しています".into(),
-            });
+            return Err(Diagnostic::new(
+                param.span,
+                "型パラメータが重複しています".into(),
+            ));
         }
     }
     Ok(())
@@ -344,16 +341,13 @@ pub(super) fn enum_members(
         let value = if let Some(expr) = expr {
             enum_number(expr, &names)?
         } else {
-            next.ok_or_else(|| Diagnostic {
-                span: name.span,
-                message: "列挙値が int の範囲外です".into(),
-            })?
+            next.ok_or_else(|| Diagnostic::new(name.span, "列挙値が int の範囲外です".into()))?
         };
         if !values.insert(value) || names.insert(name.text.clone(), value).is_some() {
-            return Err(Diagnostic {
-                span: name.span,
-                message: "列挙値の名前または内部値が重複しています".into(),
-            });
+            return Err(Diagnostic::new(
+                name.span,
+                "列挙値の名前または内部値が重複しています".into(),
+            ));
         }
         next = value.checked_add(1);
     }
@@ -361,10 +355,7 @@ pub(super) fn enum_members(
 }
 
 fn enum_number(expr: &Expr, names: &HashMap<String, i64>) -> Result<i64, Diagnostic> {
-    let error = || Diagnostic {
-        span: expr.span,
-        message: "列挙値には範囲内の整数定数が必要です".into(),
-    };
+    let error = || Diagnostic::new(expr.span, "列挙値には範囲内の整数定数が必要です".into());
     match &expr.kind {
         ExprKind::Int(n) => Ok(*n),
         ExprKind::Name(name) => names.get(&name.text).copied().ok_or_else(error),

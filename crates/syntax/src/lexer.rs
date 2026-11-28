@@ -153,13 +153,16 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                         }
                         Some(_) => {}
                         None => {
-                            return Err(Diagnostic {
-                                span: Span {
+                            return Err(Diagnostic::new(
+                                Span {
                                     start,
                                     end: start + 2,
                                 },
-                                message: "ブロックコメントを `*/` で閉じてください".into(),
-                            });
+                                "ブロックコメントを `*/` で閉じてください".into(),
+                            )
+                            .with_hint(
+                                "コメントの開始記号 `/*` に対応する `*/` を追加してください",
+                            ));
                         }
                     }
                 }
@@ -265,13 +268,13 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 keyword(&source[start..end])
             }
             _ => {
-                return Err(Diagnostic {
-                    span: Span {
+                return Err(Diagnostic::new(
+                    Span {
                         start,
                         end: start + ch.len_utf8(),
                     },
-                    message: format!("使用できない文字です: {ch:?}"),
-                });
+                    format!("使用できない文字です: {ch:?}"),
+                ).with_hint("記号や識別子のつづりを確認してください。文字として使う場合は二重引用符で囲んでください"));
             }
         };
         let end = chars.peek().map_or(source.len(), |(offset, _)| *offset);
@@ -321,13 +324,13 @@ fn scan_string(
             _ => {}
         }
     }
-    Err(Diagnostic {
-        span: Span {
+    Err(Diagnostic::new(
+        Span {
             start: quote,
             end: quote + 1,
         },
-        message: "文字列リテラルを閉じてください".into(),
-    })
+        "文字列リテラルを閉じてください".into(),
+    ).with_hint(if triple { "複数行文字列の開始記号に対応する三重の二重引用符を追加してください" } else { "通常の文字列は同じ行の二重引用符で閉じてください。複数行には三重の二重引用符を使ってください" }))
 }
 
 fn keyword(word: &str) -> Kind {
@@ -394,9 +397,11 @@ pub(crate) fn interpolation_end(
     field: bool,
     nesting: usize,
 ) -> Result<usize, Diagnostic> {
-    let error = || Diagnostic {
-        span: Span { start, end: start },
-        message: "補間文字列の引用符または波括弧を閉じてください".into(),
+    let error = || {
+        Diagnostic::new(
+            Span { start, end: start },
+            "補間文字列の引用符または波括弧を閉じてください".into(),
+        )
     };
     if nesting >= 128 {
         return Err(error());

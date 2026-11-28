@@ -173,7 +173,8 @@ status=0
     -o "$workdir/invalid.o" 2> "$workdir/stderr" || status=$?
 test "$status" -eq 1
 test ! -e "$workdir/invalid.o"
-test "$(cat "$workdir/stderr")" = "$fixtures/m5/invalid-condition.xbn:3:8: "'`bool` 型の式が必要です'
+grep -Fq "$fixtures/m5/invalid-condition.xbn:3:8: エラー: "'型が一致しません。必要な型は `bool`、実際の型は `int` です' "$workdir/stderr"
+grep -Fxq '  3 |     if 1 then' "$workdir/stderr"
 
 printf 'M5 control-flow smoke tests passed\n'
 

@@ -27,10 +27,10 @@ impl Analyzer<'_, '_> {
 
     pub(super) fn format_call(&self, args: &[Expr], span: Span) -> Result<HirExpr, Diagnostic> {
         let [pattern, values @ ..] = args else {
-            return Err(Diagnostic {
+            return Err(Diagnostic::new(
                 span,
-                message: "`format()` には書式文字列が必要です".into(),
-            });
+                "`format()` には書式文字列が必要です".into(),
+            ));
         };
         let pattern = self.expression(pattern, true, Some(&Type::String))?;
         require_type(&pattern, &Type::String)?;
@@ -38,13 +38,13 @@ impl Analyzer<'_, '_> {
             unreachable!()
         };
         let template = std::str::from_utf8(&template).expect("a string constant is UTF-8");
-        let malformed = || Diagnostic {
-            span: pattern.span,
-            message: "書式文字列の置換フィールドが不正です".into(),
-        };
-        let wrong_arity = || Diagnostic {
-            span,
-            message: "書式の置換フィールド数と引数の個数が一致しません".into(),
+        let malformed =
+            || Diagnostic::new(pattern.span, "書式文字列の置換フィールドが不正です".into());
+        let wrong_arity = || {
+            Diagnostic::new(
+                span,
+                "書式の置換フィールド数と引数の個数が一致しません".into(),
+            )
         };
         let mut args = Vec::new();
         let mut text = String::new();
@@ -102,16 +102,15 @@ impl Analyzer<'_, '_> {
         let tag = if layout.is_some() {
             xb_abi::PRINT_DEBUG
         } else {
-            collections::print_tag(&value.ty).ok_or_else(|| Diagnostic {
-                span: expr.span,
-                message: format!("{} を書式化できません", value.ty),
+            collections::print_tag(&value.ty).ok_or_else(|| {
+                Diagnostic::new(expr.span, format!("{} を書式化できません", value.ty))
             })?
         };
         if !Style::parse(format).is_some_and(|style| style.accepts(tag)) {
-            return Err(Diagnostic {
-                span: expr.span,
-                message: format!("書式 `{format}` は {} に使用できません", value.ty),
-            });
+            return Err(Diagnostic::new(
+                expr.span,
+                format!("書式 `{format}` は {} に使用できません", value.ty),
+            ));
         }
         push_part(args, format, tag, value, layout.as_deref());
         Ok(())

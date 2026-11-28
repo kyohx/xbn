@@ -368,10 +368,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     }));
                 }
                 let ExprKind::Name(name) = &target.kind else {
-                    return Err(Diagnostic {
-                        span: target.span,
-                        message: "代入先が不正です".into(),
-                    });
+                    return Err(Diagnostic::new(target.span, "代入先が不正です".into()));
                 };
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
                 if matches!(
@@ -382,12 +379,14 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                             ..
                         }
                 ) {
-                    return Err(Diagnostic {
-                        span: name.span,
-                        message: format!("読み取り専用の名前には代入できません: {}", name.text),
-                    });
+                    return Err(Diagnostic::new(
+                        name.span,
+                        format!("読み取り専用の名前には代入できません: {}", name.text),
+                    ));
                 }
-                let mut value = self.typed(value, binding.ty.clone())?;
+                let mut value = self
+                    .typed(value, binding.ty.clone())
+                    .map_err(|error| error.in_context(format!("変数 `{}` への代入", name.text)))?;
                 if let Some(operator) = *operator {
                     compound_operator(Some(operator), &binding.ty, stmt.span)?;
                     let lhs = HirExpr {
@@ -421,10 +420,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             StmtKind::Throw(expr) => {
                 let value = self.expression(expr, false, None)?;
                 if !matches!(value.ty, Type::Exception(_)) {
-                    return Err(Diagnostic {
-                        span: expr.span,
-                        message: "`throw` には例外値が必要です".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "`throw` には例外値が必要です".into(),
+                    ));
                 }
                 HirStmt::Throw(value)
             }
@@ -449,19 +448,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         None => ExceptionKind::Error,
                         Some(Type::Exception(kind)) => *kind,
                         _ => {
-                            return Err(Diagnostic {
-                                span: catch.name.span,
-                                message: "`catch` には標準例外型が必要です".into(),
-                            });
+                            return Err(Diagnostic::new(
+                                catch.name.span,
+                                "`catch` には標準例外型が必要です".into(),
+                            ));
                         }
                     };
                     if seen.contains(&kind) || seen.contains(&ExceptionKind::Error) {
-                        return Err(Diagnostic {
-                            span: catch.name.span,
-                            message:
-                                "重複する catch、またはすべてを捕捉する catch の後に節があります"
-                                    .into(),
-                        });
+                        return Err(Diagnostic::new(
+                            catch.name.span,
+                            "重複する catch、またはすべてを捕捉する catch の後に節があります"
+                                .into(),
+                        ));
                     }
                     seen.push(kind);
                     self.facts.replace(facts.clone());
@@ -494,38 +492,41 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } => self.with_resource(name, resource, body)?,
             StmtKind::Yield(value) => {
                 if !self.finally_loops.is_empty() {
-                    return Err(Diagnostic {
-                        span: stmt.span,
-                        message: "`finally` の中で `yield` は使えません".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        stmt.span,
+                        "`finally` の中で `yield` は使えません".into(),
+                    ));
                 }
                 let ty = self.yield_type.clone().expect("function contains yield");
                 HirStmt::Yield(self.typed(value, ty)?)
             }
             StmtKind::Return(value) => {
                 if !self.finally_loops.is_empty() {
-                    return Err(Diagnostic {
-                        span: stmt.span,
-                        message: "`finally` の中で `return` は使えません".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        stmt.span,
+                        "`finally` の中で `return` は使えません".into(),
+                    ));
                 }
                 if self.yield_type.is_some() {
                     if value.is_some() {
-                        return Err(Diagnostic {
-                            span: stmt.span,
-                            message: "`yield` を含む関数では値を付けて `return` できません".into(),
-                        });
+                        return Err(Diagnostic::new(
+                            stmt.span,
+                            "`yield` を含む関数では値を付けて `return` できません".into(),
+                        ));
                     }
                     return Ok(Some(HirStmt::Return(None)));
                 }
                 let value = match (value, &self.result) {
                     (None, Type::Void) => None,
-                    (Some(value), ty) if *ty != Type::Void => Some(self.typed(value, ty.clone())?),
+                    (Some(value), ty) if *ty != Type::Void => Some(
+                        self.typed(value, ty.clone())
+                            .map_err(|error| error.in_context("戻り値"))?,
+                    ),
                     _ => {
-                        return Err(Diagnostic {
-                            span: stmt.span,
-                            message: "`return` の値が関数の戻り値宣言と一致しません".into(),
-                        });
+                        return Err(Diagnostic::new(
+                            stmt.span,
+                            "`return` の値が関数の戻り値宣言と一致しません".into(),
+                        ));
                     }
                 };
                 HirStmt::Return(value)
@@ -631,10 +632,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     }
                     Type::Bytes => Type::Byte,
                     _ => {
-                        return Err(Diagnostic {
-                            span: iterable.span,
-                            message: "反復可能な値が必要です".into(),
-                        });
+                        return Err(Diagnostic::new(
+                            iterable.span,
+                            "反復可能な値が必要です".into(),
+                        ));
                     }
                 };
                 self.scopes.push(HashMap::new());
@@ -661,20 +662,20 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             }
             StmtKind::Break => {
                 if self.loop_depth == 0 {
-                    return Err(Diagnostic {
-                        span: stmt.span,
-                        message: "`break` はループ内でのみ使えます".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        stmt.span,
+                        "`break` はループ内でのみ使えます".into(),
+                    ));
                 }
                 if self
                     .finally_loops
                     .last()
                     .is_some_and(|&depth| self.loop_depth <= depth)
                 {
-                    return Err(Diagnostic {
-                        span: stmt.span,
-                        message: "`finally` の外へ `break` できません".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        stmt.span,
+                        "`finally` の外へ `break` できません".into(),
+                    ));
                 }
                 self.loop_exits
                     .last_mut()
@@ -697,10 +698,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         | Type::Bool
                         | Type::Float
                 ) {
-                    return Err(Diagnostic {
-                        span: target.span,
-                        message: "`switch` に対応する型が必要です".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        target.span,
+                        "`switch` に対応する型が必要です".into(),
+                    ));
                 }
                 for case in cases {
                     self.invalidate_writes(&case.body);
@@ -788,13 +789,13 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             Type::Standard(TcpStream | TcpListener) => Operation::TcpClose,
             Type::Standard(UdpSocket) => Operation::UdpClose,
             _ => {
-                return Err(Diagnostic {
-                    span: resource.span,
-                    message: format!(
+                return Err(Diagnostic::new(
+                    resource.span,
+                    format!(
                         "`with` にはファイルまたはソケットのハンドルが必要です。式の型は `{}` です",
                         value.ty
                     ),
-                });
+                ));
             }
         };
         self.scopes.push(HashMap::new());
@@ -833,10 +834,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 entry.insert(binding);
                 Ok(())
             }
-            std::collections::hash_map::Entry::Occupied(_) => Err(Diagnostic {
-                span: name.span,
-                message: format!("名前が重複しています: {}", name.text),
-            }),
+            std::collections::hash_map::Entry::Occupied(_) => Err(Diagnostic::new(
+                name.span,
+                format!("名前が重複しています: {}", name.text),
+            )),
         }
     }
 
@@ -859,10 +860,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 
     fn allocate_local(&mut self, ty: &Type, span: Span) -> Result<LocalId, Diagnostic> {
         let id = LocalId(self.local_count);
-        self.local_count = self.local_count.checked_add(1).ok_or_else(|| Diagnostic {
-            span,
-            message: "変数が多すぎます".into(),
-        })?;
+        self.local_count = self
+            .local_count
+            .checked_add(1)
+            .ok_or_else(|| Diagnostic::new(span, "変数が多すぎます".into()))?;
         if ty.is_managed() {
             self.managed_locals.push(id);
         }
@@ -889,7 +890,17 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         let mut value = self.expression(&declaration.value, declaration.constant, expected)?;
         if let Some(ty) = expected {
             promote(&mut value, ty);
-            require_type(&value, ty)?;
+            require_type(&value, ty).map_err(|error| {
+                error.in_context(format!(
+                    "{} `{}` の初期値",
+                    if declaration.constant {
+                        "定数"
+                    } else {
+                        "変数"
+                    },
+                    declaration.name.text
+                ))
+            })?;
         }
         if declaration.constant
             && !matches!(
@@ -897,22 +908,19 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 Type::Int | Type::Float | Type::Bool | Type::Byte | Type::String | Type::Enum(_)
             )
         {
-            return Err(Diagnostic {
-                span: value.span,
-                message: "定数には数値・真偽値・文字列・列挙型の式が必要です".into(),
-            });
+            return Err(Diagnostic::new(
+                value.span,
+                "定数には数値・真偽値・文字列・列挙型の式が必要です".into(),
+            ));
         }
         if value.ty == Type::Null {
-            return Err(Diagnostic {
-                span: value.span,
-                message: "`null` の型を推論できません。Optional 型を指定してください".into(),
-            });
+            return Err(Diagnostic::new(
+                value.span,
+                "`null` の型を推論できません。Optional 型を指定してください".into(),
+            ));
         }
         if value.ty == Type::Void {
-            return Err(Diagnostic {
-                span: value.span,
-                message: "初期化には値が必要です".into(),
-            });
+            return Err(Diagnostic::new(value.span, "初期化には値が必要です".into()));
         }
         Ok(value)
     }
@@ -1127,16 +1135,34 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         expected: Option<&Type>,
         constant: bool,
     ) -> Result<(HirExprKind, Type), Diagnostic> {
-        let functions = self.world.candidates(self.module, qualifier, name)?;
+        let functions: Vec<_> = self
+            .world
+            .candidates(self.module, qualifier, name)?
+            .collect();
         if constant {
             return Err(non_constant(name.span));
         }
-        let mut matching = functions.filter(|function| {
+        let mut matching = functions.iter().copied().filter(|function| {
             function.ast.type_params.is_empty() && expected.is_none_or(|ty| function.ty() == *ty)
         });
-        let function = matching.next().ok_or_else(|| Diagnostic {
-            span: name.span,
-            message: format!("指定された型に一致する関数がありません: {}", name.text),
+        let function = matching.next().ok_or_else(|| {
+            let mut error = Diagnostic::new(
+                name.span,
+                format!("指定された型に一致する関数がありません: {}", name.text),
+            );
+            if let Some(expected) = expected {
+                let actual = functions
+                    .iter()
+                    .map(|function| format!("`{}`", function.ty()))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                error.message.push_str(&format!(
+                    "。必要な型は `{expected}`、定義されている型は {actual} です"
+                ));
+            }
+            error.with_hint(
+                "関数の引数型と戻り値型を確認してください。関数値には一致する関数型が必要です",
+            )
         })?;
         if matching.next().is_some() {
             return Err(ambiguous(name.span));
@@ -1155,10 +1181,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             ExprKind::Index {
                 target, type_args, ..
             } if self.is_generic_target(target)? => {
-                let args = type_args.as_ref().ok_or_else(|| Diagnostic {
-                    span,
-                    message: "角括弧には型引数が必要です".into(),
-                })?;
+                let args = type_args
+                    .as_ref()
+                    .ok_or_else(|| Diagnostic::new(span, "角括弧には型引数が必要です".into()))?;
                 let args = args
                     .iter()
                     .map(|ty| {
@@ -1192,10 +1217,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return self.test_call(name, args, explicit.as_deref(), span);
                 }
                 if explicit.is_some() {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "標準関数に型引数は指定できません".into(),
-                    });
+                        "標準関数に型引数は指定できません".into(),
+                    ));
                 }
                 return self.standard_call(standard, name, args, span);
             }
@@ -1203,10 +1228,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 && let Some(kind) = ExceptionKind::named(&name.text)
             {
                 let [message] = args else {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "例外の生成には文字列が1つ必要です".into(),
-                    });
+                        "例外の生成には文字列が1つ必要です".into(),
+                    ));
                 };
                 let message = self.typed(message, Type::String)?;
                 return Ok(collections::builtin(
@@ -1219,18 +1244,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             if let Some(Type::Struct(mut id)) = self.world.type_named(self.module, module, name) {
                 let supplied = explicit.as_deref().unwrap_or(&id.arguments);
                 if self.world.struct_arity(&id) != supplied.len() {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "構造体の型引数を指定してください".into(),
-                    });
+                        "構造体の型引数を指定してください".into(),
+                    ));
                 }
                 id.arguments = supplied.to_vec();
                 let fields = self.world.fields(&id);
                 if fields.len() != args.len() {
-                    return Err(Diagnostic {
+                    return Err(Diagnostic::new(
                         span,
-                        message: "構造体のすべてのフィールドを指定してください".into(),
-                    });
+                        "構造体のすべてのフィールドを指定してください".into(),
+                    ));
                 }
                 let mut resolved = Vec::with_capacity(fields.len() * 2);
                 for ((_, ty), expr) in fields.iter().zip(args) {
@@ -1256,17 +1281,17 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Ok(builtin);
                 }
             }
-            let mut candidates =
-                self.world
-                    .candidates(self.module, module, name)?
-                    .filter(|function| {
-                        (function.required..=function.ast.params.len()).contains(&args.len())
-                    });
+            let functions: Vec<_> = self.world.candidates(self.module, module, name)?.collect();
+            let mut candidates = functions.iter().copied().filter(|function| {
+                (function.required..=function.ast.params.len()).contains(&args.len())
+            });
             let Some(first) = candidates.next() else {
-                return Err(Diagnostic {
+                return Err(argument_count(
                     span,
-                    message: "引数の個数に一致する関数がありません".into(),
-                });
+                    &name.text,
+                    args.len(),
+                    functions.iter().map(|f| (f.required, f.ast.params.len())),
+                ));
             };
             let resolved = overload::resolve(
                 std::iter::once(first).chain(candidates),
@@ -1280,41 +1305,37 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         for (parameter, arg) in function.ast.params.iter().zip(args) {
                             let value = self.expression(arg, false, None)?;
                             if !generics::fill(&parameter.ty, &value.ty, &mut slots) {
-                                return Err(Diagnostic {
-                                    span: arg.span,
-                                    message: "型引数の推論が一致しません".into(),
-                                });
+                                return Err(Diagnostic::new(
+                                    arg.span,
+                                    "型引数の推論が一致しません".into(),
+                                ));
                             }
                         }
                         slots
                             .into_iter()
                             .collect::<Option<Vec<_>>>()
-                            .ok_or_else(|| Diagnostic {
-                                span,
-                                message: "型引数を推論できません".into(),
-                            })?
+                            .ok_or_else(|| Diagnostic::new(span, "型引数を推論できません".into()))?
                     };
                     if inferred.len() != function.ast.type_params.len() {
-                        return Err(Diagnostic {
-                            span,
-                            message: "型引数の個数が不正です".into(),
-                        });
+                        return Err(Diagnostic::new(span, "型引数の個数が不正です".into()));
                     }
                     let parameters = function
                         .ast
                         .params
                         .iter()
                         .map(|parameter| generics::substitute(&parameter.ty, &inferred));
-                    let arguments = self.check_arguments(args, parameters)?;
+                    let arguments = self
+                        .check_arguments(args, parameters)
+                        .map_err(|error| error.in_context(format!("関数 `{}`", name.text)))?;
                     Ok(overload::Match {
                         candidate: (function, inferred),
                         arguments,
                         arity: function.ast.params.len(),
                     })
                 },
-                || Diagnostic {
-                    span,
-                    message: "引数の型に一致する関数がありません".into(),
+                || {
+                    Diagnostic::new(span, format!("関数 `{}` の引数の型に一致する定義がありません", name.text))
+                    .with_hint("同じ名前の関数の引数型を確認してください。戻り値の型では呼び出し先を区別できません")
                 },
                 target.span,
             )?;
@@ -1332,16 +1353,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         } else {
             let value = self.expression(target, false, None)?;
             let Type::Function(params, result) = &value.ty else {
-                return Err(Diagnostic {
-                    span: target.span,
-                    message: "呼び出しには関数が必要です".into(),
-                });
+                return Err(Diagnostic::new(
+                    target.span,
+                    "呼び出しには関数が必要です".into(),
+                ));
             };
             if args.len() != params.len() {
-                return Err(Diagnostic {
+                return Err(argument_count(
                     span,
-                    message: "関数値の呼び出しにはすべての引数が必要です".into(),
-                });
+                    "関数値",
+                    args.len(),
+                    [(params.len(), params.len())],
+                ));
             }
             let arguments = params
                 .iter()
@@ -1360,32 +1383,55 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 }
 
 fn unknown(name: &Name) -> Diagnostic {
-    Diagnostic {
-        span: name.span,
-        message: format!("未定義の名前です: {}", name.text),
-    }
+    Diagnostic::new(name.span, format!("未定義の名前です: {}", name.text)).with_hint(
+        "名前のつづりと大文字・小文字、宣言したスコープ、必要な `import` を確認してください",
+    )
+}
+
+fn argument_count(
+    span: Span,
+    name: &str,
+    actual: usize,
+    counts: impl IntoIterator<Item = (usize, usize)>,
+) -> Diagnostic {
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let expected = counts
+        .into_iter()
+        .map(|(first, last)| {
+            if first == last {
+                first.to_string()
+            } else {
+                format!("{first}〜{last}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" または ");
+    Diagnostic::new(span, format!("`{name}` の引数の個数が一致しません。必要な個数は {expected} 個、実際の個数は {actual} 個です"))
+        .with_hint("呼び出す関数の定義を確認し、引数の個数を合わせてください")
 }
 
 fn ambiguous(span: Span) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: "オーバーロードの解決が曖昧です".into(),
-    }
+    Diagnostic::new(span, "オーバーロードの解決が曖昧です".into())
 }
 
 fn non_constant(span: Span) -> Diagnostic {
-    Diagnostic {
-        span,
-        message: "定数式には変数や関数を使えません".into(),
-    }
+    Diagnostic::new(span, "定数式には変数や関数を使えません".into())
 }
 
 fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
     if expr.ty != *ty {
-        return Err(Diagnostic {
-            span: expr.span,
-            message: format!("`{ty}` 型の式が必要です"),
-        });
+        return Err(Diagnostic::new(
+            expr.span,
+            format!("型が一致しません。必要な型は `{ty}`、実際の型は `{}` です", expr.ty),
+        ).with_hint(if *ty == Type::String {
+            "文字列リテラルは二重引用符で囲んでください。値を文字列に変換する場合は `str(...)` を使ってください"
+        } else if *ty == Type::Bool {
+            "条件には `bool` 型の式を使ってください。数値などを比較する場合は `==`、`<` などで条件を表してください"
+        } else {
+            "渡す値の型と、型注釈や関数の定義を確認してください"
+        }));
     }
     Ok(())
 }
@@ -1545,10 +1591,10 @@ fn compound_operator(
             (BinaryOp::Add, Type::String) | (_, Type::Float) => {}
             (op, Type::Int) if op != BinaryOp::Divide => {}
             _ => {
-                return Err(Diagnostic {
+                return Err(Diagnostic::new(
                     span,
-                    message: format!("型 `{ty}` に対応する複合代入が必要です"),
-                });
+                    format!("型 `{ty}` に対応する複合代入が必要です"),
+                ));
             }
         }
     }
@@ -1589,22 +1635,21 @@ fn evaluate_numeric_constant(
 ) -> Result<ConstantValue, Diagnostic> {
     op.evaluate(float, lhs, rhs)
         .map(ConstantValue::Word)
-        .map_err(|error| Diagnostic {
-            span,
-            message: match error {
-                ZERO_DIVISION => "定数式でゼロ除算が発生しました",
-                VALUE_ERROR => "定数式の整数演算に範囲外の値を使っています",
-                _ => "定数式が int の範囲を超えています",
-            }
-            .into(),
+        .map_err(|error| {
+            Diagnostic::new(
+                span,
+                match error {
+                    ZERO_DIVISION => "定数式でゼロ除算が発生しました",
+                    VALUE_ERROR => "定数式の整数演算に範囲外の値を使っています",
+                    _ => "定数式が int の範囲を超えています",
+                }
+                .into(),
+            )
         })
 }
 
 fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
-    let overflow = || Diagnostic {
-        span: expr.span,
-        message: "定数式が int の範囲を超えています".into(),
-    };
+    let overflow = || Diagnostic::new(expr.span, "定数式が int の範囲を超えています".into());
     let word = |expr| match evaluate_constant(expr)? {
         ConstantValue::Word(word) => Ok(word),
         _ => Err(non_constant(expr.span)),
@@ -1725,7 +1770,7 @@ mod tests {
             ("func main()\nf(true)\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "int"),
             ("func main()\nf()\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "個数"),
             ("func main()\nf(1)\nendfunc\nfunc f(x: int, y: int = 0)\nendfunc\nfunc f(x: int, y: bool = false)\nendfunc".to_owned(), "曖昧"),
-            ("func main()\nlet op = f\nop()\nendfunc\nfunc f(x: int = 1)\nendfunc".to_owned(), "すべての引数"),
+            ("func main()\nlet op = f\nop()\nendfunc\nfunc f(x: int = 1)\nendfunc".to_owned(), "必要な個数は 1 個、実際の個数は 0 個"),
             ("func main()\nlet op: func(bool) = f\nendfunc\nfunc f(x: int)\nendfunc".to_owned(), "一致する関数"),
         ] {
             let ast = xb_syntax::parse(&source).unwrap();

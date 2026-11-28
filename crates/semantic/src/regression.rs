@@ -18,6 +18,101 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn type_errors_explain_the_context_and_both_types() {
+    for (definitions, body, context, expected, actual) in [
+        (
+            "",
+            "let label: str = 1",
+            "変数 `label` の初期値",
+            "str",
+            "int",
+        ),
+        (
+            "",
+            "let count = 1\ncount = true",
+            "変数 `count` への代入",
+            "int",
+            "bool",
+        ),
+        (
+            "func value() -> int\nreturn true\nendfunc\n",
+            "",
+            "戻り値",
+            "int",
+            "bool",
+        ),
+        (
+            "func f(value: int)\nendfunc\n",
+            "f(true)",
+            "関数 `f`: 1 番目の引数",
+            "int",
+            "bool",
+        ),
+    ] {
+        let source = format!("{definitions}func main()\n{body}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains(context), "{error:?}");
+        assert!(
+            error.message.contains(&format!("必要な型は `{expected}`")),
+            "{error:?}"
+        );
+        assert!(
+            error.message.contains(&format!("実際の型は `{actual}`")),
+            "{error:?}"
+        );
+        assert!(error.hint.is_some());
+    }
+}
+
+#[test]
+fn arity_errors_show_required_ranges_and_actual_counts() {
+    for (body, expected, actual) in [
+        ("f()", "1〜2", 0),
+        ("f(1, 2, 3)", "1〜2", 3),
+        ("math.floor()", "1", 0),
+        ("copy()", "1", 0),
+    ] {
+        let source = format!(
+            "import math\nfunc f(first: int, second: int = 0)\nendfunc\nfunc main()\n{body}\nendfunc\n"
+        );
+        let error = check(&source).unwrap_err();
+        assert!(
+            error.message.contains(&format!("必要な個数は {expected}")),
+            "{error:?}"
+        );
+        assert!(
+            error.message.contains(&format!("実際の個数は {actual}")),
+            "{error:?}"
+        );
+        assert!(error.hint.is_some());
+    }
+}
+
+#[test]
+fn rejected_overloads_keep_each_candidates_type_explanation() {
+    let error = check("func f(value: int)\nendfunc\nfunc f(value: float)\nendfunc\nfunc main()\nf(true)\nendfunc\n").unwrap_err();
+    let hint = error.hint.unwrap();
+    assert!(hint.contains("必要な型は `int`、実際の型は `bool`"));
+    assert!(hint.contains("必要な型は `float`、実際の型は `bool`"));
+}
+
+#[test]
+fn function_value_mismatches_show_required_and_declared_signatures() {
+    let error =
+        check("func f(value: int)\nendfunc\nfunc main()\nlet callback: func(bool) = f\nendfunc\n")
+            .unwrap_err();
+    assert!(
+        error.message.contains("必要な型は `func(bool)`"),
+        "{error:?}"
+    );
+    assert!(
+        error.message.contains("定義されている型は `func(int)`"),
+        "{error:?}"
+    );
+    assert!(error.hint.is_some());
+}
+
+#[test]
 fn copy_rejects_noncontainers_and_wrong_arity() {
     let prefix = "import files\nimport net\nenum Color\nRed\nendenum\nstruct Box\nvalue: int\nendstruct\nfunc action()\nendfunc\nfunc values() -> stream[int]\nyield 1\nendfunc\n";
     for (declaration, value) in [
@@ -48,7 +143,8 @@ fn copy_rejects_noncontainers_and_wrong_arity() {
     for call in ["copy()", "copy([1], [2])"] {
         let source = format!("func main()\n{call}\nendfunc\n");
         let error = check(&source).unwrap_err();
-        assert_eq!(error.message, "`copy` の引数の個数が不正です");
+        assert!(error.message.contains("`copy` の引数の個数が不正です"));
+        assert!(error.hint.is_some());
         assert_eq!(&source[error.span.start..error.span.end], call);
     }
 }
@@ -61,7 +157,7 @@ fn copy_preserves_container_types_and_respects_user_functions() {
     .unwrap();
     check("func copy(value: int) -> int\nreturn value\nendfunc\nfunc main()\nlet n = copy(1)\nendfunc\n").unwrap();
     let error = check("func main()\nlet value: str[] = copy([1])\nendfunc\n").unwrap_err();
-    assert!(error.message.contains("型の式が必要です"));
+    assert!(error.message.contains("型が一致しません"));
 }
 
 #[test]
@@ -70,7 +166,7 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
         (
             "func f(x: int)\nendfunc",
             "f(true)",
-            "`int` 型の式が必要です",
+            "必要な型は `int`、実際の型は `bool`",
             "true",
         ),
         (
@@ -82,13 +178,13 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
         (
             "func f(x: int)\nendfunc",
             "f()",
-            "引数の個数に一致する関数がありません",
+            "必要な個数は 1 個、実際の個数は 0 個",
             "f()",
         ),
         (
             "func f(x: int)\nendfunc\nfunc f(x: float)\nendfunc",
             "f(true)",
-            "引数の型に一致する関数がありません",
+            "関数 `f` の引数の型に一致する定義がありません",
             "f(true)",
         ),
         (
@@ -115,7 +211,12 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
             "オーバーロードの解決が曖昧です",
             "f",
         ),
-        ("", "math.floor(true)", "`float` 型の式が必要です", "true"),
+        (
+            "",
+            "math.floor(true)",
+            "必要な型は `float`、実際の型は `bool`",
+            "true",
+        ),
         (
             "",
             "math.floor(missing)",
@@ -125,7 +226,7 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
         (
             "",
             "math.abs(true)",
-            "引数の個数と型に一致する標準関数がありません",
+            "標準関数 `math.abs` の引数の型に一致する定義がありません",
             "math.abs(true)",
         ),
         (
@@ -137,7 +238,7 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
         (
             "",
             "math.abs()",
-            "引数の個数と型に一致する標準関数がありません",
+            "必要な個数は 1 個、実際の個数は 0 個",
             "math.abs()",
         ),
         ("", "math.unknown()", "未定義の名前です: unknown", "unknown"),
@@ -245,7 +346,8 @@ fn nested_writes_invalidate_optional_narrowing_before_loop_analysis() {
         );
         let error = check(&source).unwrap_err();
         assert_eq!(
-            error.message, "`int` 型の式が必要です",
+            error.message,
+            "変数 `unsafe_value` の初期値: 型が一致しません。必要な型は `int`、実際の型は `int?` です",
             "{before}: {error:?}"
         );
         let expected = source.find("= value\n").unwrap() + 2;

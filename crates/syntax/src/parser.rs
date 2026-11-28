@@ -74,6 +74,11 @@ impl Parser<'_> {
         self.line_end()?;
         let mut fields = Vec::new();
         while !self.take(Kind::EndStruct) {
+            if self.current().kind == Kind::Eof {
+                return Err(self
+                    .expected("`endstruct`")
+                    .with_related(self.opening(Kind::EndStruct)));
+            }
             let name = self.name()?;
             self.expect(Kind::Colon, "`:`")?;
             fields.push((name, self.ty()?));
@@ -93,6 +98,11 @@ impl Parser<'_> {
         self.line_end()?;
         let mut members = Vec::new();
         while !self.take(Kind::EndEnum) {
+            if self.current().kind == Kind::Eof {
+                return Err(self
+                    .expected("`endenum`")
+                    .with_related(self.opening(Kind::EndEnum)));
+            }
             let name = self.name()?;
             let value = self
                 .take(Kind::Equal)
@@ -164,6 +174,9 @@ impl Parser<'_> {
         let mut items = Vec::new();
         if !self.take(end) {
             loop {
+                if self.current().kind == Kind::Eof {
+                    return Err(self.expected(label).with_related(self.opening(end)));
+                }
                 items.push(item(self)?);
                 if !self.take(Kind::Comma) {
                     break;
@@ -270,7 +283,7 @@ impl Parser<'_> {
         Ok(Declaration {
             name,
             annotation,
-            value: self.expression(0)?,
+            value: self.assigned_value()?,
             constant,
         })
     }
@@ -278,6 +291,9 @@ impl Parser<'_> {
     fn body(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
         let mut statements = Vec::new();
         while self.current().kind != Kind::Eof && !stops.contains(&self.current().kind) {
+            if is_block_end(self.current().kind) {
+                break;
+            }
             statements.push(self.statement()?);
             self.line_end()?;
         }
@@ -306,16 +322,16 @@ impl Parser<'_> {
                 if assign {
                     StmtKind::Assign {
                         target: expr,
-                        value: self.expression(0)?,
+                        value: self.assigned_value()?,
                         operator,
                     }
                 } else if matches!(expr.kind, ExprKind::Call { .. }) {
                     StmtKind::Call(expr)
                 } else {
-                    return Err(Diagnostic {
-                        span: expr.span,
-                        message: "代入または呼び出し文が必要です".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "代入または呼び出し文が必要です".into(),
+                    ));
                 }
             }
             Kind::Throw => {
@@ -537,10 +553,10 @@ impl Parser<'_> {
             }
             if matches!(op, BinaryOp::Compare(_)) {
                 if compared {
-                    return Err(Diagnostic {
-                        span: self.current().span,
-                        message: "比較演算子は連鎖できません".into(),
-                    });
+                    return Err(Diagnostic::new(
+                        self.current().span,
+                        "比較演算子は連鎖できません".into(),
+                    ));
                 }
                 compared = true;
             }
@@ -647,17 +663,15 @@ impl Parser<'_> {
                     .parse::<f64>()
                     .ok()
                     .filter(|value| value.is_finite())
-                    .ok_or_else(|| Diagnostic {
-                        span: token.span,
-                        message: "float リテラルが不正または範囲外です".into(),
+                    .ok_or_else(|| {
+                        Diagnostic::new(token.span, "float リテラルが不正または範囲外です".into())
                     })?;
                 ExprKind::Float(number.to_bits())
             }
             Kind::Integer => {
                 self.cursor += 1;
-                let value = self.text(token).parse().map_err(|_| Diagnostic {
-                    span: token.span,
-                    message: "整数リテラルが int の範囲を超えています".into(),
+                let value = self.text(token).parse().map_err(|_| {
+                    Diagnostic::new(token.span, "整数リテラルが int の範囲を超えています".into())
                 })?;
                 ExprKind::Int(value)
             }
@@ -720,13 +734,13 @@ impl Parser<'_> {
                 }
                 '{' | '}' if chars.next_if(|(_, next)| ch == *next).is_some() => chunk.push(ch),
                 '}' => {
-                    return Err(Diagnostic {
-                        span: Span {
+                    return Err(Diagnostic::new(
+                        Span {
                             start: index,
                             end: index + 1,
                         },
-                        message: "`}` を表示するには `}}` と書いてください".into(),
-                    });
+                        "`}` を表示するには `}}` と書いてください".into(),
+                    ));
                 }
                 '{' => {
                     push_text(&mut parts, &mut chunk)?;
@@ -788,7 +802,7 @@ impl Parser<'_> {
     }
 
     fn name(&mut self) -> Result<Name, Diagnostic> {
-        let token = self.expect(Kind::Ident, "変数名")?;
+        let token = self.expect(Kind::Ident, "名前")?;
         Ok(Name {
             span: token.span,
             text: self.text(token).to_owned(),
@@ -823,14 +837,92 @@ impl Parser<'_> {
         let token = self.current();
         self.take(kind)
             .then_some(token)
-            .ok_or_else(|| self.expected(label))
+            .ok_or_else(|| self.expected(label).with_related(self.opening(kind)))
     }
 
     fn expected(&self, label: &str) -> Diagnostic {
-        Diagnostic {
-            span: self.current().span,
-            message: format!("{label}が必要です"),
+        let token = self.current();
+        let found = match token.kind {
+            Kind::Eof => "ファイルの終わり".to_owned(),
+            Kind::Newline => "改行".to_owned(),
+            _ => format!("`{}`", self.text(token).escape_debug()),
+        };
+        let hint = match label {
+            "式" => {
+                "数値、文字列、変数名、関数呼び出しなど、値を表す式を書いてください".to_owned()
+            }
+            "名前" => "名前には半角英字か `_` を先頭に使い、予約語と区別してください".to_owned(),
+            "改行" => {
+                "文ごとに改行してください。閉じ括弧や終了キーワードの不足も確認してください"
+                    .to_owned()
+            }
+            "トップレベル宣言" => {
+                "実行する処理は `func main()` と `endfunc` の間に書いてください".to_owned()
+            }
+            "型" => "`int`、`str`、定義した型名など、値に対応する型を書いてください".to_owned(),
+            _ => format!(
+                "この位置に {label} を書いてください。括弧やブロックの対応も確認してください"
+            ),
+        };
+        Diagnostic::new(
+            token.span,
+            format!("{label}が必要です。見つかったのは {found} です"),
+        )
+        .with_hint(hint)
+    }
+
+    fn assigned_value(&mut self) -> Result<Expr, Diagnostic> {
+        if matches!(self.current().kind, Kind::Newline | Kind::Eof)
+            || is_block_end(self.current().kind)
+        {
+            let operator = self.tokens[self.cursor - 1];
+            return Err(Diagnostic::new(
+                Span {
+                    start: operator.span.end,
+                    end: operator.span.end,
+                },
+                format!("`{}` の後に代入する値がありません", self.text(operator)),
+            )
+            .with_hint("代入記号の後に、数値、文字列、変数名などの値を表す式を書いてください"));
         }
+        self.expression(0)
+    }
+
+    fn opening(&self, closing: Kind) -> Option<Span> {
+        let mut stack = Vec::new();
+        for (index, token) in self.tokens[..self.cursor].iter().enumerate() {
+            let end = match token.kind {
+                Kind::LeftParen => Some(Kind::RightParen),
+                Kind::LeftBracket => Some(Kind::RightBracket),
+                Kind::LeftBrace => Some(Kind::RightBrace),
+                Kind::Func
+                    if self
+                        .tokens
+                        .get(index + 1)
+                        .is_some_and(|next| next.kind == Kind::Ident) =>
+                {
+                    Some(Kind::EndFunc)
+                }
+                Kind::If => Some(Kind::EndIf),
+                Kind::While => Some(Kind::EndWhile),
+                Kind::For => Some(Kind::Next),
+                Kind::Try => Some(Kind::EndTry),
+                Kind::With => Some(Kind::EndWith),
+                Kind::Switch => Some(Kind::EndSwitch),
+                Kind::Struct => Some(Kind::EndStruct),
+                Kind::Enum => Some(Kind::EndEnum),
+                _ => None,
+            };
+            if let Some(end) = end {
+                stack.push((end, token.span));
+            } else if stack.last().is_some_and(|(end, _)| *end == token.kind) {
+                stack.pop();
+            }
+        }
+        stack
+            .into_iter()
+            .rev()
+            .find_map(|(end, span)| (end == closing).then_some(span))
     }
 
     fn text(&self, token: Token) -> &str {
@@ -838,11 +930,27 @@ impl Parser<'_> {
     }
 }
 
+fn is_block_end(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::EndFunc
+            | Kind::EndIf
+            | Kind::Else
+            | Kind::EndWhile
+            | Kind::Next
+            | Kind::Catch
+            | Kind::Finally
+            | Kind::EndTry
+            | Kind::EndWith
+            | Kind::Case
+            | Kind::EndSwitch
+    )
+}
+
 fn invalid_literal(token: Token) -> Diagnostic {
-    Diagnostic {
-        span: token.span,
-        message: "文字列リテラルのエスケープが不正です".into(),
-    }
+    Diagnostic::new(token.span, "文字列リテラルのエスケープが不正です".into()).with_hint(
+        r"エスケープのつづりを確認してください。改行は `\n`、タブは `\t`、バックスラッシュは `\\` と書きます",
+    )
 }
 
 fn decode_literal(source: &str, bytes: bool) -> Option<Vec<u8>> {
@@ -969,6 +1077,88 @@ mod tests {
         let source = "func main()\nあ\nendfunc";
         let error = parse(source).unwrap_err();
         assert_eq!(&source[error.span.start..error.span.end], "あ");
+    }
+
+    #[test]
+    fn missing_assignment_values_point_just_after_the_operator() {
+        for body in ["let value: int =", "let value = 1\nvalue +="] {
+            let source = format!("func main()\n{body}\nendfunc\n");
+            let error = parse(&source).unwrap_err();
+            assert!(error.message.contains("の後に代入する値がありません"));
+            assert_eq!(error.span.start, source.rfind('=').unwrap() + 1);
+            assert_eq!(error.span.start, error.span.end);
+            assert!(error.hint.as_ref().unwrap().contains("値を表す式"));
+        }
+    }
+
+    #[test]
+    fn expected_tokens_show_the_actual_input_and_matching_opening() {
+        for (source, required, found, opening) in [
+            ("func main()\nprint(1\nendfunc\n", "`)`", "`endfunc`", "("),
+            (
+                "func main()\nif true then\nprint(1)\nendfunc\n",
+                "`endif`",
+                "`endfunc`",
+                "if",
+            ),
+            ("func main()\n", "`endfunc`", "ファイルの終わり", "func"),
+            (
+                "struct Data\nvalue: int\n",
+                "`endstruct`",
+                "ファイルの終わり",
+                "struct",
+            ),
+            ("enum Color\nRed\n", "`endenum`", "ファイルの終わり", "enum"),
+            (
+                "func main()\nlet op: func(int) -> int = helper\n",
+                "`endfunc`",
+                "ファイルの終わり",
+                "func",
+            ),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(required), "{error:?}");
+            assert!(error.message.contains(found), "{error:?}");
+            let related = error.related.expect("matching opening");
+            assert_eq!(&source[related.start..related.end], opening);
+            if opening == "(" {
+                assert_eq!(related.start, source.find("print(").unwrap() + 5);
+            }
+            assert!(error.hint.is_some());
+        }
+    }
+
+    #[test]
+    fn lexical_and_expression_errors_offer_specific_guidance() {
+        for (source, message) in [
+            ("func main()\nprint(@)\nendfunc", "使用できない文字"),
+            (
+                "func main()\nprint(\"open)\nendfunc",
+                "文字列リテラルを閉じて",
+            ),
+            ("/* open", "ブロックコメント"),
+            ("func main()\nprint(\"\\q\")\nendfunc", "エスケープ"),
+            ("func main()\nprint(*)\nendfunc", "見つかったのは `*`"),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(message), "{error:?}");
+            assert!(error.hint.is_some(), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_escape_hints_spell_escapes_without_control_characters() {
+        for literal in [r#""\q""#, r#"b"\q""#, r#"f"\q{1}""#] {
+            let source = format!("func main()\nprint({literal})\nendfunc\n");
+            let error = parse(&source).unwrap_err();
+            assert!(error.message.contains("エスケープ"), "{error:?}");
+            let hint = error.hint.unwrap();
+            assert!(!hint.chars().any(char::is_control), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\n"), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\t"), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\\"), "{literal}: {hint:?}");
+        }
+        assert!(parse("func main()\nprint(\"\\\\q\")\nendfunc\n").is_ok());
     }
 
     #[test]
