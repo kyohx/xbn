@@ -949,8 +949,7 @@ fn is_block_end(kind: Kind) -> bool {
 
 fn invalid_literal(token: Token) -> Diagnostic {
     Diagnostic::new(token.span, "文字列リテラルのエスケープが不正です".into()).with_hint(
-        r"エスケープのつづりを確認してください。改行は `
-`、タブは `	`、バックスラッシュは `\` と書きます",
+        r"エスケープのつづりを確認してください。改行は `\n`、タブは `\t`、バックスラッシュは `\\` と書きます",
     )
 }
 
@@ -1145,6 +1144,21 @@ mod tests {
             assert!(error.message.contains(message), "{error:?}");
             assert!(error.hint.is_some(), "{error:?}");
         }
+    }
+
+    #[test]
+    fn invalid_escape_hints_spell_escapes_without_control_characters() {
+        for literal in [r#""\q""#, r#"b"\q""#, r#"f"\q{1}""#] {
+            let source = format!("func main()\nprint({literal})\nendfunc\n");
+            let error = parse(&source).unwrap_err();
+            assert!(error.message.contains("エスケープ"), "{error:?}");
+            let hint = error.hint.unwrap();
+            assert!(!hint.chars().any(char::is_control), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\n"), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\t"), "{literal}: {hint:?}");
+            assert!(hint.contains(r"\\"), "{literal}: {hint:?}");
+        }
+        assert!(parse("func main()\nprint(\"\\\\q\")\nendfunc\n").is_ok());
     }
 
     #[test]

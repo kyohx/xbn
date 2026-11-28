@@ -97,4 +97,12 @@ check_rejects "$check_dir/diagnostic-import.xbn" '戻り値: 型が一致しま�
 grep -Fq "$check_dir/diagnostic_module.xbn:2:12: エラー:" "$workdir/stderr"
 grep -Fxq '  2 |     return true' "$workdir/stderr"
 
+cat > "$check_dir/diagnostic-escape.xbn" <<'XBN'
+func main()
+    print("\q")
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-escape.xbn" '文字列リテラルのエスケープが不正です'
+grep -Fxq 'ヒント: エスケープのつづりを確認してください。改行は `\n`、タブは `\t`、バックスラッシュは `\\` と書きます' "$workdir/stderr"
+
 printf 'Friendly diagnostic smoke tests passed\n'

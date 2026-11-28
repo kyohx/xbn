@@ -352,12 +352,12 @@ impl Analyzer<'_, '_> {
     ) -> Result<Option<HirExpr>, Diagnostic> {
         let wrong_arity = || {
             let expected = match name.text.as_str() {
-                "array" => "2個以上",
-                "len" => "1個または2個",
+                "array" => "2 個以上",
+                "len" => "1 個または 2 個",
                 "append" | "remove_at" | "get" | "contains" | "remove" | "add" | "union"
-                | "intersection" => "2個",
-                "slice" => "3個",
-                _ => "1個",
+                | "intersection" => "2 個",
+                "slice" => "3 個",
+                _ => "1 個",
             };
             Diagnostic::new(
                 span,
