@@ -233,47 +233,20 @@ pub(super) fn promote_optional(value: &mut HirExpr, inner: &Type) {
 }
 
 fn written_names<'a>(body: &'a [Stmt], names: &mut HashSet<&'a str>) {
-    for statement in body {
-        match &statement.kind {
-            StmtKind::Assign { target, .. } => {
-                if let ExprKind::Name(name) = &target.kind {
-                    names.insert(&name.text);
-                }
+    struct WrittenNames<'names, 'ast>(&'names mut HashSet<&'ast str>);
+
+    impl<'ast> walk::Visit<'ast> for WrittenNames<'_, 'ast> {
+        type Break = std::convert::Infallible;
+
+        fn statement(&mut self, stmt: &'ast Stmt) -> std::ops::ControlFlow<Self::Break> {
+            if let StmtKind::Assign { target, .. } = &stmt.kind
+                && let ExprKind::Name(name) = &target.kind
+            {
+                self.0.insert(&name.text);
             }
-            StmtKind::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                written_names(then_body, names);
-                written_names(else_body, names);
-            }
-            StmtKind::While { body, .. }
-            | StmtKind::For { body, .. }
-            | StmtKind::ForIn { body, .. }
-            | StmtKind::With { body, .. } => written_names(body, names),
-            StmtKind::Try {
-                body,
-                catches,
-                finally,
-            } => {
-                written_names(body, names);
-                for catch in catches {
-                    written_names(&catch.body, names);
-                }
-                if let Some(finally) = finally {
-                    written_names(finally, names);
-                }
-            }
-            StmtKind::Switch {
-                cases, fallback, ..
-            } => {
-                for case in cases {
-                    written_names(&case.body, names);
-                }
-                written_names(fallback, names);
-            }
-            _ => {}
+            walk::statement(self, stmt)
         }
     }
+
+    let _ = walk::statements(&mut WrittenNames(names), body);
 }

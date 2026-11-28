@@ -26,6 +26,8 @@ OUTPUT
 
 check_xbn_test "$fixtures/m8/test_generics.xbn"
 
+check_xbn_test "$fixtures/m8/test_semantic_refactor.xbn"
+
 check_xbn_test "$fixtures/m8/generic-modules/test_generic_modules.xbn"
 
 check_language_output exceptions.xbn <<'OUTPUT'

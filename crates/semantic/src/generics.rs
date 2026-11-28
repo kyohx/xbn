@@ -128,50 +128,27 @@ pub(super) fn validate(ty: &Type, span: Span) -> Result<(), Diagnostic> {
 }
 
 pub(super) fn specialize_body(body: &mut [Stmt], args: &[Type]) {
-    for statement in body {
-        match &mut statement.kind {
-            StmtKind::Declare(declaration) => {
-                if let Some(ty) = &mut declaration.annotation {
-                    *ty = substitute(ty, args);
-                }
+    struct Specialize<'a>(&'a [Type]);
+
+    impl walk::VisitMut for Specialize<'_> {
+        type Error = std::convert::Infallible;
+
+        fn statement(&mut self, stmt: &mut Stmt) -> Result<(), Self::Error> {
+            if let StmtKind::Declare(declaration) = &mut stmt.kind
+                && let Some(ty) = &mut declaration.annotation
+            {
+                *ty = substitute(ty, self.0);
             }
-            StmtKind::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                specialize_body(then_body, args);
-                specialize_body(else_body, args);
+            walk::statement_mut(self, stmt)
+        }
+
+        fn catch(&mut self, catch: &mut xb_syntax::Catch) -> Result<(), Self::Error> {
+            if let Some(ty) = &mut catch.ty {
+                *ty = substitute(ty, self.0);
             }
-            StmtKind::For { body, .. }
-            | StmtKind::ForIn { body, .. }
-            | StmtKind::While { body, .. }
-            | StmtKind::With { body, .. } => specialize_body(body, args),
-            StmtKind::Try {
-                body,
-                catches,
-                finally,
-            } => {
-                specialize_body(body, args);
-                for catch in catches {
-                    if let Some(ty) = &mut catch.ty {
-                        *ty = substitute(ty, args);
-                    }
-                    specialize_body(&mut catch.body, args);
-                }
-                if let Some(finally) = finally {
-                    specialize_body(finally, args);
-                }
-            }
-            StmtKind::Switch {
-                cases, fallback, ..
-            } => {
-                for case in cases {
-                    specialize_body(&mut case.body, args);
-                }
-                specialize_body(fallback, args);
-            }
-            _ => {}
+            walk::statements_mut(self, &mut catch.body)
         }
     }
+
+    walk::statements_mut(&mut Specialize(args), body).unwrap();
 }

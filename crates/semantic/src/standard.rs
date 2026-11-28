@@ -33,65 +33,26 @@ impl Analyzer<'_, '_> {
         if entries.peek().is_none() {
             return Err(unknown(name));
         }
-        let mut matches = Vec::new();
-        for entry in entries.filter(|entry| entry.parameters.len() == args.len()) {
-            let result = args
-                .iter()
-                .zip(entry.parameters)
-                .map(|(arg, &parameter)| {
-                    let ty = language_type(parameter);
-                    let mut value = self.expression(arg, false, Some(&ty))?;
-                    let converted = value.ty != ty;
-                    promote(&mut value, &ty);
-                    require_type(&value, &ty)?;
-                    Ok((value, converted))
+        let resolved = overload::resolve(
+            entries.filter(|entry| entry.parameters.len() == args.len()),
+            |entry| {
+                let parameters = entry.parameters.iter().copied().map(language_type);
+                Ok(overload::Match {
+                    candidate: entry,
+                    arguments: self.check_arguments(args, parameters)?,
+                    arity: entry.parameters.len(),
                 })
-                .collect::<Result<Vec<_>, Diagnostic>>();
-            matches.push((entry, result));
-        }
-        if matches.len() == 1 {
-            let (entry, values) = matches.pop().unwrap();
-            return Ok(collections::builtin(
-                entry.operation,
-                values?.into_iter().map(|(value, _)| value).collect(),
-                language_type(entry.result),
-                span,
-            ));
-        }
-        let mut resolved = matches
-            .into_iter()
-            .filter_map(|(entry, values)| {
-                values.ok().map(|values| {
-                    let (args, ranks): (Vec<_>, Vec<_>) = values.into_iter().unzip();
-                    (entry, args, ranks)
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut best = resolved
-            .iter()
-            .enumerate()
-            .filter(|(index, (_, _, ranks))| {
-                !resolved
-                    .iter()
-                    .enumerate()
-                    .any(|(other, (_, _, other_ranks))| {
-                        index != &other && preferred(other_ranks, args.len(), ranks, args.len())
-                    })
-            });
-        let Some((index, _)) = best.next() else {
-            return Err(Diagnostic {
+            },
+            || Diagnostic {
                 span,
                 message: "引数の個数と型に一致する標準関数がありません".into(),
-            });
-        };
-        if best.next().is_some() {
-            return Err(ambiguous(span));
-        }
-        let (entry, args, _) = resolved.swap_remove(index);
+            },
+            span,
+        )?;
         Ok(collections::builtin(
-            entry.operation,
-            args,
-            language_type(entry.result),
+            resolved.candidate.operation,
+            resolved.arguments.values,
+            language_type(resolved.candidate.result),
             span,
         ))
     }
