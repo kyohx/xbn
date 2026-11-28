@@ -59,8 +59,12 @@ class GitHub:
         if token := os.environ.get("GH_TOKEN"):
             headers["Authorization"] = f"Bearer {token}"
         request = urllib.request.Request(url, headers=headers, method=method)
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read()
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                data = response.read()
+        except urllib.error.HTTPError as error:
+            error.reason = f"{method} {path}: {error.reason}"
+            raise
         return json.loads(data) if data else None
 
     def caches(self):
