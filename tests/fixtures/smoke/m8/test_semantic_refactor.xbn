@@ -1,0 +1,169 @@
+import test
+import math
+import json
+
+let trace = 0
+
+func choose(value: float) -> int
+    return 20
+endfunc
+
+func choose(value: int) -> int
+    return 10
+endfunc
+
+func exact_with_default(value: int, extra: int = 0) -> int
+    return 30
+endfunc
+
+func exact_with_default(value: float) -> int
+    return 40
+endfunc
+
+func fewer_defaults(value: int, extra: int = 0) -> int
+    return 60
+endfunc
+
+func fewer_defaults(value: int) -> int
+    return 50
+endfunc
+
+func dominant(left: float, right: float) -> int
+    return 70
+endfunc
+
+func dominant(left: int, right: float) -> int
+    return 80
+endfunc
+
+func dominant(left: int, right: int) -> int
+    return 90
+endfunc
+
+func generic[T](value: T, extra: int = 0) -> T
+    return value
+endfunc
+
+func generic(value: bool) -> bool
+    return not value
+endfunc
+
+func transform(value: int) -> int
+    return value + 1
+endfunc
+
+func transform(value: float) -> float
+    return value + 2.0
+endfunc
+
+func apply(action: func(float) -> float, value: float) -> float
+    return action(value)
+endfunc
+
+func apply(action: func(int) -> int, value: int) -> int
+    return action(value)
+endfunc
+
+func mark(digit: int) -> int
+    trace = trace * 10 + digit
+    return digit
+endfunc
+
+func ordered(value: float, extra: float = 0.0) -> int
+    return 0
+endfunc
+
+func ordered(value: int, extra: int = mark(3)) -> int
+    return value + extra
+endfunc
+
+func nested[T](value: T) -> T
+    let result: T = value
+    if true then
+        let copy: T = value
+        result = copy
+    else
+        let copy: T = value
+        result = copy
+    endif
+    while false
+        let copy: T = value
+        result = copy
+    endwhile
+    for index = 1 to 1
+        let copy: T = value
+        result = copy
+    next
+    for item in [1]
+        let copy: T = value
+        result = copy
+    next
+    try
+        let copy: T = value
+        result = copy
+        throw ValueError("nested")
+    catch error: ValueError
+        let copy: T = value
+        result = copy
+    finally
+        let copy: T = value
+        result = copy
+    endtry
+    switch 1
+        case 1
+            let copy: T = value
+            result = copy
+        case else
+            let copy: T = value
+            result = copy
+    endswitch
+    return result
+endfunc
+
+func nested_stream() -> stream[int]
+    if true then
+        yield 1
+    endif
+    for index = 2 to 2
+        yield index
+    next
+    try
+        throw ValueError("stream")
+    catch error: ValueError
+        switch 3
+            case 3
+                yield 3
+        endswitch
+    endtry
+endfunc
+
+func test_semantic_refactor()
+    test.assert_equal(choose(1), 10)
+    test.assert_equal(choose(1.0), 20)
+    test.assert_equal(exact_with_default(1), 30)
+    test.assert_equal(fewer_defaults(1), 50)
+    test.assert_equal(dominant(1, 2), 90)
+    test.assert_equal(dominant(1, 2.0), 80)
+    test.assert_equal(dominant(1.0, 2.0), 70)
+    test.assert_equal(generic(7), 7)
+    test.assert_equal(generic[int](byte(8)), 8)
+    test.assert_equal(apply(transform, 1), 2)
+    test.assert_equal(apply(transform, 1.0), 3.0)
+    test.assert_equal(math.abs(-3), 3)
+    test.assert_equal(math.abs(-3.5), 3.5)
+    test.assert_equal(json.as_int(json.number(4)), 4)
+    test.assert_equal(json.as_float(json.number(4.5)), 4.5)
+    trace = 0
+    test.assert_equal(ordered(mark(1), mark(2)), 3)
+    test.assert_equal(trace, 12)
+    trace = 0
+    test.assert_equal(ordered(mark(1)), 4)
+    test.assert_equal(trace, 13)
+    test.assert_equal(nested(42), 42)
+    test.assert_equal(nested("text"), "text")
+    let sum = 0
+    for value in nested_stream()
+        sum += value
+    next
+    test.assert_equal(sum, 6)
+endfunc

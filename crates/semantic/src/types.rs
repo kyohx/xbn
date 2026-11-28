@@ -296,49 +296,39 @@ impl Resolver<'_, '_> {
     }
 
     fn body(&self, module: usize, body: &mut [Stmt], params: &[Name]) -> Result<(), Diagnostic> {
-        for statement in body {
-            match &mut statement.kind {
-                StmtKind::Declare(decl) => self.declaration(module, decl, params)?,
-                StmtKind::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    self.body(module, then_body, params)?;
-                    self.body(module, else_body, params)?;
-                }
-                StmtKind::While { body, .. }
-                | StmtKind::For { body, .. }
-                | StmtKind::ForIn { body, .. }
-                | StmtKind::With { body, .. } => self.body(module, body, params)?,
-                StmtKind::Try {
-                    body,
-                    catches,
-                    finally,
-                } => {
-                    self.body(module, body, params)?;
-                    for catch in catches {
-                        if let Some(ty) = &mut catch.ty {
-                            self.ty(module, ty, params, &mut Vec::new())?;
-                        }
-                        self.body(module, &mut catch.body, params)?;
-                    }
-                    if let Some(finally) = finally {
-                        self.body(module, finally, params)?;
-                    }
-                }
-                StmtKind::Switch {
-                    cases, fallback, ..
-                } => {
-                    for case in cases {
-                        self.body(module, &mut case.body, params)?;
-                    }
-                    self.body(module, fallback, params)?;
-                }
-                _ => {}
-            }
+        walk::statements_mut(
+            &mut BodyResolver {
+                resolver: self,
+                module,
+                params,
+            },
+            body,
+        )
+    }
+}
+
+struct BodyResolver<'a, 'b, 'c> {
+    resolver: &'a Resolver<'b, 'c>,
+    module: usize,
+    params: &'a [Name],
+}
+
+impl walk::VisitMut for BodyResolver<'_, '_, '_> {
+    type Error = Diagnostic;
+
+    fn statement(&mut self, stmt: &mut Stmt) -> Result<(), Diagnostic> {
+        if let StmtKind::Declare(decl) = &mut stmt.kind {
+            self.resolver.declaration(self.module, decl, self.params)?;
         }
-        Ok(())
+        walk::statement_mut(self, stmt)
+    }
+
+    fn catch(&mut self, catch: &mut xb_syntax::Catch) -> Result<(), Diagnostic> {
+        if let Some(ty) = &mut catch.ty {
+            self.resolver
+                .ty(self.module, ty, self.params, &mut Vec::new())?;
+        }
+        walk::statements_mut(self, &mut catch.body)
     }
 }
 

@@ -5,6 +5,7 @@ mod flow;
 mod format;
 mod generics;
 mod optional;
+mod overload;
 
 pub use xb_abi::{
     EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, STREAM_YIELDED, VALUE_ERROR,
@@ -14,7 +15,10 @@ mod project;
 mod standard;
 mod testing;
 pub use testing::{Assertion, AssertionComparison};
+#[cfg(test)]
+mod regression;
 mod types;
+mod walk;
 
 use project::World;
 pub use project::{
@@ -1251,101 +1255,70 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Ok(builtin);
                 }
             }
-            let mut candidates = self
-                .world
-                .candidates(self.module, module, name)?
-                .filter(|function| {
-                    (function.required..=function.ast.params.len()).contains(&args.len())
-                })
-                .peekable();
+            let mut candidates =
+                self.world
+                    .candidates(self.module, module, name)?
+                    .filter(|function| {
+                        (function.required..=function.ast.params.len()).contains(&args.len())
+                    });
             let Some(first) = candidates.next() else {
                 return Err(Diagnostic {
                     span,
                     message: "引数の個数に一致する関数がありません".into(),
                 });
             };
-            let check = |function: &project::DeclaredFunction<'_>| {
-                let inferred = if let Some(types) = &explicit {
-                    types.clone()
-                } else if function.ast.type_params.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut slots = vec![None; function.ast.type_params.len()];
-                    for (parameter, arg) in function.ast.params.iter().zip(args) {
-                        let value = self.expression(arg, false, None)?;
-                        if !generics::fill(&parameter.ty, &value.ty, &mut slots) {
-                            return Err(Diagnostic {
-                                span: arg.span,
-                                message: "型引数の推論が一致しません".into(),
-                            });
+            let resolved = overload::resolve(
+                std::iter::once(first).chain(candidates),
+                |function| {
+                    let inferred = if let Some(types) = &explicit {
+                        types.clone()
+                    } else if function.ast.type_params.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut slots = vec![None; function.ast.type_params.len()];
+                        for (parameter, arg) in function.ast.params.iter().zip(args) {
+                            let value = self.expression(arg, false, None)?;
+                            if !generics::fill(&parameter.ty, &value.ty, &mut slots) {
+                                return Err(Diagnostic {
+                                    span: arg.span,
+                                    message: "型引数の推論が一致しません".into(),
+                                });
+                            }
                         }
-                    }
-                    slots
-                        .into_iter()
-                        .collect::<Option<Vec<_>>>()
-                        .ok_or_else(|| Diagnostic {
+                        slots
+                            .into_iter()
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(|| Diagnostic {
+                                span,
+                                message: "型引数を推論できません".into(),
+                            })?
+                    };
+                    if inferred.len() != function.ast.type_params.len() {
+                        return Err(Diagnostic {
                             span,
-                            message: "型引数を推論できません".into(),
-                        })?
-                };
-                if inferred.len() != function.ast.type_params.len() {
-                    return Err(Diagnostic {
-                        span,
-                        message: "型引数の個数が不正です".into(),
-                    });
-                }
-                let mut values = Vec::with_capacity(args.len());
-                let mut converted = Vec::with_capacity(args.len());
-                for (parameter, arg) in function.ast.params.iter().zip(args) {
-                    let ty = generics::substitute(&parameter.ty, &inferred);
-                    generics::validate(&ty, arg.span)?;
-                    let mut value = self.expression(arg, false, Some(&ty))?;
-                    converted.push(value.ty != ty);
-                    promote(&mut value, &ty);
-                    require_type(&value, &ty)?;
-                    values.push(value);
-                }
-                Ok::<_, Diagnostic>((values, converted, inferred))
-            };
-            let (function, arguments, inferred) = if candidates.peek().is_none() {
-                let (values, _, inferred) = check(first)?;
-                (first, values, inferred)
-            } else {
-                let mut matching: Vec<_> = std::iter::once(first)
-                    .chain(candidates)
-                    .filter_map(|function| {
-                        check(function)
-                            .ok()
-                            .map(|(values, ranks, inferred)| (function, values, ranks, inferred))
-                    })
-                    .collect();
-                let mut best =
-                    matching
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, (function, _, ranks, _))| {
-                            !matching.iter().enumerate().any(
-                                |(other_index, (other, _, other_ranks, _))| {
-                                    other_index != *index
-                                        && preferred(
-                                            other_ranks,
-                                            other.ast.params.len(),
-                                            ranks,
-                                            function.ast.params.len(),
-                                        )
-                                },
-                            )
+                            message: "型引数の個数が不正です".into(),
                         });
-                let (index, _) = best.next().ok_or_else(|| Diagnostic {
+                    }
+                    let parameters = function
+                        .ast
+                        .params
+                        .iter()
+                        .map(|parameter| generics::substitute(&parameter.ty, &inferred));
+                    let arguments = self.check_arguments(args, parameters)?;
+                    Ok(overload::Match {
+                        candidate: (function, inferred),
+                        arguments,
+                        arity: function.ast.params.len(),
+                    })
+                },
+                || Diagnostic {
                     span,
                     message: "引数の型に一致する関数がありません".into(),
-                })?;
-                if best.next().is_some() {
-                    return Err(ambiguous(target.span));
-                }
-                let (function, arguments, _, inferred) = matching.swap_remove(index);
-                (function, arguments, inferred)
-            };
+                },
+                target.span,
+            )?;
+            let (function, inferred) = resolved.candidate;
+            let arguments = resolved.arguments.values;
             let result = generics::substitute(&function.result(), &inferred);
             generics::validate(&result, span)?;
             let id = if inferred.is_empty() {
@@ -1383,13 +1356,6 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             kind: HirExprKind::Call { callee, args },
         })
     }
-}
-
-fn preferred(lhs: &[bool], lhs_arity: usize, rhs: &[bool], rhs_arity: usize) -> bool {
-    if lhs == rhs {
-        return lhs_arity < rhs_arity;
-    }
-    lhs.iter().zip(rhs).all(|(&lhs, &rhs)| !lhs || rhs)
 }
 
 fn unknown(name: &Name) -> Diagnostic {
