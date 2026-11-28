@@ -14,7 +14,7 @@ prepare() {
     rustc --version
     # Do not preserve source mtimes: restored Cargo fingerprints must see fresh
     # workspace sources, even when a checkout is older than the cached build.
-    cp -R /source/Cargo.toml /source/Cargo.lock /source/crates /source/examples /source/scripts /source/tests .
+    cp -R /source/Cargo.toml /source/Cargo.lock /source/rust-toolchain.toml /source/compose.yaml /source/crates /source/examples /source/scripts /source/tests .
 }
 
 prepare_distribution() {
@@ -32,7 +32,12 @@ case "${1:-}" in
 esac
 
 if [ "${RUSTC_WRAPPER:-}" = /usr/local/bin/sccache ]; then
-    trap 'sccache --show-stats || true; sccache --stop-server >/dev/null || true' EXIT
+    trap 'if [ -n "${XBN_CI_TIMINGS:-}" ]; then
+        sccache --show-stats 2>&1 | tee "${XBN_CI_TIMINGS%/*}/sccache.txt" || true
+    else
+        sccache --show-stats || true
+    fi
+    sccache --stop-server >/dev/null || true' EXIT
 fi
 
 xbn_time 'Container preparation' sh /source/scripts/test-linux.sh prepare
