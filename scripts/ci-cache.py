@@ -106,8 +106,9 @@ def prune_candidates(entries, ref, protected, closed_refs, keep=2):
     return deletions
 
 
-def maintain(api, ref, protected, write):
+def maintain(api, ref, protected, write, observe=lambda event: None):
     before = api.caches()
+    observe({"before": totals(before), "write": write, "ref": ref})
     closed = set()
     if write:
         refs = {e["ref"] for e in before if family(e["key"]) and e["ref"] != ref}
@@ -124,7 +125,10 @@ def maintain(api, ref, protected, write):
             if error.code != 404:
                 raise
         deleted.append({"id": cache_id, "reason": reason})
-    return {"before": totals(before), "after": totals(api.caches()) if deleted else totals(before),
+        observe({"deleted": deleted[-1]})
+    after = totals(api.caches()) if deleted else totals(before)
+    observe({"after": after})
+    return {"before": totals(before), "after": after,
             "deleted": deleted, "write": write, "ref": ref}
 
 
@@ -192,9 +196,8 @@ def main():
     else:
         try:
             result = maintain(GitHub(os.environ["GITHUB_REPOSITORY"]), args.ref,
-                              set(args.protected), args.write)
-            # Keep evidence in the job log as well as the runner-local metrics.
-            print(json.dumps(result, indent=2))
+                              set(args.protected), args.write,
+                              lambda event: print(json.dumps(event, indent=2), flush=True))
         except (OSError, ValueError, KeyError) as error:
             # Cache telemetry/cleanup must not hide a successful or failed test result.
             print(f"::warning::Cache maintenance unavailable: {error}", file=sys.stderr)

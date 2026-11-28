@@ -127,6 +127,20 @@ class CachePolicyTest(unittest.TestCase):
             self.assertEqual(len(api.caches()), 101)
             self.assertEqual(requests.call_count, 2)
 
+    def test_partial_cleanup_failure_keeps_inventory_and_completed_deletions(self):
+        entries = [self.entry(i) for i in range(1, 5)]
+        events = []
+        class PartlyAvailable:
+            def caches(self):
+                return entries
+            def request(self, path, method="GET"):
+                if path.endswith("/1"):
+                    raise urllib.error.URLError("connection lost after first deletion")
+        with self.assertRaises(urllib.error.URLError):
+            CACHE.maintain(PartlyAvailable(), "refs/heads/main", {entries[-1]["key"]}, True, events.append)
+        self.assertEqual(events[0]["before"]["entries"], entries)
+        self.assertEqual(events[1], {"deleted": {"id": 2, "reason": "generation limit"}})
+
     def test_inventory_failures_are_observations_and_do_not_fail_verification(self):
         with tempfile.TemporaryDirectory() as directory:
             metrics = Path(directory) / "metrics"
