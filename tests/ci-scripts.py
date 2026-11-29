@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -167,6 +168,249 @@ class CachePolicyTest(unittest.TestCase):
                 CACHE.summary(metrics)
             self.assertIn("**prefix**", output.getvalue())
             self.assertIn("sccache hits: 258; misses: 12", output.getvalue())
+
+
+class NativeCachePolicyTest(unittest.TestCase):
+    TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"))
+
+    def test_native_compatibility_and_restore_states(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Cargo.toml", "rust-toolchain.toml"):
+                shutil.copyfile(ROOT / name, root / name)
+            manifest = (root / "Cargo.toml").read_text()
+            for system, arch in self.TARGETS:
+                with self.subTest(system=system, arch=arch):
+                    (root / "Cargo.toml").write_text(manifest)
+                    original = CACHE.native_identities(root, system, arch, "sdk/compiler-one", "a" * 40)
+                    for name, content in (
+                        ("Cargo.toml", re.sub(r'(?m)^version = "[^"]+"', 'version = "9.9.9"', manifest, count=1)),
+                        ("Cargo.lock", "different dependency resolution"),
+                        ("source.rs", "changed source"),
+                        ("crates/xbn/Cargo.toml", '[dependencies]\nnew-package = "1.0"'),
+                    ):
+                        path = root / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(content)
+                        changed = CACHE.native_identities(root, system, arch, "sdk/compiler-one", "b" * 40)
+                        for kind in ("rust", "smoke"):
+                            primary = changed[f"{kind}-key"]
+                            self.assertEqual(original[f"{kind}-prefix"], changed[f"{kind}-prefix"], name)
+                            self.assertEqual(CACHE.restore_result(primary, primary), "exact")
+                            self.assertEqual(CACHE.restore_result(primary, original[f"{kind}-key"]), "prefix")
+                            self.assertEqual(CACHE.restore_result(primary, ""), "cold")
+                            self.assertTrue(original[f"{kind}-key"].startswith(changed[f"{kind}-prefix"]))
+                    self.assertEqual(changed, CACHE.native_identities(root, system, arch, "sdk/compiler-one", "b" * 40))
+                    self.assertNotEqual(changed["rust-prefix"], CACHE.native_identities(root, system, arch, "sdk/compiler-two", "b" * 40)["rust-prefix"])
+                    for name in ("Cargo.toml", "rust-toolchain.toml"):
+                        path = root / name
+                        saved = path.read_text()
+                        path.write_text(saved.replace('lto = "thin"', 'lto = "fat"') if name == "Cargo.toml" else saved + "\n# different toolchain\n")
+                        self.assertNotEqual(changed["smoke-prefix"], CACHE.native_identities(root, system, arch, "sdk/compiler-one", "b" * 40)["smoke-prefix"])
+                        path.write_text(saved)
+                    with patch.dict(os.environ, RUSTFLAGS="-C opt-level=1"):
+                        self.assertNotEqual(changed["smoke-prefix"], CACHE.native_identities(root, system, arch, "sdk/compiler-one", "b" * 40)["smoke-prefix"])
+
+    def test_invalid_native_identities(self):
+        for system, arch, environment, commit in (
+            ("windows", "arm64", "msvc", "a" * 40),
+            ("macos", "amd64", "sdk", "a" * 40),
+            ("macos", "arm64", "", "a" * 40),
+            ("macos", "arm64", "sdk", "not-a-commit"),
+        ):
+            with self.subTest(system=system, arch=arch, environment=environment, commit=commit):
+                with self.assertRaises(ValueError):
+                    CACHE.native_identities(ROOT, system, arch, environment, commit)
+
+    def test_retention_is_scoped_to_os_cpu_kind_and_ref(self):
+        entries = []
+        for system, arch in self.TARGETS:
+            for kind in ("rust", "smoke"):
+                for generation in range(1, 5):
+                    entry = CachePolicyTest.entry(len(entries) + 1)
+                    entry["key"] = f"{system}-{kind}-v1-{arch}-release-track-allocations-{generation}"
+                    entries.append(entry)
+        entries += [CachePolicyTest.entry(100),
+                    dict(entries[0], id=101, ref="refs/heads/other"),
+                    dict(entries[0], id=102, ref="refs/pull/10/merge"),
+                    dict(entries[8], id=103, ref="refs/pull/10/merge"),
+                    dict(entries[16], id=104, ref="refs/pull/10/merge")]
+
+        class Inventory:
+            def __init__(self):
+                self.entries = entries[:]
+                self.deleted = []
+                self.pull_queries = []
+            def caches(self):
+                return self.entries
+            def request(self, path, method="GET"):
+                if path.startswith("pulls/"):
+                    self.pull_queries.append(path)
+                    return {"state": "closed"}
+                self.assert_delete(path, method)
+            def assert_delete(self, path, method):
+                if method != "DELETE":
+                    raise AssertionError(method)
+                cache_id = int(path.rsplit("/", 1)[-1])
+                self.deleted.append(cache_id)
+                self.entries = [e for e in self.entries if e["id"] != cache_id]
+
+        for offset, (system, arch) in enumerate(self.TARGETS):
+            for kind_offset in (0, 4):
+                with self.subTest(system=system, arch=arch, kind=kind_offset):
+                    current = entries[offset * 8 + kind_offset + 3]
+                    api = Inventory()
+                    result = CACHE.maintain(api, "refs/heads/main", {current["key"]}, True)
+                    expected = {e["id"] for e in entries[offset * 8 + kind_offset:offset * 8 + kind_offset + 2]}
+                    expected.update(e["id"] for e in entries if e["ref"] == "refs/pull/10/merge" and CACHE.family(e["key"]) == CACHE.family(current["key"]))
+                    self.assertEqual(set(api.deleted), expected)
+                    self.assertTrue(all(CACHE.family(e["key"]) == CACHE.family(current["key"]) for e in result["before"]["entries"]))
+                    self.assertIn(current, api.entries)
+                    # An unpublished snapshot must not prune current-branch generations.
+                    api = Inventory()
+                    CACHE.maintain(api, "refs/heads/main", {current["key"] + "-missing"}, True)
+                    self.assertTrue(all(e["ref"] != "refs/heads/main" for e in entries if e["id"] in api.deleted))
+                    api = Inventory()
+                    CACHE.maintain(api, "refs/heads/main", {current["key"]}, False)
+                    self.assertEqual(api.deleted, [])
+                    self.assertEqual(api.pull_queries, [])
+
+    def test_inventory_queries_only_requested_os(self):
+        for system, _ in self.TARGETS:
+            api = CACHE.GitHub("owner/repo", system)
+            with patch.object(api, "request", return_value={"actions_caches": []}) as request:
+                api.caches()
+                self.assertEqual(request.call_args.kwargs["key"], f"{system}-")
+
+    def test_phase_measurement_failures_preserve_command_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            metrics = Path(directory)
+            blocked = metrics / "not-a-directory"
+            blocked.write_text("blocked")
+            for destination in (metrics, blocked):
+                for status in (0, 23):
+                    with self.subTest(destination=destination, status=status):
+                        result = subprocess.run([
+                            sys.executable, str(ROOT / "scripts/ci-cache.py"), "run",
+                            "--metrics", str(destination), "--phase", "native probe", "--",
+                            sys.executable, "-c", f"import sys; sys.exit({status})",
+                        ], capture_output=True, text=True)
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        if destination == blocked:
+                            self.assertIn("::warning::Phase timing unavailable", result.stderr)
+            rows = (metrics / "phases.tsv").read_text().splitlines()
+            self.assertEqual([int(row.split("\t")[2]) for row in rows], [0, 23])
+
+    def test_measurements_and_summary_failures_are_nonfatal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            metrics = Path(directory)
+            cache = metrics / "cache"
+            cache.mkdir()
+            (cache / "artifact").write_bytes(b"a" * 2048)
+            def fake_sccache(command, **kwargs):
+                if command[1] == "--show-stats":
+                    kwargs["stdout"].write("Cache hits 7\nCache misses 3\n")
+                return subprocess.CompletedProcess(command, 0)
+            with patch.object(CACHE.subprocess, "run", side_effect=fake_sccache) as calls:
+                CACHE.measure(metrics, [cache])
+                self.assertEqual([c.args[0][1] for c in calls.call_args_list], ["--show-stats", "--stop-server"])
+            self.assertIn(f"2\t{cache}", (metrics / "cache-kib.tsv").read_text())
+            blocked = metrics / "blocked"
+            blocked.write_text("cannot write metrics here")
+            with patch.object(CACHE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as calls:
+                with self.assertRaises(OSError):
+                    CACHE.measure(blocked, [cache])
+                self.assertEqual(calls.call_args.args[0], ["sccache", "--stop-server"])
+            output = io.StringIO()
+            inventory = {"before": {"count": 3, "bytes": 300}, "after": {"count": 2, "bytes": 200}, "deleted": [{"id": 1}], "write": True}
+            (metrics / "cache-inventory.json").write_text(json.dumps(inventory))
+            with patch.dict(os.environ, RUST_KEY="new", RUST_MATCH="new", SMOKE_KEY="new", SMOKE_MATCH=""), contextlib.redirect_stdout(output):
+                CACHE.summary(metrics)
+            for expected in ("**exact**", "**cold**", "Save key: `new`", "Restored key: `new`", "hits: 7; misses: 3", "| before | 3 | 300 |", "| after | 2 | 200 |"):
+                self.assertIn(expected, output.getvalue())
+            for failure in (OSError("sccache unavailable"), subprocess.CalledProcessError(7, "sccache")):
+                with patch("sys.argv", ["ci-cache.py", "measure", "--metrics", str(metrics), str(cache)]), patch.object(CACHE.subprocess, "run", side_effect=[failure, subprocess.CompletedProcess([], 0)]) as calls, contextlib.redirect_stderr(io.StringIO()):
+                    CACHE.main()
+                    self.assertEqual(calls.call_count, 2)
+                    self.assertEqual(calls.call_args.args[0], ["sccache", "--stop-server"])
+            for command in ("measure", "summary"):
+                with patch("sys.argv", ["ci-cache.py", command, "--metrics", str(metrics), *([str(cache)] if command == "measure" else [])]), patch.object(CACHE.subprocess, "run", side_effect=OSError("sccache unavailable")), contextlib.redirect_stderr(io.StringIO()):
+                    if command == "summary":
+                        (metrics / "phases.tsv").write_text("malformed timing")
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        CACHE.main()
+
+
+class NativeWorkflowTest(unittest.TestCase):
+    def test_native_cache_lifecycle_and_verification(self):
+        for system in ("macos", "windows"):
+            with self.subTest(system=system):
+                source = (ROOT / f".github/workflows/{system}.yml").read_text()
+                self.assertIn("  workflow_dispatch:\n    inputs:\n      restore-cache:", source)
+                self.assertNotRegex(source, r"(?m)^  (push|pull_request):")
+                self.assertIn("actions: write", source)
+                self.assertIn("SCCACHE_CACHE_SIZE: 1G", source)
+                self.assertIn("CACHE_WRITE: ${{ inputs.restore-cache }}", source)
+                steps = re.split(r"(?m)^      - ", source)[1:]
+                restores = [s for s in steps if "uses: actions/cache/restore@" in s]
+                saves = [s for s in steps if "uses: actions/cache/save@" in s]
+                self.assertEqual(len(restores), 2)
+                self.assertEqual(len(saves), 2)
+                self.assertNotIn("uses: actions/cache@", source)
+                for step in restores:
+                    self.assertIn("if: inputs.restore-cache", step)
+                    self.assertRegex(step, r"restore-keys: \|\n            \$\{\{ steps.cache-identity.outputs\.(rust|smoke)-prefix \}\}")
+                for step in saves:
+                    self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
+                    self.assertIn("outputs.cache-hit != 'true'", step)
+                maintenance = next(s for s in steps if "ci-cache.py maintain" in s)
+                self.assertIn(f"maintain --os {system}", maintenance)
+                for token in ("CACHE_WRITE", "VERIFICATION_STATUS", "success", "--write", "--protected", "RUST_KEY", "SMOKE_KEY"):
+                    self.assertIn(token, maintenance)
+                for operation in ("ci-cache.py maintain", "ci-cache.py measure", "ci-cache.py summary"):
+                    step = next(s for s in steps if operation in s)
+                    self.assertIn("if: always()", step)
+                    self.assertIn("continue-on-error: true", step)
+                summary = next(s for s in steps if "ci-cache.py summary" in s)
+                for token in ("RUST_MATCH", "RUST_KEY", "SMOKE_MATCH", "SMOKE_KEY", "GITHUB_STEP_SUMMARY"):
+                    self.assertIn(token, summary)
+                last_restore = max(i for i, s in enumerate(steps) if "uses: actions/cache/restore@" in s)
+                first_save = min(i for i, s in enumerate(steps) if "uses: actions/cache/save@" in s)
+                verify = "\n".join(steps[last_restore + 1:first_save])
+                self.assertIn("cargo test --workspace --locked", verify)
+                self.assertIn("--phase 'Distribution build'", verify)
+                self.assertIn("--phase 'Distribution verification'", verify)
+                if system == "macos":
+                    self.assertIn("sh tests/smoke.sh", verify)
+                    self.assertIn("XBN_SMOKE_TARGET_DIR=%s/xbn-smoke-target", source)
+                    self.assertIn("--show-sdk-build-version", source)
+                    self.assertIn("arch: arm64", source)
+                    self.assertIn("arch: x86_64", source)
+                else:
+                    mingw = next(s for s in steps if "uses: msys2/setup-msys2@" in s)
+                    self.assertIn("cache: ${{ inputs.restore-cache }}", mingw)
+                    self.assertIn('--target-dir "$env:XBN_SMOKE_TARGET_DIR"', verify)
+                    self.assertIn("--features xb-runtime/track-allocations", verify)
+                    self.assertIn('$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe', verify)
+                    self.assertIn('VCToolsVersion.default.txt', source)
+                    self.assertIn('gcc.exe" --version', source)
+                    self.assertIn('ld.lld.exe" --version', source)
+                    # The distribution must retain its independent default target directory.
+                    distribution = next(s for s in steps if "scripts/build-windows-standalone.py" in s)
+                    self.assertNotIn("CARGO_TARGET_DIR", distribution)
+                    self.assertIn("$env:Path =", verify)
+                    self.assertIn("Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME", verify)
+
+    def test_linux_write_and_fork_policy_is_preserved(self):
+        source = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", source)
+        self.assertIn("github.event_name != 'workflow_dispatch' || inputs.restore-cache", source)
+        for step in re.split(r"(?m)^      - ", source)[1:]:
+            if "uses: actions/cache/save@" in step:
+                self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
+            if "ci-cache.py maintain" in step:
+                self.assertIn('[ "$CACHE_WRITE" = true ]', step)
+                self.assertIn("= success", step)
 
 
 class CiScriptsTest(unittest.TestCase):

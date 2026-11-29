@@ -14,7 +14,7 @@ prepare() {
     rustc --version
     # Do not preserve source mtimes: restored Cargo fingerprints must see fresh
     # workspace sources, even when a checkout is older than the cached build.
-    cp -R /source/Cargo.toml /source/Cargo.lock /source/rust-toolchain.toml /source/compose.yaml /source/crates /source/examples /source/scripts /source/tests .
+    cp -R /source/.github /source/Cargo.toml /source/Cargo.lock /source/rust-toolchain.toml /source/compose.yaml /source/crates /source/examples /source/scripts /source/tests .
 }
 
 prepare_distribution() {
