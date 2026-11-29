@@ -2,7 +2,29 @@
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチーフにした、静的型付けのコンパイル型プログラミング言語です。`if ... endif` や `for ... next` でブロックを記述し、ネイティブコードにコンパイルします。Python のように、実行時のエラーを型ごとに捕捉し、`finally` で後処理できます。
 
-**現在は v0.1.* のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+**現在は `v0.1` のベータ版です。** 正式版に向けて、言語仕様や標準ライブラリ、CLI は変更されることがあります。
+
+## ドキュメント
+
+#### 仕様
+- [言語仕様](docs/XBN-LANGUAGE-SPEC.md)
+- [組み込み関数・標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md)
+
+#### リファレンス
+- [組み込み関数・標準ライブラリ リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
+- [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
+
+#### XBNサンプルソースコード
+- [サンプル一覧と実行方法](examples/README.md)
+
+#### 構文ハイライト
+- [VS Code 向けの構文ハイライト](tools/vscode-xbn/README.md)
+- [Zed 向けの構文ハイライト](tools/zed-xbn/README.md)
+- [Vim 向けの構文ハイライト](tools/vim-xbn/README.md)
+
+#### 設計書
+- [処理系実装設計書 v0.1](docs/XBN-DESIGN-0-1.md)
+- [v0.2 の設計案](docs/XBN-DESIGN-0-2.md)
 
 ## CLI の使い方
 
@@ -65,13 +87,3 @@ endfunc
 - **言語機能**: 実行は同期・単一スレッドです。非同期処理、FFI、ラムダ式・クロージャ、ユーザー定義の例外型は未実装です。
 - **メモリ管理**: 参照カウントを使います。循環参照の自動回収は未実装です。
 - **グラフィックスと音声**: 描画、スプライト、サウンドのモジュールは未実装です。
-
-## ドキュメントとサンプル
-
-- [VS Code 向けの構文ハイライト](tools/vscode-xbn/README.md)
-- [Zed 向けの構文ハイライト](tools/zed-xbn/README.md)
-- [Vim 向けの構文ハイライト](tools/vim-xbn/README.md)
-- [言語仕様](docs/XBN-LANGUAGE-SPEC.md) · [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
-- [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md) · [関数リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
-- [処理系実装設計書](docs/XBN-DESIGN-0-1.md) · [v0.2.0 の設計案](docs/XBN-DESIGN-0-2.md)
-- [サンプル一覧と実行方法](examples/README.md)
