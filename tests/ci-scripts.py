@@ -431,6 +431,9 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertNotIn("CARGO_TARGET_DIR", distribution)
                     self.assertIn("$env:Path =", verify)
                     self.assertIn("Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME", verify)
+                    for label in ("Run native smoke tests", "Test standalone compiler without development tools on PATH"):
+                        smoke_step = next(s for s in steps if s.startswith("name: " + label + "\n"))
+                        self.assertIn("timeout-minutes: 6", smoke_step)
 
     def test_linux_write_and_fork_policy_is_preserved(self):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
