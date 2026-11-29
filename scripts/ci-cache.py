@@ -290,7 +290,7 @@ def main():
     elif args.command == "run":
         command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         if not command:
-            parser.error("run requires a command after --")
+            parser.error("run requires a command")
         return run_phase(args.metrics, args.phase, command)
     elif args.command == "measure":
         try:
