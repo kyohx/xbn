@@ -131,7 +131,7 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 
 [Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64 / x86-64、Windows x86-64 です。スモーク用のビルド先は、ワークスペースのテストや単体配布用ビルドから分離します。
 
-復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。保存キーの末尾にコミット識別子を付け、同じコミットでは完全一致、変更後は共通の接頭辞で復元します。
+復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。sccache の版には、両ワークフローの `SCCACHE_VERSION` を使います。保存キーの末尾にコミット識別子を付け、同じコミットでは完全一致、変更後は共通の接頭辞で復元します。
 
 macOS はランナーイメージの版、Rust コンパイラの識別情報、SDK のビルド番号、Clang の版、配置先の最低 OS バージョンを条件に加えます。Windows はランナーイメージの版、Rust コンパイラの識別情報、MSVC ツールセット、MinGW-w64 GCC、LLD の版を使います。macOS と Windows では、これらの条件を省いた接頭辞への復元は行いません。
 

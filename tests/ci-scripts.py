@@ -173,6 +173,35 @@ class CachePolicyTest(unittest.TestCase):
 class NativeCachePolicyTest(unittest.TestCase):
     TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"))
 
+    def test_sccache_upgrade_changes_native_restore_prefixes(self):
+        for system, arch in self.TARGETS:
+            with self.subTest(system=system, arch=arch):
+                with patch.dict(os.environ, SCCACHE_VERSION="v0.20.0"):
+                    original = CACHE.native_identities(ROOT, system, arch, "same-sdk", "a" * 40)
+                    linux = CACHE.identities(ROOT, "arm64", "same-image", "a" * 40)
+                with patch.dict(os.environ, SCCACHE_VERSION="v0.21.0"):
+                    upgraded = CACHE.native_identities(ROOT, system, arch, "same-sdk", "a" * 40)
+                    next_commit = CACHE.native_identities(ROOT, system, arch, "same-sdk", "b" * 40)
+                    self.assertEqual(linux, CACHE.identities(ROOT, "arm64", "same-image", "a" * 40))
+                for kind in ("rust", "smoke"):
+                    prefix, key = f"{kind}-prefix", f"{kind}-key"
+                    self.assertNotEqual(original[prefix], upgraded[prefix])
+                    self.assertNotEqual(original[key], upgraded[key])
+                    self.assertFalse(original[key].startswith(upgraded[prefix]))
+                    self.assertEqual(CACHE.family(original[key]), CACHE.family(upgraded[key]))
+                    self.assertEqual(upgraded[prefix], next_commit[prefix])
+                    self.assertNotEqual(upgraded[key], next_commit[key])
+
+    def test_missing_sccache_version_uses_empty_identity(self):
+        for system, arch in self.TARGETS:
+            with self.subTest(system=system, arch=arch), patch.dict(os.environ):
+                os.environ.pop("SCCACHE_VERSION", None)
+                missing = CACHE.native_identities(ROOT, system, arch, "same-sdk", "a" * 40)
+                os.environ["SCCACHE_VERSION"] = ""
+                self.assertEqual(missing, CACHE.native_identities(ROOT, system, arch, "same-sdk", "a" * 40))
+                os.environ["SCCACHE_VERSION"] = "v0.20.0"
+                self.assertNotEqual(missing, CACHE.native_identities(ROOT, system, arch, "same-sdk", "a" * 40))
+
     def test_native_compatibility_and_restore_states(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -350,6 +379,8 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.assertNotRegex(source, r"(?m)^  (push|pull_request):")
                 self.assertIn("actions: write", source)
                 self.assertIn("SCCACHE_CACHE_SIZE: 1G", source)
+                self.assertRegex(source, r"(?m)^      SCCACHE_VERSION: v\S+$")
+                self.assertIn("version: ${{ env.SCCACHE_VERSION }}", source)
                 self.assertIn("CACHE_WRITE: ${{ inputs.restore-cache }}", source)
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]

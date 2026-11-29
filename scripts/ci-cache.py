@@ -61,7 +61,7 @@ def native_identities(root, system, arch, environment, commit):
     profiles = tomllib.loads((root / "Cargo.toml").read_text()).get("profile", {})
     inputs = [environment, targets[system, arch],
               (root / "rust-toolchain.toml").read_text(), profiles,
-              "release", "xb-runtime/track-allocations", "sccache-0.20.0",
+              "release", "xb-runtime/track-allocations", os.environ.get("SCCACHE_VERSION", ""),
               {name: os.environ.get(name, "") for name in (
                   "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET",
                   "MACOSX_DEPLOYMENT_TARGET", "CC", "CXX", "CFLAGS", "LDFLAGS")}]
