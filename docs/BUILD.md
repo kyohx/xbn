@@ -153,7 +153,7 @@ HTTP/TLS はローカルの試験サーバーを使います。実行ごとに C
 単体配布版を開発ツールなしで検証する場合は、PATH を制限する前に Python の絶対パスを取得し、`-Python` に渡します。Windows CI はこの条件で同じテストを実行します。CI の実行には事前承認が必要です。
 
 ```powershell
-$python = (Get-Command python -CommandType Application).Source
+$python = ./tests/resolve-python.ps1
 $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
 Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
 ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $python

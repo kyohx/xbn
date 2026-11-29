@@ -7,7 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $compiler = (Resolve-Path -LiteralPath $Xbn).Path
-$pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop).Source
+& (Join-Path $PSScriptRoot 'windows-tools-test.ps1')
+$pythonCommand = & (Join-Path $PSScriptRoot 'resolve-python.ps1') -Command $Python
 $runner = Join-Path $PSScriptRoot 'stdlib-smoke.py'
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) "xbn TLS $([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $temp | Out-Null

@@ -34,7 +34,7 @@ jobs:
         run: |
           "SCCACHE_DIR=$env:RUNNER_TEMP/xbn-ci-cache/sccache" >> $env:GITHUB_ENV
           "XBN_SMOKE_TARGET_DIR=$env:RUNNER_TEMP/xbn-smoke-target" >> $env:GITHUB_ENV
-          "XBN_SMOKE_PYTHON=$((Get-Command python -CommandType Application).Source)" >> $env:GITHUB_ENV
+          "XBN_SMOKE_PYTHON=$(./tests/resolve-python.ps1)" >> $env:GITHUB_ENV
       - name: Set up MinGW-w64 for the bundled runtime
         id: mingw
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
