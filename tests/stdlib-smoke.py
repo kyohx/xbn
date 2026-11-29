@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Run shared standard-library fixtures with binary I/O and bounded subprocesses."""
+
+import argparse
+from contextlib import contextmanager
+import datetime
+import os
+from pathlib import Path
+import re
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests/fixtures/smoke"
+STDLIB = FIXTURES / "m9"
+
+
+def spawn(command, **kwargs):
+    options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    return subprocess.Popen([str(arg) for arg in command], **options, **kwargs)
+
+
+def stop_tree(process, *, primary_error=None):
+    try:
+        if os.name == "nt":
+            # Use an absolute OS tool path: standalone tests remove tools from PATH.
+            taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+        if primary_error is None:
+            raise
+        primary_error.add_note(f"Process cleanup failed: {cleanup_error}")
+
+
+def run(command, *, stdin=b"", stdout=b"", stderr=b"", status=0, env=None, timeout=60):
+    environment = os.environ.copy()
+    if env:
+        for name, value in env.items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = value
+    process = spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
+    try:
+        actual_out, actual_err = process.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        failure = AssertionError()
+        actual_out, actual_err = error.output or b"", error.stderr or b""
+        stop_tree(process, primary_error=failure)
+        try:
+            actual_out, actual_err = process.communicate(timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+            actual_out = getattr(cleanup_error, "output", None) or actual_out
+            actual_err = getattr(cleanup_error, "stderr", None) or actual_err
+            failure.add_note(f"Process output collection failed: {cleanup_error}")
+        failure.args = (f"Timed out after {timeout}s: {command}\nstdout={actual_out!r}\nstderr={actual_err!r}",)
+        raise failure from error
+    except BaseException as error:
+        stop_tree(process, primary_error=error)
+        raise
+    if process.returncode != status or (stdout is not None and actual_out != stdout) or actual_err != stderr:
+        raise AssertionError(f"Command: {command}\nstatus={process.returncode}, expected={status}"
+                             f"\nstdout={actual_out!r}, expected={stdout!r}\nstderr={actual_err!r}, expected={stderr!r}")
+    return actual_out
+
+
+@contextmanager
+def http_server(work, cert, key):
+    ports = work / "ports"
+    log = work / "http-server.log"
+    with log.open("wb") as output:
+        process = spawn([sys.executable, STDLIB / "http-server.py", ports, cert, key],
+                        stdout=output, stderr=subprocess.STDOUT)
+        primary_error = None
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                if process.poll() is not None:
+                    raise AssertionError(f"HTTP server exited: {log.read_text(encoding='utf-8', errors='replace')}")
+                if ports.exists():
+                    values = ports.read_text(encoding="utf-8").split()
+                    if len(values) == 2:
+                        http, tls = map(int, values)
+                        break
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"HTTP server readiness timed out: {log.read_text(encoding='utf-8', errors='replace')}")
+                time.sleep(0.05)
+            yield f"http://127.0.0.1:{http}", f"https://localhost:{tls}", f"https://127.0.0.1:{tls}"
+        except BaseException as error:
+            primary_error = error
+            raise
+        finally:
+            if process.poll() is None:
+                stop_tree(process, primary_error=primary_error)
+
+
+def fixture(xbn, path, *args, **kwargs):
+    print(f"  {path.name}", flush=True)
+    return run([xbn, "run", path, "--", *args], **kwargs)
+
+
+def windows_native(xbn, work):
+    import tomllib
+
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    run([xbn, "--version"], stdout=f"XBN v{version}\n".encode())
+    hello = work / "hello sample.xbn"
+    hello.write_bytes((ROOT / "examples/hello.xbn").read_bytes())
+    run([xbn, "build", "--emit=obj", hello])
+    if struct.unpack_from("<H", hello.with_suffix(".obj").read_bytes())[0] != 0x8664:
+        raise AssertionError("Expected an x86-64 COFF object")
+    executable = hello.with_suffix(".exe")
+    run([xbn, "build", hello])
+    run([executable], stdout=b"30\n")
+    run([xbn, "build", hello, "-o", executable])
+    run([executable], stdout=b"30\n")
+    fixture(xbn, FIXTURES / "windows/native.xbn", "two words", stdout=b"9 80 99\ncaught\ntwo words\n")
+    fixture(xbn, FIXTURES / "m8/exit.xbn", status=23, stdout=b"inner\nouter\n")
+    source = work / "with input.txt"
+    source.write_bytes(b"with test\r\n")
+    fixture(xbn, FIXTURES / "m8/with.xbn", source, status=23, stdout=b"closed on exit\n")
+    source.write_bytes(b"ABCDEFGHIJ")
+    fixture(xbn, FIXTURES / "m8/stream.xbn", source, status=23,
+            stdout=b"lazy file error\ncleanup error\nclosed on exit\n")
+    summary = run([xbn, "test", "--quiet", FIXTURES], stdout=None, timeout=180)
+    if not re.fullmatch(rb"[1-9][0-9]* passed, 0 failed, 0 errors\n", summary):
+        raise AssertionError(f"Unexpected test summary: {summary!r}")
+
+
+def standard_library(xbn, work, http, tls, wrong_host):
+    fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
+    for data in [b"\r\nhello\r\nfinal", b"\nhello\nfinal"]:
+        fixture(xbn, STDLIB / "console.xbn", stdin=data, stdout=b"prompt>\nhello\nfinal\nnull\nEOF\n")
+    fixture(xbn, STDLIB / "console-invalid-utf8.xbn", stdin=b"\xff\nvalid\n", stdout=b"invalid UTF-8\nvalid\n")
+    (work / "bulk").write_bytes(b"i" * 262144)
+    fixture(xbn, STDLIB / "files-process-portable.xbn", work, sys.executable, STDLIB / "process-helper.py")
+    expected = (STDLIB / "datetime-json-regex.out").read_bytes()
+    utc = datetime.datetime(2026, 12, 1, 10, 30, tzinfo=datetime.timezone.utc)
+    local = datetime.datetime(2026, 12, 1, 10, 30).astimezone()
+    times = f"{utc.astimezone():%H:%M} {local.astimezone(datetime.timezone.utc):%H:%M}"
+    print(f"  local timezone: {local.tzname()} ({times})", flush=True)
+    fixture(xbn, STDLIB / "datetime-json-regex.xbn", stdout=expected.replace(b"19:30 01:30", times.encode()))
+    fixture(xbn, STDLIB / "net-loopback.xbn", stdout=(STDLIB / "net-loopback.out").read_bytes())
+    fixture(xbn, STDLIB / "http-untrusted.xbn", wrong_host + "/empty", stdout=b"untrusted\n")
+    fixture(xbn, STDLIB / "http-client.xbn", http, tls, stdout=(STDLIB / "http-client.out").read_bytes())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xbn", required=True, type=Path)
+    parser.add_argument("--tls-cert", required=True, type=Path)
+    parser.add_argument("--tls-key", required=True, type=Path)
+    parser.add_argument("--untrusted-only", action="store_true")
+    parser.add_argument("--windows-native", action="store_true")
+    args = parser.parse_args()
+    xbn = args.xbn.resolve(strict=True)
+    # Match the existing Linux fixture isolation without relying on host proxies.
+    for name in list(os.environ):
+        if name.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "SSL_CERT_DIR"}:
+            del os.environ[name]
+    with tempfile.TemporaryDirectory(prefix="xbn 日本語 smoke ") as directory:
+        work = Path(directory)
+        with http_server(work, args.tls_cert.resolve(), args.tls_key.resolve()) as urls:
+            if args.untrusted_only:
+                fixture(xbn, STDLIB / "http-untrusted.xbn", urls[1] + "/empty", stdout=b"untrusted\n")
+            else:
+                if args.windows_native:
+                    windows_native(xbn, work)
+                standard_library(xbn, work, *urls)
+    print("Standard library smoke tests passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

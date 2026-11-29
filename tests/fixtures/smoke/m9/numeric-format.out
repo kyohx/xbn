@@ -1,0 +1,17 @@
+1.0 2.5 8.0 4.0
+1.5 true
+-2 -1 1 -4 512 false
+8 -4 -1 9 5 5
+bad shift
+float case
+-3.0 3.0 5 4.0 true
+{3.14} 0007 FF 1010 12,345     あ 1.250e-1
+1
+2
+{1} 0002 3 い 😀
+[1.5, 2.5, 3.0] Point {x: 1.5, labels: ["a", "b"]}
+-42 -3 0.00125 false true true
+false true false true
+nonfinite
+overflow
+zero

@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Check smoke-runner failures and cleanup using real portable subprocesses."""
+
+import importlib.util
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+import os
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+
+SPEC = importlib.util.spec_from_file_location("stdlib_smoke", Path(__file__).with_name("stdlib-smoke.py"))
+SMOKE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SMOKE)
+WINDOWS_SPEC = importlib.util.spec_from_file_location("windows_smoke", Path(__file__).with_name("windows-smoke.py"))
+WINDOWS = importlib.util.module_from_spec(WINDOWS_SPEC)
+WINDOWS_SPEC.loader.exec_module(WINDOWS)
+
+
+class SmokeRunnerTest(unittest.TestCase):
+    def test_binary_io_environment_and_nonzero_expected_status(self):
+        code = "import os,sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.buffer.write(os.environ['XBN_RUNNER_TEST'].encode()); sys.exit(7)"
+        SMOKE.run([sys.executable, "-c", code], stdin=b"\x00\xff\r\n", stdout=b"\x00\xff\r\n",
+                  stderr=b"value", status=7, env={"XBN_RUNNER_TEST": "value"})
+
+    def test_output_diagnostic_and_exit_status_mismatches_fail(self):
+        for code in ["print('unexpected')", "import sys; sys.stderr.write('unexpected')", "raise SystemExit(9)"]:
+            with self.subTest(code=code), self.assertRaises(AssertionError):
+                SMOKE.run([sys.executable, "-c", code])
+
+    def test_timeout_stops_descendants(self):
+        with tempfile.TemporaryDirectory(prefix="xbn runner ") as directory:
+            marker = Path(directory) / "heartbeat"
+            child = "import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\nwhile True:\n p.write_text(str(time.monotonic()))\n time.sleep(0.02)"
+            parent = "import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); time.sleep(60)"
+            with self.assertRaisesRegex(AssertionError, "Timed out"):
+                SMOKE.run([sys.executable, "-c", parent, child, marker], timeout=2)
+            before = marker.read_bytes()
+            time.sleep(0.15)
+            self.assertEqual(marker.read_bytes(), before, "A descendant survived the timeout")
+
+    def test_server_startup_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            with self.assertRaisesRegex(AssertionError, "HTTP server exited"):
+                with SMOKE.http_server(work, work / "missing.pem", work / "missing.key"):
+                    self.fail("Server started without a certificate")
+
+
+class ProcessHelperTest(unittest.TestCase):
+    ARGUMENTS = ["two words", 'quote"inside', "trailing\\", "", "日本語", "'; & literal"]
+
+    def run_helper(self, optimization, *, mode="arguments", arguments=None, stdin=b"INPUT\x00\xff", changes=None):
+        environment = os.environ.copy()
+        environment.pop("PYTHONOPTIMIZE", None)
+        environment.pop("XBN_STDLIB_MISSING", None)
+        environment.update(XBN_STDLIB_VALUE="child-value", XBN_STDLIB_EMPTY="", PYTHONDONTWRITEBYTECODE="1")
+        if optimization == "environment":
+            environment["PYTHONOPTIMIZE"] = "1"
+        for name, value in (changes or {}).items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = value
+        flags = ["-O"] if optimization == "flag" else []
+        command = [sys.executable, "-B", *flags, SMOKE.STDLIB / "process-helper.py", mode]
+        command.extend(self.ARGUMENTS if arguments is None else arguments)
+        return subprocess.run(command, input=stdin, capture_output=True, env=environment, timeout=10, check=False)
+
+    def test_valid_arguments_and_eof_under_all_optimization_modes(self):
+        for optimization in ["normal", "flag", "environment"]:
+            with self.subTest(optimization=optimization):
+                result = self.run_helper(optimization)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (7, "引数と環境変数".encode(), b"error"))
+                eof = self.run_helper(optimization, mode="eof", arguments=[], stdin=b"")
+                self.assertEqual((eof.returncode, eof.stdout, eof.stderr), (0, b"", b""))
+
+    def test_invalid_arguments_environment_and_stdin_are_always_rejected(self):
+        cases = [
+            {"arguments": ["wrong argument", *self.ARGUMENTS[1:]]},
+            {"changes": {"XBN_STDLIB_VALUE": "wrong value"}},
+            {"changes": {"XBN_STDLIB_VALUE": None}},
+            {"changes": {"XBN_STDLIB_MISSING": "present"}},
+            {"changes": {"XBN_STDLIB_EMPTY": "not empty"}},
+            {"changes": {"XBN_STDLIB_EMPTY": None}},
+            {"stdin": b"wrong input"},
+            {"mode": "eof", "arguments": [], "stdin": b"not EOF"},
+        ]
+        for optimization in ["normal", "flag", "environment"]:
+            for case in cases:
+                with self.subTest(optimization=optimization, case=case):
+                    result = self.run_helper(optimization, **case)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"AssertionError:", result.stderr)
+
+
+class CleanupDiagnosticsTest(unittest.TestCase):
+    @contextlib.contextmanager
+    def process_with_failed_cleanup(self, platform):
+        process = Mock(pid=12345)
+        process.poll.return_value = None
+        process.wait.side_effect = SMOKE.subprocess.TimeoutExpired(["child"], 10)
+        fake_os = SimpleNamespace(name=platform, environ={**SMOKE.os.environ, "SystemRoot": "/fake/windows"}, killpg=Mock())
+        with patch.object(SMOKE, "os", fake_os), patch.object(SMOKE, "signal", SimpleNamespace(SIGKILL=9)), \
+             patch.object(SMOKE, "spawn", return_value=process), \
+             patch.object(SMOKE.subprocess, "run") as taskkill:
+            yield process, taskkill
+
+    def test_timeout_diagnostic_survives_wait_and_output_collection_failures(self):
+        for platform in ["posix", "nt"]:
+            for drain_fails in [False, True]:
+                with self.subTest(platform=platform, drain_fails=drain_fails), self.process_with_failed_cleanup(platform) as (process, _):
+                    original = SMOKE.subprocess.TimeoutExpired(["child"], 0.1, output=b"partial stdout", stderr=b"partial stderr")
+                    drain = SMOKE.subprocess.TimeoutExpired(["child"], 10) if drain_fails else (original.output, original.stderr)
+                    process.communicate.side_effect = [original, drain]
+                    with self.assertRaisesRegex(AssertionError, "Timed out after 0.1s") as caught:
+                        SMOKE.run(["child"], timeout=0.1)
+                    self.assertIs(caught.exception.__cause__, original)
+                    self.assertIn("partial stdout", str(caught.exception))
+                    self.assertIn("partial stderr", str(caught.exception))
+                    self.assertIn("Process cleanup failed", caught.exception.__notes__[0])
+                    self.assertEqual(len(caught.exception.__notes__), 2 if drain_fails else 1)
+
+    def test_taskkill_timeout_preserves_the_original_failure(self):
+        with self.process_with_failed_cleanup("nt") as (process, taskkill):
+            original = AssertionError("original process failure")
+            process.communicate.side_effect = original
+            taskkill.side_effect = SMOKE.subprocess.TimeoutExpired(["taskkill"], 10)
+            with self.assertRaises(AssertionError) as caught:
+                SMOKE.run(["child"])
+            self.assertIs(caught.exception, original)
+            self.assertIn("taskkill", original.__notes__[0])
+
+    def test_other_process_failure_survives_cleanup_io_error(self):
+        for platform in ["posix", "nt"]:
+            with self.subTest(platform=platform), self.process_with_failed_cleanup(platform) as (process, _):
+                original = ValueError("original process failure")
+                process.communicate.side_effect = original
+                process.wait.side_effect = PermissionError("cleanup failure")
+                with self.assertRaises(ValueError) as caught:
+                    SMOKE.run(["child"])
+                self.assertIs(caught.exception, original)
+                self.assertIn("cleanup failure", original.__notes__[0])
+
+    def test_server_cleanup_preserves_body_failure_and_fails_on_its_own(self):
+        for platform in ["posix", "nt"]:
+            for body_fails in [False, True]:
+                with self.subTest(platform=platform, body_fails=body_fails), tempfile.TemporaryDirectory() as directory, \
+                     self.process_with_failed_cleanup(platform):
+                    work = Path(directory)
+                    (work / "ports").write_text("1234 2345\n")
+                    original = AssertionError("original server test failure")
+                    expected = AssertionError if body_fails else SMOKE.subprocess.TimeoutExpired
+                    with self.assertRaises(expected) as caught:
+                        with SMOKE.http_server(work, "unused.pem", "unused.key"):
+                            if body_fails:
+                                raise original
+                    if body_fails:
+                        self.assertIs(caught.exception, original)
+                        self.assertIn("Process cleanup failed", original.__notes__[0])
+
+
+class WindowsCleanupTest(unittest.TestCase):
+    def test_stalled_trust_process_is_killed_then_cleanup_process_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            marker = work / "certificate-actions"
+            real_run = WINDOWS.SMOKE.run
+
+            def helper(command, **kwargs):
+                action = command[command.index("-Action") + 1]
+                if action == "Trust":
+                    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+                    kwargs["timeout"] = 0.2
+                else:
+                    code = "import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.open('a').write(sys.argv[2]+'\\n')"
+                    command = [sys.executable, "-c", code, marker, action]
+                return real_run(command, **kwargs)
+
+            with patch.object(WINDOWS.SMOKE, "run", side_effect=helper), \
+                 patch.object(WINDOWS.SMOKE, "http_server") as server, \
+                 patch.object(WINDOWS.SMOKE, "fixture"), contextlib.redirect_stdout(io.StringIO()):
+                server.return_value.__enter__.return_value = ("http://local", "https://local", "https://wrong")
+                with self.assertRaisesRegex(AssertionError, "Timed out"):
+                    WINDOWS.run_suite("xbn", "pwsh", work)
+            self.assertEqual(marker.read_text(), "Prepare\nCleanup\n")
+
+    def test_cleanup_after_success_failed_test_and_partial_trust_timeout(self):
+        for failure in [None, "Trust", "test"]:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                actions = []
+
+                def certificate_step(pwsh, work, action):
+                    actions.append(action)
+                    if action == failure:
+                        raise AssertionError("Trust timed out after changing the store")
+
+                with patch.object(WINDOWS, "certificate_step", side_effect=certificate_step), \
+                     patch.object(WINDOWS.SMOKE, "http_server") as server, \
+                     patch.object(WINDOWS.SMOKE, "fixture"), \
+                     patch.object(WINDOWS.SMOKE, "windows_native"), \
+                     patch.object(WINDOWS.SMOKE, "standard_library") as tests:
+                    server.return_value.__enter__.return_value = ("http://local", "https://local", "https://wrong")
+                    if failure == "test":
+                        tests.side_effect = AssertionError("Test failed")
+                    if failure:
+                        with self.assertRaises(AssertionError):
+                            WINDOWS.run_suite("xbn", "pwsh", Path(directory))
+                    else:
+                        WINDOWS.run_suite("xbn", "pwsh", Path(directory))
+                self.assertEqual(actions, ["Prepare", "Trust", "Cleanup"])
+
+    def test_certificate_processes_have_deadlines_and_disable_powershell_prompts(self):
+        for action, timeout in [("Prepare", 30), ("Trust", 15), ("Cleanup", 15)]:
+            with self.subTest(action=action), patch.object(WINDOWS.SMOKE, "run", return_value=b"done\n") as run, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                WINDOWS.certificate_step("pwsh", Path("work"), action)
+                self.assertEqual(run.call_args.kwargs["timeout"], timeout)
+                self.assertIn("-NonInteractive", run.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

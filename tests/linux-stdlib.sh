@@ -2,26 +2,7 @@ m9="$fixtures/m9"
 
 build "$m9/numeric-format.xbn"
 "$workdir/program" > "$workdir/stdout"
-cat > "$workdir/expected" <<'OUTPUT'
-1.0 2.5 8.0 4.0
-1.5 true
--2 -1 1 -4 512 false
-8 -4 -1 9 5 5
-bad shift
-float case
--3.0 3.0 5 4.0 true
-{3.14} 0007 FF 1010 12,345     あ 1.250e-1
-1
-2
-{1} 0002 3 い 😀
-[1.5, 2.5, 3.0] Point {x: 1.5, labels: ["a", "b"]}
--42 -3 0.00125 false true true
-false true false true
-nonfinite
-overflow
-zero
-OUTPUT
-cmp "$workdir/expected" "$workdir/stdout"
+cmp "$m9/numeric-format.out" "$workdir/stdout"
 
 build "$m9/console.xbn"
 printf '\r\nhello\r\nfinal' | "$workdir/program" > "$workdir/stdout"
@@ -57,25 +38,7 @@ cmp "$workdir/expected" "$workdir/stdout"
 
 build "$m9/datetime-json-regex.xbn"
 TZ=Asia/Tokyo "$workdir/program" > "$workdir/stdout"
-cat > "$workdir/expected" <<'OUTPUT'
-2000 2 29 23
-2026-12-01 10:30:00 %
-19:30 01:30
-86400.0 3599.75
-invalid date
-invalid pattern
-9007199254740993 3.0 😀 true
-{"array":["ok"],"number":7}
-typed number
-duplicate key
-integer range
-float range
-missing key
-bad index
-a aaa true null true
-invalid regex
-OUTPUT
-cmp "$workdir/expected" "$workdir/stdout"
+cmp "$m9/datetime-json-regex.out" "$workdir/stdout"
 
 build "$m9/datetime-dst.xbn"
 TZ=America/New_York "$workdir/program" > "$workdir/stdout"
@@ -84,12 +47,7 @@ cmp "$workdir/expected" "$workdir/stdout"
 
 build "$m9/net-loopback.xbn"
 timeout 10 "$workdir/program" > "$workdir/stdout"
-cat > "$workdir/expected" <<'OUTPUT'
-closed TCP
-closed UDP
-invalid port
-OUTPUT
-cmp "$workdir/expected" "$workdir/stdout"
+cmp "$m9/net-loopback.out" "$workdir/stdout"
 
 build "$m9/local/local-import.xbn"
 test "$("$workdir/program")" = 'local path linux'
@@ -132,24 +90,9 @@ check_http() (
     test "$(SSL_CERT_FILE="$tls/ca.pem" timeout 10 "$workdir/program" "https://127.0.0.1:$tls_port/empty")" = untrusted
     build "$m9/http-client.xbn"
     SSL_CERT_FILE="$tls/ca.pem" timeout 15 "$workdir/program" "http://127.0.0.1:$http_port"         "https://localhost:$tls_port" > "$workdir/stdout"
-    cat > "$workdir/expected" <<'OUTPUT'
-30.0
-200 private one two
-absent
-404 null 1
-true
-POST:日本 PUT:put
-PATCH:patch DELETE:
-302
-200
-redirect limit
-body timeout
-redirect timeout
-invalid timeout
-200
-downgrade blocked
-OUTPUT
-    cmp "$workdir/expected" "$workdir/stdout"
+    cmp "$m9/http-client.out" "$workdir/stdout"
+    SSL_CERT_FILE="$tls/ca.pem" python3 tests/stdlib-smoke.py --xbn "$xbn" \
+        --tls-cert "$tls/leaf.pem" --tls-key "$tls/leaf.key"
 )
 
 check_http

@@ -125,6 +125,42 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 - Linux x86-64 では `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` を実行します。
 - Windows x86-64 では GitHub Actions の Windows CI を手動実行できます。ワークスペースのテストと、`build`、`run`、`test` のスモークテストを実行します。
 
+### Windows の標準ライブラリ検証
+
+[Windows のスモークテスト](../tests/windows-smoke.ps1)は、開発版と単体配布版で同じ検証を実行します。テスト環境には PowerShell 7 と Python 3.11 以降が必要です。開発用ビルドを済ませ、外部リンカを利用できる管理者権限の PowerShell で実行します。権限が不足している場合は、証明書を準備する前に終了します。
+
+```powershell
+./tests/windows-smoke.ps1 -Xbn ./target/x86_64-pc-windows-msvc/debug/xbn.exe
+```
+
+| 検証項目 | 共用する入力 | Windows の条件 |
+| --- | --- | --- |
+| ファイル・パス・プロセス | [共通ケース](../tests/fixtures/smoke/m9/files-process-portable.xbn) | 日本語・空白・ドライブ名を確認する |
+| 標準入力 | [コンソール](../tests/fixtures/smoke/m9/console.xbn) | LF・CRLF・EOF をバイト列で渡す |
+| 数値・書式 | [数値](../tests/fixtures/smoke/m9/numeric-format.xbn) | Linux と同じ出力を期待する |
+| 日時・JSON・正規表現 | [共通ケース](../tests/fixtures/smoke/m9/datetime-json-regex.xbn) | ローカル時刻は実行環境から期待値を求める |
+| TCP・UDP | [ループバック](../tests/fixtures/smoke/m9/net-loopback.xbn) | OS が割り当てたポートを使う |
+| HTTP・TLS | [クライアント](../tests/fixtures/smoke/m9/http-client.xbn) | 一時的な CA で信頼の有無を確認する |
+
+プロセスの検証には Python を絶対パスで指定し、Unix コマンドを使いません。引数の引用符・空文字列、環境変数の未設定・空文字列、標準入出力を確認します。大量の入出力は、標準出力・標準エラーを先に書いてから入力を読む子プロセスで検証します。
+
+日時の期待値は、Python が実行先 OS で求めた同日のローカル時刻と UTC から計算します。実行ログにタイムゾーンを表示し、Windows では子プロセスの `TZ` を解除し、OS のタイムゾーンを使います。OS の設定は変更しません。夏時間の欠落・重複時刻の専用ケースは、既存の Linux 検証で扱います。
+
+HTTP/TLS はローカルの試験サーバーを使います。実行ごとに CA とサーバー証明書を生成し、信頼設定の追加前に TLS の拒否を確認します。その後、CA を `LocalMachine\Root` に一時追加し、TLS の成功とホスト名不一致の拒否を確認します。管理者権限でこのストアを使うのは、`CurrentUser\Root` への追加で発生する確認ダイアログを避けるためです。証明書ストアへの追加はこの CA に限り、成功・失敗のどちらでも削除します。秘密鍵は一時ファイルに保存し、テスト終了時に削除します。
+
+[共通ランナー](../tests/stdlib-smoke.py)は、標準出力・標準エラー・終了コードを比較します。各コマンドの上限は60秒、`xbn test` は180秒、サーバーの起動待ちは10秒です。タイムアウト時は子孫プロセスも終了し、試験サーバーと一時ファイルを片付けます。異常出力・終了コード・タイムアウト・後始末の回帰は、`python tests/stdlib-runner-test.py` で検証できます。
+
+[Windows ランナー](../tests/windows-smoke.py)は、証明書の生成・追加・削除を別プロセスで実行します。生成の上限は30秒、追加と削除は各15秒です。追加処理が途中でタイムアウトした場合も、別プロセスで同じ CA の削除を実行します。各工程の開始と終了をログに出し、Windows CI にはスモークテスト全体の上限も各6分で設定しています。
+
+単体配布版を開発ツールなしで検証する場合は、PATH を制限する前に Python の絶対パスを取得し、`-Python` に渡します。Windows CI はこの条件で同じテストを実行します。CI の実行には事前承認が必要です。
+
+```powershell
+$python = ./tests/resolve-python.ps1
+$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
+./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $python
+```
+
 <a id="linux-ci-のキャッシュ"></a>
 
 ### CI のキャッシュ
