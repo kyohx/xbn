@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 import unittest
+import os
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -49,6 +51,54 @@ class SmokeRunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "HTTP server exited"):
                 with SMOKE.http_server(work, work / "missing.pem", work / "missing.key"):
                     self.fail("Server started without a certificate")
+
+
+class ProcessHelperTest(unittest.TestCase):
+    ARGUMENTS = ["two words", 'quote"inside', "trailing\\", "", "日本語", "'; & literal"]
+
+    def run_helper(self, optimization, *, mode="arguments", arguments=None, stdin=b"INPUT\x00\xff", changes=None):
+        environment = os.environ.copy()
+        environment.pop("PYTHONOPTIMIZE", None)
+        environment.pop("XBN_STDLIB_MISSING", None)
+        environment.update(XBN_STDLIB_VALUE="child-value", XBN_STDLIB_EMPTY="", PYTHONDONTWRITEBYTECODE="1")
+        if optimization == "environment":
+            environment["PYTHONOPTIMIZE"] = "1"
+        for name, value in (changes or {}).items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = value
+        flags = ["-O"] if optimization == "flag" else []
+        command = [sys.executable, "-B", *flags, SMOKE.STDLIB / "process-helper.py", mode]
+        command.extend(self.ARGUMENTS if arguments is None else arguments)
+        return subprocess.run(command, input=stdin, capture_output=True, env=environment, timeout=10, check=False)
+
+    def test_valid_arguments_and_eof_under_all_optimization_modes(self):
+        for optimization in ["normal", "flag", "environment"]:
+            with self.subTest(optimization=optimization):
+                result = self.run_helper(optimization)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (7, "引数と環境変数".encode(), b"error"))
+                eof = self.run_helper(optimization, mode="eof", arguments=[], stdin=b"")
+                self.assertEqual((eof.returncode, eof.stdout, eof.stderr), (0, b"", b""))
+
+    def test_invalid_arguments_environment_and_stdin_are_always_rejected(self):
+        cases = [
+            {"arguments": ["wrong argument", *self.ARGUMENTS[1:]]},
+            {"changes": {"XBN_STDLIB_VALUE": "wrong value"}},
+            {"changes": {"XBN_STDLIB_VALUE": None}},
+            {"changes": {"XBN_STDLIB_MISSING": "present"}},
+            {"changes": {"XBN_STDLIB_EMPTY": "not empty"}},
+            {"changes": {"XBN_STDLIB_EMPTY": None}},
+            {"stdin": b"wrong input"},
+            {"mode": "eof", "arguments": [], "stdin": b"not EOF"},
+        ]
+        for optimization in ["normal", "flag", "environment"]:
+            for case in cases:
+                with self.subTest(optimization=optimization, case=case):
+                    result = self.run_helper(optimization, **case)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertIn(b"AssertionError:", result.stderr)
 
 
 class CleanupDiagnosticsTest(unittest.TestCase):
