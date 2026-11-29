@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cache identities, bounded retention, and observable restore results for Linux CI."""
+"""Cache identities, bounded retention, and observable restore results for CI."""
 
 import argparse
 from collections import defaultdict
@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -24,9 +26,14 @@ MANAGED = re.compile(
 
 def family(key):
     match = MANAGED.match(key)
-    if not match:
-        return None
-    return ("smoke" if match[3] else "rust", next(v for v in match.groups() if v))
+    if match:
+        return ("linux", next(v for v in match.groups() if v),
+                "smoke" if match[3] else "rust")
+    match = re.match(
+        r"^(macos|windows)-(rust|smoke)-v1-(arm64|x86_64)-", key)
+    if match and (match[1] != "windows" or match[3] == "x86_64"):
+        return (match[1], match[3], match[2])
+    return None
 
 
 def identities(root, arch, image, commit):
@@ -43,12 +50,38 @@ def identities(root, arch, image, commit):
             "smoke-prefix": smoke, "smoke-key": smoke + commit}
 
 
+def native_identities(root, system, arch, environment, commit):
+    targets = {("macos", "arm64"): "aarch64-apple-darwin",
+               ("macos", "x86_64"): "x86_64-apple-darwin",
+               ("windows", "x86_64"): "x86_64-pc-windows-msvc"}
+    if (system, arch) not in targets or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid native cache target or commit")
+    if not environment.strip():
+        raise ValueError("native SDK/compiler identity is required")
+    profiles = tomllib.loads((root / "Cargo.toml").read_text()).get("profile", {})
+    inputs = [environment, targets[system, arch],
+              (root / "rust-toolchain.toml").read_text(), profiles,
+              "release", "xb-runtime/track-allocations", os.environ.get("SCCACHE_VERSION", ""),
+              {name: os.environ.get(name, "") for name in (
+                  "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET",
+                  "MACOSX_DEPLOYMENT_TARGET", "CC", "CXX", "CFLAGS", "LDFLAGS")}]
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:24]
+    result = {}
+    for kind in ("rust", "smoke"):
+        prefix = f"{system}-{kind}-v1-{arch}-release-track-allocations-{digest}-"
+        result.update({f"{kind}-prefix": prefix, f"{kind}-key": prefix + commit})
+    return result
+
+
 class GitHub:
-    def __init__(self, repository):
+    def __init__(self, repository, system="linux"):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
             raise ValueError("invalid repository")
         self.base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
         self.repository = repository
+        if system not in ("linux", "macos", "windows"):
+            raise ValueError("invalid cache OS")
+        self.system = system
 
     def request(self, path, method="GET", **query):
         url = f"{self.base}/repos/{self.repository}/{path}"
@@ -71,7 +104,7 @@ class GitHub:
         entries = {}
         page = 1
         while True:
-            data = self.request("actions/caches", key="linux-", per_page=100,
+            data = self.request("actions/caches", key=f"{self.system}-", per_page=100,
                                 page=page, sort="created_at", direction="desc")
             for entry in data["actions_caches"]:
                 entries[entry["id"]] = entry
@@ -111,7 +144,17 @@ def prune_candidates(entries, ref, protected, closed_refs, keep=2):
 
 
 def maintain(api, ref, protected, write, observe=lambda event: None):
-    before = api.caches()
+    # Native jobs own only their OS/CPU families. Preserve Linux's existing
+    # closed-PR cleanup across both Linux CPUs.
+    scope = {family(key) for key in protected} - {None}
+
+    def scoped_caches():
+        entries = api.caches()
+        if scope and all(kind[0] != "linux" for kind in scope):
+            entries = [e for e in entries if family(e["key"]) in scope]
+        return entries
+
+    before = scoped_caches()
     observe({"before": totals(before), "write": write, "ref": ref})
     closed = set()
     if write:
@@ -130,7 +173,7 @@ def maintain(api, ref, protected, write, observe=lambda event: None):
                 raise
         deleted.append({"id": cache_id, "reason": reason})
         observe({"deleted": deleted[-1]})
-    after = totals(api.caches()) if deleted else totals(before)
+    after = totals(scoped_caches()) if deleted else totals(before)
     observe({"after": after})
     return {"before": totals(before), "after": after,
             "deleted": deleted, "write": write, "ref": ref}
@@ -161,7 +204,7 @@ def summary(metrics):
     if (path := metrics / "cache-inventory.json").exists():
         inventory = json.loads(path.read_text())
         if "before" in inventory:
-            print("| Linux archives | Count | Bytes |\n| --- | ---: | ---: |")
+            print("| Cache archives | Count | Bytes |\n| --- | ---: | ---: |")
             for phase in ("before", "after"):
                 print(f"| {phase} | {inventory[phase]['count']} | {inventory[phase]['bytes']} |")
             print(f"\nRemoved archives: {len(inventory['deleted'])}; write enabled: {inventory['write']}\n")
@@ -173,12 +216,49 @@ def summary(metrics):
         print("```\n")
 
 
+def record_timing(metrics, phase, seconds, status):
+    try:
+        metrics.mkdir(parents=True, exist_ok=True)
+        with (metrics / "phases.tsv").open("a", encoding="utf-8") as output:
+            output.write(f"{phase}\t{seconds:.3f}\t{status}\n")
+    except OSError as error:
+        print(f"::warning::Phase timing unavailable: {error}", file=sys.stderr)
+
+
+def run_phase(metrics, phase, command):
+    started = time.monotonic()
+    try:
+        status = subprocess.call(command)
+    except OSError as error:
+        print(f"Could not run {command[0]}: {error}", file=sys.stderr)
+        status = 127
+    record_timing(metrics, phase, time.monotonic() - started, status)
+    return status
+
+
+def measure(metrics, paths):
+    # Flush the server before the cache action archives its local files.
+    try:
+        metrics.mkdir(parents=True, exist_ok=True)
+        with (metrics / "sccache.txt").open("w", encoding="utf-8") as output:
+            subprocess.run(["sccache", "--show-stats"], stdout=output,
+                           stderr=subprocess.STDOUT, check=True)
+    finally:
+        subprocess.run(["sccache", "--stop-server"], check=True)
+    with (metrics / "cache-kib.tsv").open("w", encoding="utf-8") as output:
+        for path in paths:
+            size = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+            output.write(f"{(size + 1023) // 1024}\t{path}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     keys = sub.add_parser("keys")
     keys.add_argument("--arch", required=True)
-    keys.add_argument("--image", required=True)
+    keys.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")
+    keys.add_argument("--image")
+    keys.add_argument("--environment")
     keys.add_argument("--commit", required=True)
     keys.add_argument("--root", type=Path, default=Path("."))
     maintenance = sub.add_parser("maintain")
@@ -186,12 +266,37 @@ def main():
     maintenance.add_argument("--protected", nargs=2, required=True)
     maintenance.add_argument("--metrics", type=Path, required=True)
     maintenance.add_argument("--write", action="store_true")
+    maintenance.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")
     report = sub.add_parser("summary")
     report.add_argument("--metrics", type=Path, required=True)
+    run = sub.add_parser("run")
+    run.add_argument("--metrics", type=Path, required=True)
+    run.add_argument("--phase", required=True)
+    run.add_argument("argv", nargs=argparse.REMAINDER)
+    sizes = sub.add_parser("measure")
+    sizes.add_argument("--metrics", type=Path, required=True)
+    sizes.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
     if args.command == "keys":
-        for key, value in identities(args.root, args.arch, args.image, args.commit).items():
+        if args.os == "linux":
+            if not args.image:
+                parser.error("Linux keys require --image")
+            result = identities(args.root, args.arch, args.image, args.commit)
+        else:
+            result = native_identities(args.root, args.os, args.arch,
+                                       args.environment or "", args.commit)
+        for key, value in result.items():
             print(f"{key}={value}")
+    elif args.command == "run":
+        command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        if not command:
+            parser.error("run requires a command")
+        return run_phase(args.metrics, args.phase, command)
+    elif args.command == "measure":
+        try:
+            measure(args.metrics, args.paths)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"::warning::Cache measurements unavailable: {error}", file=sys.stderr)
     elif args.command == "summary":
         try:
             summary(args.metrics)
@@ -199,7 +304,7 @@ def main():
             print(f"::warning::Cache summary unavailable: {error}", file=sys.stderr)
     else:
         try:
-            result = maintain(GitHub(os.environ["GITHUB_REPOSITORY"]), args.ref,
+            result = maintain(GitHub(os.environ["GITHUB_REPOSITORY"], args.os), args.ref,
                               set(args.protected), args.write,
                               lambda event: print(json.dumps(event, indent=2), flush=True))
         except (OSError, ValueError, KeyError) as error:
@@ -214,4 +319,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

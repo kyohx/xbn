@@ -3,6 +3,11 @@ run-name: Windows CI
 
 on:
   workflow_dispatch:
+    inputs:
+      restore-cache:
+        description: Restore and update Windows caches
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -11,8 +16,12 @@ jobs:
   windows:
     name: Windows x86-64 (MSVC) tests
     runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 30
     env:
+      CACHE_WRITE: ${{ inputs.restore-cache }}
       CARGO_INCREMENTAL: '0'
       RUSTC_WRAPPER: sccache
       SCCACHE_VERSION: v0.20.0
@@ -21,46 +30,117 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Configure compiler cache
+      - name: Configure cache paths
         run: |
-          "SCCACHE_DIR=$env:RUNNER_TEMP\xbn-sccache" >> $env:GITHUB_ENV
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
-        with:
-          version: ${{ env.SCCACHE_VERSION }}
-      - name: Cache Rust dependencies and compilation results
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ${{ env.SCCACHE_DIR }}
-          key: windows-2025-x86-64-sccache-${{ env.SCCACHE_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            windows-2025-x86-64-sccache-${{ env.SCCACHE_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            windows-2025-x86-64-sccache-${{ env.SCCACHE_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Run workspace tests
-        run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
-      - name: Build the compiler and runtime
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p xbn -p xb-runtime --features xb-runtime/track-allocations
-      - name: Run native smoke tests
-        run: ./tests/windows-smoke.ps1 -Xbn ./target/x86_64-pc-windows-msvc/release/xbn.exe
+          "SCCACHE_DIR=$env:RUNNER_TEMP/xbn-ci-cache/sccache" >> $env:GITHUB_ENV
+          "XBN_SMOKE_TARGET_DIR=$env:RUNNER_TEMP/xbn-smoke-target" >> $env:GITHUB_ENV
       - name: Set up MinGW-w64 for the bundled runtime
         id: mingw
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: UCRT64
           install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lld
+          cache: ${{ inputs.restore-cache }}
+      - name: Identify compatible caches
+        id: cache-identity
+        env:
+          MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:SCCACHE_DIR, "$env:RUNNER_TEMP/xbn-ci-metrics", $env:XBN_SMOKE_TARGET_DIR | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC installation not found' }
+          $native = @(
+            $env:ImageOS
+            $env:ImageVersion
+            rustc -vV
+            Get-Content "$vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
+            & "$env:MSYS_ROOT/ucrt64/bin/gcc.exe" --version
+            & "$env:MSYS_ROOT/ucrt64/bin/ld.lld.exe" --version
+          ) -join "`n"
+          python scripts/ci-cache.py keys --os windows --arch x86_64 --environment "$native" --commit $env:GITHUB_SHA >> $env:GITHUB_OUTPUT
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
+          disable_annotations: 'true'
+      - name: Restore Rust dependencies and sccache
+        id: rust-cache
+        if: inputs.restore-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.cache-identity.outputs.rust-key }}
+          restore-keys: |
+            ${{ steps.cache-identity.outputs.rust-prefix }}
+      - name: Restore smoke release build
+        id: smoke-cache
+        if: inputs.restore-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.XBN_SMOKE_TARGET_DIR }}
+          key: ${{ steps.cache-identity.outputs.smoke-key }}
+          restore-keys: |
+            ${{ steps.cache-identity.outputs.smoke-prefix }}
+      - name: Run workspace tests
+        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Rust workspace tests' -- cargo test --workspace --locked --target x86_64-pc-windows-msvc
+      - name: Build the compiler and runtime
+        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke compiler and runtime build' -- cargo build --locked --release --target-dir "$env:XBN_SMOKE_TARGET_DIR" --target x86_64-pc-windows-msvc -p xbn -p xb-runtime --features xb-runtime/track-allocations
+      - name: Run native smoke tests
+        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke execution tests' -- pwsh -NoProfile -File tests/windows-smoke.ps1 -Xbn "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe"
       - name: Package standalone compiler
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
         run: |
           $env:Path = "$env:MSYS_ROOT\ucrt64\bin;$env:Path"
-          rustup target add x86_64-pc-windows-gnu
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution preparation' -- rustup target add x86_64-pc-windows-gnu
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/build-windows-standalone.py
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution build' -- python scripts/build-windows-standalone.py
       - name: Test standalone compiler without development tools on PATH
         run: |
-          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
-          ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe'
+      - name: Measure caches and stop sccache
+        if: always()
+        continue-on-error: true
+        run: python scripts/ci-cache.py measure --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" "$env:USERPROFILE/.cargo/registry" "$env:SCCACHE_DIR" "$env:XBN_SMOKE_TARGET_DIR"
+      - name: Save Rust dependencies and sccache
+        if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.cache-identity.outputs.rust-key }}
+      - name: Save smoke release build
+        if: success() && env.CACHE_WRITE == 'true' && steps.smoke-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ env.XBN_SMOKE_TARGET_DIR }}
+          key: ${{ steps.cache-identity.outputs.smoke-key }}
+      - name: Record cache inventory and retain useful generations
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
+          SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
+          VERIFICATION_STATUS: ${{ job.status }}
+        run: |
+          $write = @()
+          if ($env:CACHE_WRITE -eq 'true' -and $env:VERIFICATION_STATUS -eq 'success') { $write = @('--write') }
+          python scripts/ci-cache.py maintain --os windows --ref $env:GITHUB_REF --protected $env:RUST_KEY $env:SMOKE_KEY --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" @write
+      - name: Summarize Windows timings
+        if: always()
+        continue-on-error: true
+        env:
+          RUST_MATCH: ${{ steps.rust-cache.outputs.cache-matched-key }}
+          RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
+          SMOKE_MATCH: ${{ steps.smoke-cache.outputs.cache-matched-key }}
+          SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
+        run: |
+          "## Windows x86-64`n`nCommit: $env:GITHUB_SHA`n" >> $env:GITHUB_STEP_SUMMARY
+          python scripts/ci-cache.py summary --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" >> $env:GITHUB_STEP_SUMMARY
