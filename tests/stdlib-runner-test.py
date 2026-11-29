@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 SPEC = importlib.util.spec_from_file_location("stdlib_smoke", Path(__file__).with_name("stdlib-smoke.py"))
@@ -48,6 +49,72 @@ class SmokeRunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "HTTP server exited"):
                 with SMOKE.http_server(work, work / "missing.pem", work / "missing.key"):
                     self.fail("Server started without a certificate")
+
+
+class CleanupDiagnosticsTest(unittest.TestCase):
+    @contextlib.contextmanager
+    def process_with_failed_cleanup(self, platform):
+        process = Mock(pid=12345)
+        process.poll.return_value = None
+        process.wait.side_effect = SMOKE.subprocess.TimeoutExpired(["child"], 10)
+        fake_os = SimpleNamespace(name=platform, environ={**SMOKE.os.environ, "SystemRoot": "/fake/windows"}, killpg=Mock())
+        with patch.object(SMOKE, "os", fake_os), patch.object(SMOKE, "signal", SimpleNamespace(SIGKILL=9)), \
+             patch.object(SMOKE, "spawn", return_value=process), \
+             patch.object(SMOKE.subprocess, "run") as taskkill:
+            yield process, taskkill
+
+    def test_timeout_diagnostic_survives_wait_and_output_collection_failures(self):
+        for platform in ["posix", "nt"]:
+            for drain_fails in [False, True]:
+                with self.subTest(platform=platform, drain_fails=drain_fails), self.process_with_failed_cleanup(platform) as (process, _):
+                    original = SMOKE.subprocess.TimeoutExpired(["child"], 0.1, output=b"partial stdout", stderr=b"partial stderr")
+                    drain = SMOKE.subprocess.TimeoutExpired(["child"], 10) if drain_fails else (original.output, original.stderr)
+                    process.communicate.side_effect = [original, drain]
+                    with self.assertRaisesRegex(AssertionError, "Timed out after 0.1s") as caught:
+                        SMOKE.run(["child"], timeout=0.1)
+                    self.assertIs(caught.exception.__cause__, original)
+                    self.assertIn("partial stdout", str(caught.exception))
+                    self.assertIn("partial stderr", str(caught.exception))
+                    self.assertIn("Process cleanup failed", caught.exception.__notes__[0])
+                    self.assertEqual(len(caught.exception.__notes__), 2 if drain_fails else 1)
+
+    def test_taskkill_timeout_preserves_the_original_failure(self):
+        with self.process_with_failed_cleanup("nt") as (process, taskkill):
+            original = AssertionError("original process failure")
+            process.communicate.side_effect = original
+            taskkill.side_effect = SMOKE.subprocess.TimeoutExpired(["taskkill"], 10)
+            with self.assertRaises(AssertionError) as caught:
+                SMOKE.run(["child"])
+            self.assertIs(caught.exception, original)
+            self.assertIn("taskkill", original.__notes__[0])
+
+    def test_other_process_failure_survives_cleanup_io_error(self):
+        for platform in ["posix", "nt"]:
+            with self.subTest(platform=platform), self.process_with_failed_cleanup(platform) as (process, _):
+                original = ValueError("original process failure")
+                process.communicate.side_effect = original
+                process.wait.side_effect = PermissionError("cleanup failure")
+                with self.assertRaises(ValueError) as caught:
+                    SMOKE.run(["child"])
+                self.assertIs(caught.exception, original)
+                self.assertIn("cleanup failure", original.__notes__[0])
+
+    def test_server_cleanup_preserves_body_failure_and_fails_on_its_own(self):
+        for platform in ["posix", "nt"]:
+            for body_fails in [False, True]:
+                with self.subTest(platform=platform, body_fails=body_fails), tempfile.TemporaryDirectory() as directory, \
+                     self.process_with_failed_cleanup(platform):
+                    work = Path(directory)
+                    (work / "ports").write_text("1234 2345\n")
+                    original = AssertionError("original server test failure")
+                    expected = AssertionError if body_fails else SMOKE.subprocess.TimeoutExpired
+                    with self.assertRaises(expected) as caught:
+                        with SMOKE.http_server(work, "unused.pem", "unused.key"):
+                            if body_fails:
+                                raise original
+                    if body_fails:
+                        self.assertIs(caught.exception, original)
+                        self.assertIn("Process cleanup failed", original.__notes__[0])
 
 
 class WindowsCleanupTest(unittest.TestCase):

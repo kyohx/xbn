@@ -25,18 +25,23 @@ def spawn(command, **kwargs):
     return subprocess.Popen([str(arg) for arg in command], **options, **kwargs)
 
 
-def stop_tree(process):
-    if os.name == "nt":
-        # Use an absolute OS tool path: standalone tests remove tools from PATH.
-        taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
-        subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    process.wait(timeout=10)
+def stop_tree(process, *, primary_error=None):
+    try:
+        if os.name == "nt":
+            # Use an absolute OS tool path: standalone tests remove tools from PATH.
+            taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+        if primary_error is None:
+            raise
+        primary_error.add_note(f"Process cleanup failed: {cleanup_error}")
 
 
 def run(command, *, stdin=b"", stdout=b"", stderr=b"", status=0, env=None, timeout=60):
@@ -51,11 +56,19 @@ def run(command, *, stdin=b"", stdout=b"", stderr=b"", status=0, env=None, timeo
     try:
         actual_out, actual_err = process.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        stop_tree(process)
-        actual_out, actual_err = process.communicate(timeout=10)
-        raise AssertionError(f"Timed out after {timeout}s: {command}\nstdout={actual_out!r}\nstderr={actual_err!r}") from error
-    except BaseException:
-        stop_tree(process)
+        failure = AssertionError()
+        actual_out, actual_err = error.output or b"", error.stderr or b""
+        stop_tree(process, primary_error=failure)
+        try:
+            actual_out, actual_err = process.communicate(timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as cleanup_error:
+            actual_out = getattr(cleanup_error, "output", None) or actual_out
+            actual_err = getattr(cleanup_error, "stderr", None) or actual_err
+            failure.add_note(f"Process output collection failed: {cleanup_error}")
+        failure.args = (f"Timed out after {timeout}s: {command}\nstdout={actual_out!r}\nstderr={actual_err!r}",)
+        raise failure from error
+    except BaseException as error:
+        stop_tree(process, primary_error=error)
         raise
     if process.returncode != status or (stdout is not None and actual_out != stdout) or actual_err != stderr:
         raise AssertionError(f"Command: {command}\nstatus={process.returncode}, expected={status}"
@@ -70,6 +83,7 @@ def http_server(work, cert, key):
     with log.open("wb") as output:
         process = spawn([sys.executable, STDLIB / "http-server.py", ports, cert, key],
                         stdout=output, stderr=subprocess.STDOUT)
+        primary_error = None
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -84,9 +98,12 @@ def http_server(work, cert, key):
                     raise AssertionError(f"HTTP server readiness timed out: {log.read_text(encoding='utf-8', errors='replace')}")
                 time.sleep(0.05)
             yield f"http://127.0.0.1:{http}", f"https://localhost:{tls}", f"https://127.0.0.1:{tls}"
+        except BaseException as error:
+            primary_error = error
+            raise
         finally:
             if process.poll() is None:
-                stop_tree(process)
+                stop_tree(process, primary_error=primary_error)
 
 
 def fixture(xbn, path, *args, **kwargs):

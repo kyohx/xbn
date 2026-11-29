@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 $resolvePython = Join-Path $PSScriptRoot 'resolve-python.ps1'
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) "xbn tool resolution $([guid]::NewGuid())"
 $previousPath = $env:PATH
+$primaryError = $null
 
 try {
     $first = Join-Path $temp 'first candidate'
@@ -30,9 +31,19 @@ try {
     try { & $resolvePython -Command (Join-Path $temp 'missing-python.exe') | Out-Null }
     catch { $missingFailed = $true }
     if (-not $missingFailed) { throw 'A missing application must fail' }
+} catch {
+    $primaryError = $_
+    throw
 } finally {
     $env:PATH = $previousPath
-    Remove-Item -LiteralPath $temp -Recurse -Force
+    try {
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force
+        }
+    } catch {
+        if ($null -eq $primaryError) { throw }
+        Write-Warning "Temporary directory cleanup failed: $($_.Exception.Message)" -WarningAction Continue
+    }
 }
 
 Write-Output 'Python application resolution tests passed'
