@@ -1,0 +1,16 @@
+2000 2 29 23
+2026-12-01 10:30:00 %
+19:30 01:30
+86400.0 3599.75
+invalid date
+invalid pattern
+9007199254740993 3.0 😀 true
+{"array":["ok"],"number":7}
+typed number
+duplicate key
+integer range
+float range
+missing key
+bad index
+a aaa true null true
+invalid regex

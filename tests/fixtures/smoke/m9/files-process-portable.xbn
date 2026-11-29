@@ -1,0 +1,107 @@
+' 日本語・空白のパス、共有クローズ、OS 別のパス規則、シェルを使わない子プロセスを検証する。
+import env
+import files
+import path
+import system
+import test
+
+func assert_bytes(actual: bytes, expected: bytes)
+    test.assert_equal(len(actual), len(expected))
+    for i = 0 to len(actual) - 1
+        test.assert_equal(actual[i], expected[i])
+    next
+endfunc
+
+func main()
+    let args = env.args()
+    let directory = args[0]
+    args[0] = "changed"
+    test.assert_equal(env.args()[0], directory)
+    test.assert(system.monotonic_ns() >= 0)
+    let sub = path.join(directory, "日本語 data")
+    files.create_dir(sub)
+    let name = path.join(sub, "日本語 text.txt")
+    files.write_text(name, "\u{FEFF}日本語\r\nLF\n")
+    test.assert_equal(files.read_text(name), "\u{FEFF}日本語\r\nLF\n")
+    let bin = path.join(sub, "binary data.bin")
+    files.write_bytes(bin, b"\x00\xff")
+    let file = files.open(bin, "ab")
+    files.write(file, b"abc")
+    files.close(file)
+    files.close(file)
+    assert_bytes(files.read_bytes(bin), b"\x00\xffabc")
+    let reading = files.open(bin, "rb")
+    let alias_handle = reading
+    test.assert_equal(len(files.read(reading, 0)), 0)
+    assert_bytes(files.read(alias_handle, 2), b"\x00\xff")
+    assert_bytes(files.read(reading, 99), b"abc")
+    test.assert_equal(len(files.read(reading, 1)), 0)
+    files.close(alias_handle)
+    test.assert(is_closed(reading))
+    try
+        files.read(reading, 0)
+        throw AssertionError("閉じたファイルを読み取れました")
+    catch error: FileError
+        test.assert(is_closed(alias_handle))
+    endtry
+    try
+        files.read_text(bin)
+        throw AssertionError("不正な UTF-8 を読み取れました")
+    catch error: ValueError
+        test.assert_equal(len(files.read_bytes(bin)), 5)
+    endtry
+    let names = files.list_dir(sub)
+    test.assert_equal(len(names), 2)
+    test.assert(files.exists(name) and files.is_dir(sub))
+    test.assert(not files.exists(path.join(sub, "absent")))
+    test.assert_equal(path.basename(name), "日本語 text.txt")
+    test.assert_equal(path.extension(name) ?? "absent", "txt")
+    test.assert_equal(path.extension(".gitignore"), null)
+    test.assert_equal(path.extension("report."), null)
+    test.assert_equal(path.dirname(name), sub)
+    test.assert(path.is_absolute(name))
+    if system.os() == "windows" then
+        test.assert(path.is_absolute("C:\\data\\file.txt"))
+        test.assert(not path.is_absolute("C:data\\file.txt"))
+        test.assert_equal(path.basename("C:\\data\\file.txt"), "file.txt")
+        test.assert_equal(path.dirname("C:\\data\\file.txt"), "C:\\data")
+        test.assert_equal(path.join("C:\\data", "D:\\other"), "D:\\other")
+        env.set("XBN_Stdlib_Case", "case-value")
+        test.assert_equal(env.get("xbn_stdlib_case") ?? "absent", "case-value")
+        env.unset("XBN_STDLIB_CASE")
+        test.assert_equal(env.get("XBN_Stdlib_Case"), null)
+    else
+        test.assert_equal(path.join("a", "/b"), "/b")
+    endif
+
+    env.unset("XBN_STDLIB_MISSING")
+    env.set("XBN_STDLIB_EMPTY", "")
+    env.set("XBN_STDLIB_VALUE", "child-value")
+    test.assert_equal(env.get("XBN_STDLIB_MISSING"), null)
+    test.assert_equal(env.get("XBN_STDLIB_EMPTY") ?? "absent", "")
+    let child = system.run(args[1], [args[2], "arguments", "two words", "quote\"inside", "trailing\\", "", "日本語", "'; & literal"], b"INPUT\x00\xff")
+    test.assert_equal(child.exit_code ?? -1, 7)
+    test.assert_equal(decode(child.stdout), "引数と環境変数")
+    assert_bytes(child.stderr, b"error")
+    let eof = system.run(args[1], [args[2], "eof"])
+    test.assert_equal(eof.exit_code ?? -1, 0)
+    test.assert_equal(len(eof.stdout), 0)
+    test.assert_equal(len(eof.stderr), 0)
+    try
+        system.run(path.join(sub, "absent.exe"), [])
+        throw AssertionError("存在しないプログラムを実行できました")
+    catch error: ProcessError
+        test.assert_equal(env.get("XBN_STDLIB_VALUE") ?? "absent", "child-value")
+    endtry
+    let bulk = system.run(args[1], [args[2], "echo"], files.read_bytes(path.join(directory, "bulk")))
+    test.assert_equal(bulk.exit_code ?? -1, 0)
+    test.assert_equal(len(bulk.stdout), 524288)
+    test.assert_equal(len(bulk.stderr), 262144)
+    assert_bytes(slice(bulk.stdout, 262144, 262144), files.read_bytes(path.join(directory, "bulk")))
+    for i = 0 to 262143
+        test.assert_equal(bulk.stdout[i], byte(111))
+        test.assert_equal(bulk.stderr[i], byte(101))
+    next
+    env.unset("XBN_STDLIB_VALUE")
+    env.unset("XBN_STDLIB_EMPTY")
+endfunc
