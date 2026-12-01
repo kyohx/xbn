@@ -109,15 +109,26 @@ pub(crate) struct Token {
 }
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
-    tokenize(source, false)
+    lex_with_nesting(source, 0)
+}
+
+pub(crate) fn lex_with_nesting(source: &str, nesting: usize) -> Result<Vec<Token>, Diagnostic> {
+    tokenize(source, false, nesting)
 }
 
 pub(crate) fn lex_for_format(source: &str) -> Result<Vec<Token>, Diagnostic> {
-    tokenize(source, true)
+    tokenize(source, true, 0)
 }
 
-fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnostic> {
+fn tokenize(
+    source: &str,
+    preserve_comments: bool,
+    nesting: usize,
+) -> Result<Vec<Token>, Diagnostic> {
     limits::check_source(source)?;
+    if nesting > MAX_NESTING {
+        return Err(Limit::Nesting.diagnostic(Span { start: 0, end: 0 }));
+    }
     let mut chars = source.char_indices().peekable();
     let mut tokens = Vec::new();
     let mut depth: usize = 0;
@@ -189,7 +200,7 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::TextLiteral
             }
             'f' if chars.next_if(|(_, ch)| *ch == '"').is_some() => {
-                let end = interpolation_end(source, start + 2, false)?;
+                let end = interpolation_end(source, start + 2, false, nesting + depth)?;
                 while chars.next_if(|(index, _)| *index <= end).is_some() {}
                 Kind::InterpolatedLiteral
             }
@@ -198,7 +209,7 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::BytesLiteral
             }
             '{' => {
-                if depth == MAX_NESTING {
+                if nesting + depth == MAX_NESTING {
                     return Err(Limit::Nesting.diagnostic(Span {
                         start,
                         end: start + 1,
@@ -212,7 +223,7 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::RightBrace
             }
             '[' => {
-                if depth == MAX_NESTING {
+                if nesting + depth == MAX_NESTING {
                     return Err(Limit::Nesting.diagnostic(Span {
                         start,
                         end: start + 1,
@@ -226,7 +237,7 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::RightBracket
             }
             '(' => {
-                if depth == MAX_NESTING {
+                if nesting + depth == MAX_NESTING {
                     return Err(Limit::Nesting.diagnostic(Span {
                         start,
                         end: start + 1,
@@ -420,6 +431,7 @@ pub(crate) fn interpolation_end(
     source: &str,
     start: usize,
     field: bool,
+    mut nesting: usize,
 ) -> Result<usize, Diagnostic> {
     let error = || {
         Diagnostic::new(
@@ -427,8 +439,12 @@ pub(crate) fn interpolation_end(
             "補間文字列の引用符または波括弧を閉じてください".into(),
         )
     };
-    // Scan nested strings iteratively. Parsing enforces the shared nesting budget;
-    // scanning must also be safe before the inner parser has been entered.
+    // Strings and fields use separate frames, but only fields add nesting.
+    // Carry the caller's depth; at most 2 * MAX_NESTING + 1 frames can coexist.
+    if nesting > MAX_NESTING || (field && nesting == MAX_NESTING) {
+        return Err(Limit::Nesting.diagnostic(Span { start, end: start }));
+    }
+    nesting += usize::from(field);
     let mut frames = vec![(field, 0usize)];
     let mut chars = source[start..]
         .char_indices()
@@ -460,7 +476,16 @@ pub(crate) fn interpolation_end(
                         }
                     }
                 }
-                '{' if chars.next_if(|(_, ch)| *ch == '{').is_none() => frames.push((true, 0)),
+                '{' if chars.next_if(|(_, ch)| *ch == '{').is_none() => {
+                    if nesting == MAX_NESTING {
+                        return Err(Limit::Nesting.diagnostic(Span {
+                            start: index,
+                            end: index + 1,
+                        }));
+                    }
+                    nesting += 1;
+                    frames.push((true, 0));
+                }
                 '}' => {
                     chars.next_if(|(_, ch)| *ch == '}');
                 }
@@ -483,6 +508,7 @@ pub(crate) fn interpolation_end(
                 }
                 '{' => *braces += 1,
                 '}' if *braces == 0 => {
+                    nesting -= 1;
                     frames.pop();
                     if frames.is_empty() {
                         return Ok(index);
@@ -494,4 +520,107 @@ pub(crate) fn interpolation_end(
         }
     }
     Err(error())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{format_source, parse};
+
+    fn nested_fields(depth: usize, leaf: &str) -> String {
+        format!(
+            "let x = {}{leaf}{}\n",
+            "f\"{".repeat(depth),
+            "}\"".repeat(depth)
+        )
+    }
+
+    #[test]
+    fn interpolation_lexing_obeys_field_depth_not_frame_count() {
+        for depth in [127, 128, 129] {
+            for leaf in ["1", "f\"text\""] {
+                let source = nested_fields(depth, leaf);
+                for result in [lex(&source), lex_for_format(&source)] {
+                    if depth <= MAX_NESTING {
+                        result.unwrap();
+                    } else {
+                        assert_eq!(result.unwrap_err().limit, Some(Limit::Nesting));
+                    }
+                }
+                if depth <= MAX_NESTING {
+                    parse(&source).unwrap();
+                    format_source(&source).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_interpolation_is_rejected_early_within_the_file_limit() {
+        let source = "f\"{".repeat(limits::MAX_SOURCE_BYTES / 3);
+        assert!(source.len() <= limits::MAX_SOURCE_BYTES);
+        let error = lex(&source).unwrap_err();
+        assert_eq!(error.limit, Some(Limit::Nesting));
+    }
+
+    #[test]
+    fn nested_lexing_preserves_the_callers_budget() {
+        for base in [0, 1, 64, 128] {
+            let source = nested_fields(MAX_NESTING - base, "f\"text\"");
+            lex_with_nesting(&source, base).unwrap();
+            let source = nested_fields(MAX_NESTING - base + 1, "1");
+            let error = lex_with_nesting(&source, base).unwrap_err();
+            assert_eq!(error.limit, Some(Limit::Nesting));
+        }
+    }
+
+    #[test]
+    fn parser_shares_nesting_between_blocks_parentheses_and_interpolation() {
+        for depth in [127, 128, 129] {
+            for source in [
+                format!(
+                    "func main()\nreturn {}1{}\nendfunc\n",
+                    "f\"{".repeat(depth - 1),
+                    "}\"".repeat(depth - 1)
+                ),
+                format!(
+                    "let x = {}{}1{}{}\n",
+                    "(".repeat(64),
+                    "f\"{".repeat(depth - 64),
+                    "}\"".repeat(depth - 64),
+                    ")".repeat(64)
+                ),
+                format!(
+                    "let x = f\"{{{}{}1{}{}}}\"\n",
+                    "(".repeat(64),
+                    "f\"{".repeat(depth - 65),
+                    "}\"".repeat(depth - 65),
+                    ")".repeat(64)
+                ),
+            ] {
+                if depth <= MAX_NESTING {
+                    parse(&source).unwrap();
+                    format_source(&source).unwrap();
+                } else {
+                    assert_eq!(parse(&source).unwrap_err().limit, Some(Limit::Nesting));
+                    assert_eq!(
+                        format_source(&source).unwrap_err().limit,
+                        Some(Limit::Nesting)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escaped_braces_and_sibling_fields_do_not_accumulate_depth() {
+        let source = format!("let x = f\"{}\"\n", "{{}}".repeat(25_000));
+        lex(&source).unwrap();
+        lex_for_format(&source).unwrap();
+        assert_eq!(format_source(&source).unwrap(), source);
+        let source = format!("let x = f\"{}\"\n", "{1}".repeat(1000));
+        lex(&source).unwrap();
+        lex_for_format(&source).unwrap();
+        parse(&source).unwrap();
+    }
 }

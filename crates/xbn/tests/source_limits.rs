@@ -119,6 +119,10 @@ fn every_cli_entry_rejects_generated_inputs_before_analysis_or_execution() {
             ),
             "入れ子",
         ),
+        (
+            format!("let x = {}", "f\"{".repeat((MAX_SOURCE_BYTES - 8) / 3)),
+            "入れ子",
+        ),
         (format!("let x = a{}\n", ".a".repeat(1000)), "構文木"),
         (
             format!(

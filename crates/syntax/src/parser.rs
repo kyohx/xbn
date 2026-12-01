@@ -1,4 +1,4 @@
-use crate::lexer::{Kind, Token, lex};
+use crate::lexer::{Kind, Token, lex, lex_with_nesting};
 use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
     BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function,
@@ -846,27 +846,30 @@ impl Parser<'_> {
                 '{' => {
                     push_text(&mut parts, &mut chunk)?;
                     let field = index + 1;
-                    let close = crate::lexer::interpolation_end(self.source, field, true)?;
-                    let mut tokens = lex(&self.source[field..close]).map_err(|mut error| {
-                        error.span.start += field;
-                        error.span.end += field;
-                        error
-                    })?;
-                    for token in &mut tokens {
-                        token.span.start += field;
-                        token.span.end += field;
-                    }
                     if self.nesting == MAX_NESTING {
                         return Err(Limit::Nesting.diagnostic(Span {
                             start: field,
                             end: field,
                         }));
                     }
+                    let nesting = self.nesting + 1;
+                    let close =
+                        crate::lexer::interpolation_end(self.source, field, true, self.nesting)?;
+                    let mut tokens = lex_with_nesting(&self.source[field..close], nesting)
+                        .map_err(|mut error| {
+                            error.span.start += field;
+                            error.span.end += field;
+                            error
+                        })?;
+                    for token in &mut tokens {
+                        token.span.start += field;
+                        token.span.end += field;
+                    }
                     let mut parser = Parser {
                         source: self.source,
                         tokens,
                         cursor: 0,
-                        nesting: self.nesting + 1,
+                        nesting,
                         ast_base: self.ast_base + 1,
                     };
                     let expr = parser.expression(0)?;
