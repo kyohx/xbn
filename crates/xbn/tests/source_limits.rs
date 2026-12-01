@@ -25,6 +25,16 @@ impl Drop for Directory {
 }
 
 fn run(command: &str, path: &Path) -> Output {
+    #[cfg(unix)]
+    let mut builder = {
+        let mut command = Command::new("/bin/sh");
+        // Use structured arguments, including the executable and input path.
+        command
+            .args(["-c", "ulimit -s 1024 && exec \"$@\"", "xbn-limited-stack"])
+            .arg(env!("CARGO_BIN_EXE_xbn"));
+        command
+    };
+    #[cfg(not(unix))]
     let mut builder = Command::new(env!("CARGO_BIN_EXE_xbn"));
     builder.arg(command);
     if command == "test" {
@@ -194,4 +204,31 @@ fn fmt_does_not_replace_a_file_when_formatted_output_is_too_large() {
     rejected("fmt", &path, "整形後");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[test]
+fn accepted_boundaries_also_complete_analysis_on_the_minimum_stack() {
+    let directory = Directory::new();
+    let path = directory.0.join("accepted.xbn");
+    for source in [
+        format!("func main()\nlet x = 1{}\nendfunc\n", "+0".repeat(252)),
+        format!(
+            "func main()\n{}return\n{}endfunc\n",
+            "if true then\n".repeat(127),
+            "endif\n".repeat(127)
+        ),
+        format!(
+            "let x = {}1{}\nfunc main()\nendfunc\n",
+            "(".repeat(128),
+            ")".repeat(128)
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let output = run("check", &path);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
