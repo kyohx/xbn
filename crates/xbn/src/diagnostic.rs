@@ -14,6 +14,9 @@ pub(crate) fn render(path: &Path, source: &str, error: &Diagnostic) -> String {
         error.message
     )
     .unwrap();
+    if error.limit.is_some() {
+        return output;
+    }
     excerpt(&mut output, source, error.span);
     if let Some(span) = error.related {
         let (line, column) = position(source, span.start);

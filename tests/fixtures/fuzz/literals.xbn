@@ -1,0 +1,5 @@
+let a = "日本語\u{1f600}"
+let b = b"\xff\n"
+let c = """first
+second"""
+let d = f"value={1 + 2:04d} {{ok}}"

@@ -18,7 +18,7 @@ pub fn file(input: &Path) -> Result<(), String> {
             input.display()
         ));
     }
-    let source = fs::read_to_string(&path).map_err(read_error)?;
+    let source = crate::source::read(&path)?;
     let formatted =
         xb_syntax::format_source(&source).map_err(|error| render(input, &source, &error))?;
     if formatted != source {
@@ -42,7 +42,7 @@ fn replace(
         file.write_all(formatted.as_bytes())?;
         file.set_permissions(permissions)?;
         drop(file);
-        if fs::read(path)? != source.as_bytes() {
+        if crate::source::read(path).map_err(io::Error::other)? != source {
             return Err(io::Error::other("整形中に入力ファイルが変更されました"));
         }
         fs::rename(&temporary, path)

@@ -1,3 +1,4 @@
+use crate::limits::{self, Limit, MAX_IDENTIFIER_CHARS, MAX_NESTING};
 use crate::{Diagnostic, Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,7 @@ pub(crate) fn lex_for_format(source: &str) -> Result<Vec<Token>, Diagnostic> {
 }
 
 fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnostic> {
+    limits::check_source(source)?;
     let mut chars = source.char_indices().peekable();
     let mut tokens = Vec::new();
     let mut depth: usize = 0;
@@ -187,7 +189,7 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::TextLiteral
             }
             'f' if chars.next_if(|(_, ch)| *ch == '"').is_some() => {
-                let end = interpolation_end(source, start + 2, false, 0)?;
+                let end = interpolation_end(source, start + 2, false)?;
                 while chars.next_if(|(index, _)| *index <= end).is_some() {}
                 Kind::InterpolatedLiteral
             }
@@ -196,6 +198,12 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::BytesLiteral
             }
             '{' => {
+                if depth == MAX_NESTING {
+                    return Err(Limit::Nesting.diagnostic(Span {
+                        start,
+                        end: start + 1,
+                    }));
+                }
                 depth += 1;
                 Kind::LeftBrace
             }
@@ -204,6 +212,12 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::RightBrace
             }
             '[' => {
+                if depth == MAX_NESTING {
+                    return Err(Limit::Nesting.diagnostic(Span {
+                        start,
+                        end: start + 1,
+                    }));
+                }
                 depth += 1;
                 Kind::LeftBracket
             }
@@ -212,6 +226,12 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 Kind::RightBracket
             }
             '(' => {
+                if depth == MAX_NESTING {
+                    return Err(Limit::Nesting.diagnostic(Span {
+                        start,
+                        end: start + 1,
+                    }));
+                }
                 depth += 1;
                 Kind::LeftParen
             }
@@ -263,7 +283,12 @@ fn tokenize(source: &str, preserve_comments: bool) -> Result<Vec<Token>, Diagnos
                 while chars
                     .next_if(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
                     .is_some()
-                {}
+                {
+                    let end = chars.peek().map_or(source.len(), |(offset, _)| *offset);
+                    if end - start > MAX_IDENTIFIER_CHARS {
+                        return Err(Limit::IdentifierChars.diagnostic(Span { start, end }));
+                    }
+                }
                 let end = chars.peek().map_or(source.len(), |(offset, _)| *offset);
                 keyword(&source[start..end])
             }
@@ -395,7 +420,6 @@ pub(crate) fn interpolation_end(
     source: &str,
     start: usize,
     field: bool,
-    nesting: usize,
 ) -> Result<usize, Diagnostic> {
     let error = || {
         Diagnostic::new(
@@ -403,21 +427,26 @@ pub(crate) fn interpolation_end(
             "補間文字列の引用符または波括弧を閉じてください".into(),
         )
     };
-    if nesting >= 128 {
-        return Err(error());
-    }
+    // Scan nested strings iteratively. Parsing enforces the shared nesting budget;
+    // scanning must also be safe before the inner parser has been entered.
+    let mut frames = vec![(field, 0usize)];
     let mut chars = source[start..]
         .char_indices()
         .map(|(index, ch)| (start + index, ch))
         .peekable();
-    let mut braces = 0usize;
     while let Some((index, ch)) = chars.next() {
         if matches!(ch, '\n' | '\r') {
             return Err(error());
         }
-        if !field {
+        let (field, braces) = frames.last_mut().unwrap();
+        if !*field {
             match ch {
-                '"' => return Ok(index),
+                '"' => {
+                    frames.pop();
+                    if frames.is_empty() {
+                        return Ok(index);
+                    }
+                }
                 '\\' => {
                     if chars.next().is_some_and(|(_, ch)| ch == 'u')
                         && chars.next_if(|(_, ch)| *ch == '{').is_some()
@@ -431,10 +460,7 @@ pub(crate) fn interpolation_end(
                         }
                     }
                 }
-                '{' if chars.next_if(|(_, ch)| *ch == '{').is_none() => {
-                    let end = interpolation_end(source, index + 1, true, nesting + 1)?;
-                    while chars.next_if(|(index, _)| *index <= end).is_some() {}
-                }
+                '{' if chars.next_if(|(_, ch)| *ch == '{').is_none() => frames.push((true, 0)),
                 '}' => {
                     chars.next_if(|(_, ch)| *ch == '}');
                 }
@@ -448,17 +474,21 @@ pub(crate) fn interpolation_end(
                     .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
                     && chars.next_if(|(_, ch)| *ch == '"').is_some() =>
                 {
-                    let end = interpolation_end(source, index + 2, false, nesting + 1)?;
-                    while chars.next_if(|(index, _)| *index <= end).is_some() {}
+                    frames.push((false, 0))
                 }
                 '"' => scan_string(source, index, &mut chars, true)?,
                 '/' if chars.next_if(|(_, ch)| *ch == '*').is_some() => {
                     let end = source[index + 2..].find("*/").ok_or_else(error)? + index + 4;
                     while chars.next_if(|(offset, _)| *offset < end).is_some() {}
                 }
-                '{' => braces += 1,
-                '}' if braces == 0 => return Ok(index),
-                '}' => braces -= 1,
+                '{' => *braces += 1,
+                '}' if *braces == 0 => {
+                    frames.pop();
+                    if frames.is_empty() {
+                        return Ok(index);
+                    }
+                }
+                '}' => *braces -= 1,
                 _ => {}
             }
         }

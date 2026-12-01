@@ -1,4 +1,5 @@
 use crate::lexer::{Kind, lex_for_format};
+use crate::limits::{Limit, MAX_SOURCE_BYTES};
 use crate::{Diagnostic, parse};
 
 /// Formats a single syntactically valid source file without resolving imports.
@@ -15,6 +16,9 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
         formatter.whitespace(&source[end..token.span.start]);
         if token.kind != Kind::Eof {
             formatter.token(token.kind, &source[token.span.start..token.span.end]);
+        }
+        if formatter.output.len() > MAX_SOURCE_BYTES {
+            return Err(Limit::FormattedBytes.diagnostic(token.span));
         }
         end = token.span.end;
     }

@@ -102,7 +102,7 @@ impl Project {
             )));
         }
 
-        let source = fs::read_to_string(&canonical).map_err(io_error)?;
+        let source = crate::source::read(&canonical)?;
         let ast = xb_syntax::parse(&source).map_err(|error| render(&path, &source, &error))?;
         let names: Vec<_> = ast
             .items

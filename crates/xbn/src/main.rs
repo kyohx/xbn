@@ -2,6 +2,7 @@ mod diagnostic;
 mod format;
 mod native;
 mod project;
+mod source;
 #[cfg(target_os = "linux")]
 mod standalone;
 #[cfg(target_os = "macos")]
