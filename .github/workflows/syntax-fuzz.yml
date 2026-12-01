@@ -1,0 +1,94 @@
+name: Syntax fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Exploration time in seconds (1-600, excluding build and shrinking)
+        type: number
+        default: 60
+        required: true
+      seed:
+        description: Integer seed for reproducible input generation
+        type: string
+        default: '63'
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  syntax-fuzz:
+    name: Linux ARM64 syntax exploration
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    container:
+      image: rust:1.100.0-bookworm
+      options: --memory=1g
+    env:
+      FUZZ_SECONDS: ${{ inputs.seconds }}
+      FUZZ_SEED: ${{ inputs.seed }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record environment and validate settings
+        run: |
+          mkdir -p target/syntax-fuzz-run
+          python3 - <<'PY'
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import platform
+          import subprocess
+          import sys
+
+          record = {
+              "commit": os.environ["GITHUB_SHA"],
+              "ref": os.environ["GITHUB_REF"],
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "seconds": os.environ["FUZZ_SECONDS"],
+              "seed": os.environ["FUZZ_SEED"],
+              "max_bytes": 4096,
+              "timeout_seconds": 2,
+              "memory_mib": 512,
+              "shrink_seconds": 20,
+              "container_memory_mib": 1024,
+              "platform": platform.platform(),
+              "python": sys.version,
+              "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+          }
+          Path("target/syntax-fuzz-run/environment.json").write_text(
+              json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          try:
+              seconds = float(record["seconds"])
+              int(record["seed"])
+          except ValueError:
+              raise SystemExit("seconds must be numeric and seed must be an integer")
+          if not math.isfinite(seconds) or not 1 <= seconds <= 600:
+              raise SystemExit("seconds must be between 1 and 600")
+          PY
+      - name: Explore syntax properties
+        run: |
+          set -euo pipefail
+          python3 -u scripts/fuzz-syntax.py \
+            --seconds "$FUZZ_SECONDS" --seed "$FUZZ_SEED" \
+            --max-bytes 4096 --timeout 2 --memory-mib 512 \
+            --shrink-seconds 20 --artifacts target/syntax-failures \
+            2>&1 | tee target/syntax-fuzz-run/run.log
+      - name: Save execution record and failing inputs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: syntax-fuzz-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/syntax-fuzz-run/
+            target/syntax-failures/
+          if-no-files-found: ignore
+          retention-days: 7
