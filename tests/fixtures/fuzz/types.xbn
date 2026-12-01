@@ -1,0 +1,4 @@
+alias T = dict[str, set[int[]]]?
+func f(a: func(int) -> str) -> int
+return 2 ** 3 ** 2
+endfunc

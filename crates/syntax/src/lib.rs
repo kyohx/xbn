@@ -2,7 +2,10 @@ pub use xb_abi::ExceptionKind;
 
 mod formatter;
 mod lexer;
+pub mod limits;
 mod parser;
+#[cfg(test)]
+mod properties;
 
 pub use formatter::format_source;
 pub use parser::parse;
@@ -28,6 +31,7 @@ pub struct Diagnostic {
     pub message: String,
     pub hint: Option<String>,
     pub related: Option<Span>,
+    pub limit: Option<limits::Limit>,
 }
 
 impl Diagnostic {
@@ -37,6 +41,7 @@ impl Diagnostic {
             message,
             hint: None,
             related: None,
+            limit: None,
         }
     }
 

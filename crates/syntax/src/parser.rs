@@ -1,25 +1,82 @@
-use crate::lexer::{Kind, Token, lex};
+use crate::lexer::{Kind, Token, lex, lex_with_nesting};
+use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
     BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function,
     InterpolationPart, Item, Name, Parameter, Program, Span, Stmt, StmtKind, Type, UnaryOp,
 };
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
-    Parser {
-        source,
-        tokens: lex(source)?,
-        cursor: 0,
-    }
-    .program()
+    // Debug parser frames are larger than release frames. Do not depend on the
+    // caller's stack (Windows executables may have only 1 MiB by default).
+    limits::check_source(source)?;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("xbn-parser".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                Parser {
+                    source,
+                    tokens: lex(source)?,
+                    cursor: 0,
+                    nesting: 0,
+                    ast_base: 2,
+                }
+                .program()
+            })
+            .map_err(|error| {
+                Diagnostic::new(
+                    Span { start: 0, end: 0 },
+                    format!("解析用スレッドを作成できません: {error}"),
+                )
+            })?;
+        match worker.join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
 }
 
 struct Parser<'source> {
     source: &'source str,
     tokens: Vec<Token>,
     cursor: usize,
+    nesting: usize,
+    ast_base: usize,
 }
 
 impl Parser<'_> {
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.nesting == MAX_NESTING {
+            return Err(Limit::Nesting.diagnostic(self.current().span));
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    // Reserve the new AST parent before descending into any of its children.
+    fn child<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.ast_base + 1 >= MAX_AST_DEPTH {
+            return Err(Limit::AstDepth.diagnostic(self.current().span));
+        }
+        self.ast_base += 1;
+        let result = parse(self);
+        self.ast_base -= 1;
+        result
+    }
+
+    fn expr(&self, span: Span, kind: ExprKind) -> Result<Expr, Diagnostic> {
+        limits::check_expr(&kind, self.ast_base, span)?;
+        Ok(Expr { span, kind })
+    }
+
     fn program(&mut self) -> Result<Program, Diagnostic> {
         self.skip_newlines();
         let start = self.current().span;
@@ -169,6 +226,15 @@ impl Parser<'_> {
         &mut self,
         end: Kind,
         label: &str,
+        item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        self.nested(|parser| parser.list_until_inner(end, label, item))
+    }
+
+    fn list_until_inner<T>(
+        &mut self,
+        end: Kind,
+        label: &str,
         mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
     ) -> Result<Vec<T>, Diagnostic> {
         let mut items = Vec::new();
@@ -206,29 +272,31 @@ impl Parser<'_> {
                 self.expect(Kind::Set, "`set`")?;
             }
             self.expect(Kind::LeftBracket, "`[`")?;
-            let key = Box::new(self.ty()?);
-            let ty = if dict {
-                self.expect(Kind::Comma, "`,`")?;
-                Type::Dict(key, Box::new(self.ty()?))
-            } else {
-                Type::Set(key)
-            };
-            self.expect(Kind::RightBracket, "`]`")?;
-            ty
+            self.nested(|parser| {
+                let key = Box::new(parser.child(Self::ty)?);
+                let ty = if dict {
+                    parser.expect(Kind::Comma, "`,`")?;
+                    Type::Dict(key, Box::new(parser.child(Self::ty)?))
+                } else {
+                    Type::Set(key)
+                };
+                parser.expect(Kind::RightBracket, "`]`")?;
+                Ok(ty)
+            })?
         } else if self.take(Kind::Stream) {
             self.expect(Kind::LeftBracket, "`[`")?;
-            let element = self.ty()?;
+            let element = self.nested(|parser| parser.child(Self::ty))?;
             self.expect(Kind::RightBracket, "`]`")?;
             Type::Stream(Box::new(element))
         } else if self.take(Kind::Func) {
-            let params = self.parenthesized_list(Self::ty)?;
+            let params = self.parenthesized_list(|parser| parser.child(Self::ty))?;
             let result = self
                 .take(Kind::Arrow)
-                .then(|| self.ty().map(Box::new))
+                .then(|| self.nested(|parser| parser.child(Self::ty)).map(Box::new))
                 .transpose()?;
             Type::Function(params, result)
         } else if self.take(Kind::LeftParen) {
-            let ty = self.ty()?;
+            let ty = self.nested(Self::ty)?;
             self.expect(Kind::RightParen, "`)`")?;
             ty
         } else if self.current().kind == Kind::Ident {
@@ -244,7 +312,7 @@ impl Parser<'_> {
                     Kind::RightBracket | Kind::Comma
                 ) {
                 self.cursor += 1;
-                self.list_until(Kind::RightBracket, "`]`", Self::ty)?
+                self.list_until(Kind::RightBracket, "`]`", |parser| parser.child(Self::ty))?
             } else {
                 Vec::new()
             };
@@ -258,19 +326,25 @@ impl Parser<'_> {
         };
         loop {
             if self.take(Kind::Question) {
+                limits::check_type(&ty, self.ast_base + 1, self.current().span)?;
                 ty = Type::Optional(Box::new(ty));
                 continue;
             }
             if !self.take(Kind::LeftBracket) {
                 break;
             }
-            let mut rank = 1;
-            while self.take(Kind::Comma) {
-                rank += 1;
-            }
-            self.expect(Kind::RightBracket, "`]`")?;
+            let rank = self.nested(|parser| {
+                let mut rank = 1;
+                while parser.take(Kind::Comma) {
+                    rank += 1;
+                }
+                parser.expect(Kind::RightBracket, "`]`")?;
+                Ok(rank)
+            })?;
+            limits::check_type(&ty, self.ast_base + 1, self.current().span)?;
             ty = Type::Array(Box::new(ty), rank);
         }
+        limits::check_type(&ty, self.ast_base, self.current().span)?;
         Ok(ty)
     }
 
@@ -289,6 +363,10 @@ impl Parser<'_> {
     }
 
     fn body(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
+        self.nested(|parser| parser.body_inner(stops))
+    }
+
+    fn body_inner(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
         let mut statements = Vec::new();
         while self.current().kind != Kind::Eof && !stops.contains(&self.current().kind) {
             if is_block_end(self.current().kind) {
@@ -301,6 +379,16 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self) -> Result<Stmt, Diagnostic> {
+        if self.ast_base >= MAX_AST_DEPTH {
+            return Err(Limit::AstDepth.diagnostic(self.current().span));
+        }
+        self.ast_base += 1;
+        let result = self.statement_inner();
+        self.ast_base -= 1;
+        result
+    }
+
+    fn statement_inner(&mut self) -> Result<Stmt, Diagnostic> {
         let start = self.current().span;
         let kind = match self.current().kind {
             Kind::Let | Kind::Const => StmtKind::Declare(self.declaration()?),
@@ -507,8 +595,15 @@ impl Parser<'_> {
         let mut lhs = self.prefix()?;
         loop {
             let start = lhs.span;
+            if matches!(
+                self.current().kind,
+                Kind::LeftParen | Kind::Dot | Kind::LeftBracket
+            ) {
+                limits::check_expr(&lhs.kind, self.ast_base + 1, start)?;
+            }
             let kind = if self.current().kind == Kind::LeftParen {
-                let args = self.parenthesized_list(|parser| parser.expression(0))?;
+                let args =
+                    self.parenthesized_list(|parser| parser.child(|parser| parser.expression(0)))?;
                 ExprKind::Call {
                     target: Box::new(lhs),
                     args,
@@ -520,12 +615,18 @@ impl Parser<'_> {
                 }
             } else if self.take(Kind::LeftBracket) {
                 let checkpoint = self.cursor;
-                let types = self.list_until(Kind::RightBracket, "`]`", Self::ty).ok();
+                let types = match self
+                    .list_until(Kind::RightBracket, "`]`", |parser| parser.child(Self::ty))
+                {
+                    Ok(types) => Some(types),
+                    Err(error) if error.limit.is_some() => return Err(error),
+                    Err(_) => None,
+                };
                 let type_end = self.cursor;
                 self.cursor = checkpoint;
-                let indices = match self
-                    .list_until(Kind::RightBracket, "`]`", |parser| parser.expression(0))
-                {
+                let indices = match self.list_until(Kind::RightBracket, "`]`", |parser| {
+                    parser.child(|parser| parser.expression(0))
+                }) {
                     Ok(indices) => indices,
                     Err(_) if types.is_some() => {
                         self.cursor = type_end;
@@ -541,10 +642,7 @@ impl Parser<'_> {
             } else {
                 break;
             };
-            lhs = Expr {
-                span: start.through(self.tokens[self.cursor - 1].span),
-                kind,
-            };
+            lhs = self.expr(start.through(self.tokens[self.cursor - 1].span), kind)?;
         }
         let mut compared = false;
         while let Some((op, bp)) = infix(self.current().kind) {
@@ -561,12 +659,18 @@ impl Parser<'_> {
                 compared = true;
             }
             self.cursor += 1;
-            let rhs = self
-                .expression(bp + u8::from(!matches!(op, BinaryOp::Coalesce | BinaryOp::Power)))?;
-            lhs = Expr {
-                span: lhs.span.through(rhs.span),
-                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
-            };
+            limits::check_expr(&lhs.kind, self.ast_base + 1, lhs.span)?;
+            let rhs = self.nested(|parser| {
+                parser.child(|parser| {
+                    parser.expression(
+                        bp + u8::from(!matches!(op, BinaryOp::Coalesce | BinaryOp::Power)),
+                    )
+                })
+            })?;
+            lhs = self.expr(
+                lhs.span.through(rhs.span),
+                ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+            )?;
         }
         Ok(lhs)
     }
@@ -586,27 +690,26 @@ impl Parser<'_> {
                     && self.text(operand).trim_start_matches('0') == "9223372036854775808"
                 {
                     self.cursor += 1;
-                    return Ok(Expr {
-                        span: token.span.through(operand.span),
-                        kind: ExprKind::Int(i64::MIN),
-                    });
+                    return Ok(
+                        self.expr(token.span.through(operand.span), ExprKind::Int(i64::MIN))?
+                    );
                 }
-                let expr = self.expression(10)?;
+                let expr = self.nested(|parser| parser.child(|parser| parser.expression(10)))?;
                 if token.kind == Kind::Plus {
-                    return Ok(Expr {
-                        span: token.span.through(expr.span),
-                        kind: ExprKind::Unary(UnaryOp::Positive, Box::new(expr)),
-                    });
+                    return self.expr(
+                        token.span.through(expr.span),
+                        ExprKind::Unary(UnaryOp::Positive, Box::new(expr)),
+                    );
                 }
                 let operator = match token.kind {
                     Kind::Minus => UnaryOp::Negate,
                     Kind::BitNot => UnaryOp::BitNot,
                     _ => UnaryOp::Not,
                 };
-                return Ok(Expr {
-                    span: token.span.through(expr.span),
-                    kind: ExprKind::Unary(operator, Box::new(expr)),
-                });
+                return self.expr(
+                    token.span.through(expr.span),
+                    ExprKind::Unary(operator, Box::new(expr)),
+                );
             }
             Kind::InterpolatedLiteral => {
                 self.cursor += 1;
@@ -635,26 +738,27 @@ impl Parser<'_> {
             Kind::LeftBrace => {
                 self.cursor += 1;
                 let items = self.list_until(Kind::RightBrace, "`}`", |parser| {
-                    let first = parser.expression(0)?;
+                    let first = parser.child(|parser| parser.expression(0))?;
                     let second = parser
                         .take(Kind::Colon)
-                        .then(|| parser.expression(0))
+                        .then(|| parser.child(|parser| parser.expression(0)))
                         .transpose()?;
                     Ok((first, second))
                 })?;
-                return Ok(Expr {
-                    span: token.span.through(self.tokens[self.cursor - 1].span),
-                    kind: ExprKind::Braces(items),
-                });
+                return self.expr(
+                    token.span.through(self.tokens[self.cursor - 1].span),
+                    ExprKind::Braces(items),
+                );
             }
             Kind::LeftBracket => {
                 self.cursor += 1;
-                let items =
-                    self.list_until(Kind::RightBracket, "`]`", |parser| parser.expression(0))?;
-                return Ok(Expr {
-                    span: token.span.through(self.tokens[self.cursor - 1].span),
-                    kind: ExprKind::Array(items),
-                });
+                let items = self.list_until(Kind::RightBracket, "`]`", |parser| {
+                    parser.child(|parser| parser.expression(0))
+                })?;
+                return self.expr(
+                    token.span.through(self.tokens[self.cursor - 1].span),
+                    ExprKind::Array(items),
+                );
             }
             Kind::Decimal => {
                 self.cursor += 1;
@@ -682,20 +786,17 @@ impl Parser<'_> {
             Kind::Ident => ExprKind::Name(self.name()?),
             Kind::LeftParen => {
                 self.cursor += 1;
-                let mut expr = self.expression(0)?;
+                let mut expr = self.nested(|parser| parser.expression(0))?;
                 let end = self.expect(Kind::RightParen, "`)`")?;
                 expr.span = token.span.through(end.span);
                 return Ok(expr);
             }
             _ => return Err(self.expected("式")),
         };
-        Ok(Expr {
-            span: token.span,
-            kind,
-        })
+        self.expr(token.span, kind)
     }
 
-    fn interpolation(&self, token: Token) -> Result<Vec<InterpolationPart>, Diagnostic> {
+    fn interpolation(&mut self, token: Token) -> Result<Vec<InterpolationPart>, Diagnostic> {
         let start = token.span.start + 2;
         let end = token.span.end - 1;
         let mut chars = self.source[start..end]
@@ -745,12 +846,21 @@ impl Parser<'_> {
                 '{' => {
                     push_text(&mut parts, &mut chunk)?;
                     let field = index + 1;
-                    let close = crate::lexer::interpolation_end(self.source, field, true, 0)?;
-                    let mut tokens = lex(&self.source[field..close]).map_err(|mut error| {
-                        error.span.start += field;
-                        error.span.end += field;
-                        error
-                    })?;
+                    if self.nesting == MAX_NESTING {
+                        return Err(Limit::Nesting.diagnostic(Span {
+                            start: field,
+                            end: field,
+                        }));
+                    }
+                    let nesting = self.nesting + 1;
+                    let close =
+                        crate::lexer::interpolation_end(self.source, field, true, self.nesting)?;
+                    let mut tokens = lex_with_nesting(&self.source[field..close], nesting)
+                        .map_err(|mut error| {
+                            error.span.start += field;
+                            error.span.end += field;
+                            error
+                        })?;
                     for token in &mut tokens {
                         token.span.start += field;
                         token.span.end += field;
@@ -759,6 +869,8 @@ impl Parser<'_> {
                         source: self.source,
                         tokens,
                         cursor: 0,
+                        nesting,
+                        ast_base: self.ast_base + 1,
                     };
                     let expr = parser.expression(0)?;
                     let format = if parser.take(Kind::Colon) {

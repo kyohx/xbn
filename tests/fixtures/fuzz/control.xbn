@@ -1,0 +1,9 @@
+func main()
+/* a
+comment */
+if not false then
+print(f"{f"{1}"}")
+else
+print([1,2][0])
+endif
+endfunc

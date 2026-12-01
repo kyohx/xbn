@@ -2,6 +2,7 @@ mod diagnostic;
 mod format;
 mod native;
 mod project;
+mod source;
 #[cfg(target_os = "linux")]
 mod standalone;
 #[cfg(target_os = "macos")]
@@ -24,6 +25,25 @@ const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>]\n        xbn build --emit=obj <入力.xbn> [-o <オブジェクトファイル>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
+    // Accepted ASTs are also visited recursively by semantic analysis and code
+    // generation. Protect those phases and their cleanup on small OS stacks.
+    let worker = std::thread::Builder::new()
+        .name("xbn-compiler".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(compiler_main);
+    match worker {
+        Ok(worker) => match worker.join() {
+            Ok(status) => status,
+            Err(panic) => std::panic::resume_unwind(panic),
+        },
+        Err(error) => {
+            eprintln!("コンパイル用スレッドを作成できません: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn compiler_main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
         println!("XBN コンパイラ {VERSION}\n{USAGE}");
