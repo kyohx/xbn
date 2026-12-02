@@ -306,6 +306,10 @@
         },
         {
           "type": "STRING",
+          "value": "elseif"
+        },
+        {
+          "type": "STRING",
           "value": "endif"
         },
         {

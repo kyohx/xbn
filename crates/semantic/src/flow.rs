@@ -84,14 +84,18 @@ fn statement_flow(statement: &HirStmt) -> Flow {
             breaks: true,
         },
         HirStmt::If {
-            condition,
-            then_body,
+            branches,
             else_body,
-        } => match known_bool(condition) {
-            Some(true) => sequence(then_body),
-            Some(false) => sequence(else_body),
-            None => merge(sequence(then_body), sequence(else_body)),
-        },
+        } => branches
+            .iter()
+            .rev()
+            .fold(sequence(else_body), |tail, branch| {
+                match known_bool(&branch.condition) {
+                    Some(true) => sequence(&branch.body),
+                    Some(false) => tail,
+                    None => merge(sequence(&branch.body), tail),
+                }
+            }),
         HirStmt::While { condition, body } => Flow {
             falls_through: known_bool(condition) != Some(true) || sequence(body).breaks,
             breaks: false,
@@ -175,7 +179,7 @@ pub(super) fn known_int(expr: &HirExpr) -> Option<i64> {
     }
 }
 
-fn known_bool(expr: &HirExpr) -> Option<bool> {
+pub(super) fn known_bool(expr: &HirExpr) -> Option<bool> {
     match &expr.kind {
         HirExprKind::Bool(value) => Some(*value),
         HirExprKind::Int(value) if expr.ty == Type::Bool => Some(*value != 0),

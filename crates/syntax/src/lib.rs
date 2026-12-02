@@ -144,8 +144,7 @@ pub enum StmtKind {
     },
     Print(Vec<Expr>),
     If {
-        condition: Expr,
-        then_body: Vec<Stmt>,
+        branches: Vec<IfBranch>,
         else_body: Vec<Stmt>,
     },
     While {
@@ -170,6 +169,12 @@ pub enum StmtKind {
         cases: Vec<Case>,
         fallback: Vec<Stmt>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfBranch {
+    pub condition: Expr,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

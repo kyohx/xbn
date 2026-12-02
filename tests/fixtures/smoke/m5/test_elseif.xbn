@@ -1,0 +1,172 @@
+import test
+import string
+
+let trace = 0
+
+func mark(digit: int, result: bool) -> bool
+    trace = trace * 10 + digit
+    return result
+endfunc
+
+func choose(value: int) -> int
+    if value <= 0 then
+        return 0
+    elseif value <= 10 then
+        return 1
+    elseif value <= 20 then
+        return 2
+    else
+        return 3
+    endif
+endfunc
+
+func without_else(value: int) -> int
+    if value == 1 then
+        return 1
+    elseif value == 2 then
+        return 2
+    endif
+    return 0
+endfunc
+
+func single_with_else(value: int) -> int
+    if value == 1 then
+        return 1
+    elseif value == 2 then
+        return 2
+    else
+        return 0
+    endif
+endfunc
+
+func ordered(selected: int) -> int
+    if mark(1, selected == 1) then
+        return 1
+    elseif mark(2, selected == 2) then
+        return 2
+    elseif mark(3, selected == 3) then
+        return 3
+    endif
+    return 0
+endfunc
+
+func fail_condition() -> bool
+    mark(2, false)
+    throw ValueError("condition")
+endfunc
+
+func propagates_condition_error()
+    try
+        if mark(1, false) then
+            test.assert(false, "first body")
+        elseif fail_condition() then
+            test.assert(false, "failed condition body")
+        elseif mark(3, true) then
+            test.assert(false, "later condition")
+        else
+            test.assert(false, "fallback")
+        endif
+        test.assert(false, "continuation")
+    finally
+        trace = trace * 10 + 9
+    endtry
+endfunc
+
+func scoped[T](value: T, selected: int) -> T
+    if selected == 1 then
+        let local: T = value
+        return local
+    elseif selected == 2 then
+        let local: T = value
+        return local
+    elseif selected == 3 then
+        let local: T = value
+        return local
+    else
+        let local: T = value
+        return local
+    endif
+endfunc
+
+func narrowed(value: int?) -> int
+    if value == null then
+        return 0
+    elseif value > 10 then
+        return value
+    elseif value > 0 then
+        let local: int = value
+        return local + 1
+    else
+        let local: int = value
+        return local - 1
+    endif
+endfunc
+
+func sequence() -> stream[int]
+    if false then
+    elseif false then
+    elseif true then
+        yield 42
+    else
+        yield 0
+    endif
+endfunc
+
+func test_elseif()
+    test.assert_equal(choose(0), 0)
+    test.assert_equal(choose(5), 1)
+    test.assert_equal(choose(15), 2)
+    test.assert_equal(choose(25), 3)
+    test.assert_equal(without_else(1), 1)
+    test.assert_equal(without_else(2), 2)
+    test.assert_equal(without_else(3), 0)
+    test.assert_equal(single_with_else(1), 1)
+    test.assert_equal(single_with_else(2), 2)
+    test.assert_equal(single_with_else(3), 0)
+    trace = 0
+    test.assert_equal(ordered(1), 1)
+    test.assert_equal(trace, 1)
+    trace = 0
+    test.assert_equal(ordered(2), 2)
+    test.assert_equal(trace, 12)
+    trace = 0
+    test.assert_equal(ordered(3), 3)
+    test.assert_equal(trace, 123)
+    trace = 0
+    test.assert_equal(ordered(0), 0)
+    test.assert_equal(trace, 123)
+    trace = 0
+    test.assert_throws[ValueError](propagates_condition_error)
+    test.assert_equal(trace, 129)
+    for selected = 0 to 3
+        test.assert_equal(scoped("branch", selected), "branch")
+    next
+    test.assert_equal(narrowed(null), 0)
+    test.assert_equal(narrowed(20), 20)
+    test.assert_equal(narrowed(5), 6)
+    test.assert_equal(narrowed(0), -1)
+    let sum = 0
+    for item in sequence()
+        sum += item
+    next
+    test.assert_equal(sum, 42)
+    while true
+        if false then
+            test.assert(false, "first loop body")
+        elseif true then
+            break
+        else
+            test.assert(false, "fallback loop body")
+        endif
+    endwhile
+    let text = "managed"
+    if string.len(text + "1") == 0 then
+        test.assert(false, "first managed condition")
+    elseif string.len(text + "2") == 8 then
+        let text = "branch-local"
+        test.assert_equal(text, "branch-local")
+    elseif string.len(text + "3") > 0 then
+        test.assert(false, "later managed condition")
+    endif
+    test.assert_equal(text, "managed")
+endfunc

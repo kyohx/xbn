@@ -29,11 +29,13 @@ pub(super) fn statement<'ast, V: Visit<'ast> + ?Sized>(
 ) -> ControlFlow<V::Break> {
     match &stmt.kind {
         StmtKind::If {
-            then_body,
+            branches,
             else_body,
             ..
         } => {
-            statements(visitor, then_body)?;
+            for branch in branches {
+                statements(visitor, &branch.body)?;
+            }
             statements(visitor, else_body)?;
         }
         StmtKind::While { body, .. }
@@ -101,11 +103,13 @@ pub(super) fn statement_mut<V: VisitMut + ?Sized>(
 ) -> Result<(), V::Error> {
     match &mut stmt.kind {
         StmtKind::If {
-            then_body,
+            branches,
             else_body,
             ..
         } => {
-            statements_mut(visitor, then_body)?;
+            for branch in branches {
+                statements_mut(visitor, &mut branch.body)?;
+            }
             statements_mut(visitor, else_body)?;
         }
         StmtKind::While { body, .. }

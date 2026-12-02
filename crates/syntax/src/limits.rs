@@ -309,6 +309,56 @@ mod tests {
     }
 
     #[test]
+    fn elseif_width_does_not_consume_nesting_or_ast_depth() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                for count in [127, 128, 129, 255, 256, 257, 10_000] {
+                    let source = format!(
+                        "func main()\nif false then\n{}endif\nendfunc\n",
+                        "elseif false then\n".repeat(count)
+                    );
+                    let formatted = format_source(&source).unwrap();
+                    parse(&formatted).unwrap();
+                    assert_eq!(format_source(&formatted).unwrap(), formatted);
+                    let incomplete = source.trim_end_matches("endif\nendfunc\n");
+                    let error = parse(incomplete).unwrap_err();
+                    assert_eq!(error.limit, None);
+                    assert_eq!(error.span.start, incomplete.len());
+                    assert!(error.message.contains("`endif`"));
+                }
+                for enclosing in [126, 127] {
+                    let source = format!(
+                        "func main()\n{}if false then\n{}endif\n{}endfunc\n",
+                        "if true then\n".repeat(enclosing),
+                        "elseif false then\n".repeat(300),
+                        "endif\n".repeat(enclosing)
+                    );
+                    if enclosing == 126 {
+                        format_source(&source).unwrap();
+                    } else {
+                        limit(&source, Limit::Nesting);
+                    }
+                }
+                for depth in [255, 256, 257] {
+                    let source = format!(
+                        "func main()\nif false then\n{}elseif true then\nreturn a{}\nendif\nendfunc\n",
+                        "elseif false then\n".repeat(300),
+                        ".a".repeat(depth - 5)
+                    );
+                    if depth <= MAX_AST_DEPTH {
+                        parse(&source).unwrap();
+                    } else {
+                        limit(&source, Limit::AstDepth);
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn formatted_size_is_checked_before_returning_output() {
         let source = format!("func main()\n{}endfunc\n", "print(1)\n".repeat(90_000));
         assert!(source.len() < MAX_SOURCE_BYTES);

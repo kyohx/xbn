@@ -264,6 +264,11 @@ fn overload_diagnostics_keep_single_candidate_errors_and_competing_candidate_spa
 const BLOCKS: &[(&str, &str)] = &[
     ("if true then\n", "\nendif"),
     ("if false then\nelse\n", "\nendif"),
+    ("if false then\nelseif true then\n", "\nendif"),
+    (
+        "if false then\nelseif false then\nelseif true then\n",
+        "\nendif",
+    ),
     ("while false\n", "\nendwhile"),
     ("for i = 1 to 1\n", "\nnext"),
     ("for i in [1]\n", "\nnext"),
@@ -529,5 +534,162 @@ fn nested_type_errors_preserve_resolution_and_validation_order() {
         let error = check(&source).unwrap_err();
         assert_eq!(error.message, expected, "{body}");
         assert_eq!(&source[error.span.start..error.span.end], marked, "{body}");
+    }
+}
+
+#[test]
+fn elseif_checks_unreachable_conditions_bodies_and_sibling_scopes() {
+    for (body, expected, token) in [
+        (
+            "if true then\nelseif 1 then\nendif",
+            "必要な型は `bool`",
+            "1 then",
+        ),
+        (
+            "if true then\nelseif false then\nlet bad: int = true\nendif",
+            "必要な型は `int`",
+            "true\nendif",
+        ),
+        (
+            "if true then\nlet branch_local = 1\nelseif branch_local == 1 then\nendif",
+            "未定義の名前です: branch_local",
+            "branch_local ==",
+        ),
+        (
+            "if false then\nelseif true then\nlet branch_local = 1\nelseif false then\nprint(branch_local)\nendif",
+            "未定義の名前です: branch_local",
+            "branch_local)",
+        ),
+        (
+            "if false then\nelseif true then\nlet branch_local = 1\nelse\nprint(branch_local)\nendif",
+            "未定義の名前です: branch_local",
+            "branch_local)",
+        ),
+        (
+            "if false then\nelseif true then\nlet branch_local = 1\nendif\nprint(branch_local)",
+            "未定義の名前です: branch_local",
+            "branch_local)",
+        ),
+    ] {
+        let source = format!("func main()\n{body}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains(expected), "{error:?}");
+        assert_eq!(error.span.start, source.find(token).unwrap(), "{error:?}");
+    }
+    check("func main()\nif false then\nlet local = 1\nelseif true then\nlet local = false\nelse\nlet local = \"text\"\nendif\nendfunc\n").unwrap();
+}
+
+#[test]
+fn elseif_optional_facts_match_nested_if_else() {
+    for (body, accepted) in [
+        (
+            "if x == null then\nreturn\nelseif x > 0 then\nlet n: int = x\nelseif flag then\nlet n: int = x\nelse\nlet n: int = x\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if flag then\nreturn\nelseif x != null then\nlet n: int = x\nelse\nreturn\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if flag then\nx = null\nelseif x == null then\nreturn\nelse\nlet n: int = x\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x != null then\nelseif flag then\nlet n: int = x\nendif",
+            false,
+        ),
+        (
+            "if flag then\nelseif x != null then\nx = null\nlet n: int = x\nendif",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nelseif false then\nreturn\nendif\nlet n: int = x",
+            true,
+        ),
+        // A suffix that cannot fall through must not erase the first branch's facts.
+        (
+            "if x != null then\nelseif true then\nreturn\nelse\nreturn\nendif\nlet n: int = x",
+            true,
+        ),
+        // Keep constant-condition fact merging compatible with the pre-elseif
+        // analyzer, including its conservative handling of unreachable writes.
+        (
+            "if x == null then\nreturn\nendif\nif false then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif true then\nelse\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif true then\nelse\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nreturn\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif true then\nreturn\nelse\nx = null\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif not flag then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+    ] {
+        let mut count = 0;
+        let mut nested = String::new();
+        for line in body.lines() {
+            if let Some(condition) = line.strip_prefix("elseif ") {
+                count += 1;
+                nested.push_str(&format!("else\nif {condition}\n"));
+            } else {
+                if line == "endif" {
+                    nested.push_str(&"endif\n".repeat(count));
+                }
+                nested.push_str(line);
+                nested.push('\n');
+            }
+        }
+        let program = |body: &str| {
+            format!("func main()\nendfunc\nfunc f(x: int?, flag: bool)\n{body}\nendfunc\n")
+        };
+        let result = check(&program(body));
+        let reference = check(&program(&nested));
+        assert_eq!(result.is_ok(), accepted, "{body}: {result:?}");
+        assert_eq!(result.is_ok(), reference.is_ok(), "{body}");
+        if let (Err(actual), Err(expected)) = (result, reference) {
+            assert_eq!(actual.message, expected.message, "{body}");
+        }
+    }
+}
+
+#[test]
+fn elseif_return_analysis_matches_nested_branches() {
+    for (body, accepted) in [
+        (
+            "if flag then\nreturn 1\nelseif not flag then\nreturn 2\nelse\nreturn 3\nendif",
+            true,
+        ),
+        (
+            "if flag then\nreturn 1\nelseif true then\nreturn 2\nendif",
+            true,
+        ),
+        (
+            "if flag then\nreturn 1\nelseif false then\nreturn 2\nendif",
+            false,
+        ),
+        (
+            "if flag then\nelseif true then\nreturn 2\nelse\nreturn 3\nendif",
+            false,
+        ),
+    ] {
+        let source = format!("func main()\nendfunc\nfunc f(flag: bool) -> int\n{body}\nendfunc\n");
+        assert_eq!(check(&source).is_ok(), accepted, "{source}");
     }
 }

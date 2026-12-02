@@ -781,6 +781,10 @@
     "named": false
   },
   {
+    "type": "elseif",
+    "named": false
+  },
+  {
     "type": "endenum",
     "named": false
   },

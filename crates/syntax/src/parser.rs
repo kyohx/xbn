@@ -1,7 +1,7 @@
 use crate::lexer::{Kind, Token, lex, lex_with_nesting};
 use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
-    BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function,
+    BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function, IfBranch,
     InterpolationPart, Item, Name, Parameter, Program, Span, Stmt, StmtKind, Type, UnaryOp,
 };
 
@@ -457,11 +457,18 @@ impl Parser<'_> {
                 StmtKind::Print(self.parenthesized_list(|parser| parser.expression(0))?)
             }
             Kind::If => {
-                self.cursor += 1;
-                let condition = self.expression(0)?;
-                self.expect(Kind::Then, "`then`")?;
-                self.line_end()?;
-                let then_body = self.body(&[Kind::Else, Kind::EndIf])?;
+                let mut branches = Vec::new();
+                loop {
+                    self.cursor += 1;
+                    let condition = self.expression(0)?;
+                    self.expect(Kind::Then, "`then`")?;
+                    self.line_end()?;
+                    let body = self.body(&[Kind::ElseIf, Kind::Else, Kind::EndIf])?;
+                    branches.push(IfBranch { condition, body });
+                    if self.current().kind != Kind::ElseIf {
+                        break;
+                    }
+                }
                 let else_body = if self.take(Kind::Else) {
                     self.line_end()?;
                     self.body(&[Kind::EndIf])?
@@ -470,8 +477,7 @@ impl Parser<'_> {
                 };
                 self.expect(Kind::EndIf, "`endif`")?;
                 StmtKind::If {
-                    condition,
-                    then_body,
+                    branches,
                     else_body,
                 }
             }
@@ -1048,6 +1054,7 @@ fn is_block_end(kind: Kind) -> bool {
         Kind::EndFunc
             | Kind::EndIf
             | Kind::Else
+            | Kind::ElseIf
             | Kind::EndWhile
             | Kind::Next
             | Kind::Catch
@@ -1150,6 +1157,98 @@ mod tests {
         match &program.items[0] {
             Item::Function(function) => &function.statements,
             _ => panic!("expected function"),
+        }
+    }
+
+    #[test]
+    fn parses_sibling_elseif_branches_and_nested_ifs() {
+        for count in [0, 1, 3] {
+            for fallback in ["", "else\nprint(9)\n"] {
+                let source = format!(
+                    "func main()\nif true then\nif false then\nendif\n{}{fallback}endif\nendfunc\n",
+                    "elseif false then\nprint(1)\n".repeat(count)
+                );
+                let program = parse(&source).unwrap();
+                let StmtKind::If {
+                    branches,
+                    else_body,
+                } = &main_body(&program)[0].kind
+                else {
+                    panic!("expected if");
+                };
+                assert_eq!(branches.len(), count + 1);
+                assert_eq!(else_body.len(), usize::from(!fallback.is_empty()));
+                assert!(matches!(branches[0].body[0].kind, StmtKind::If { .. }));
+                for branch in &branches[1..] {
+                    assert_eq!(
+                        &source[branch.condition.span.start..branch.condition.span.end],
+                        "false"
+                    );
+                    assert_eq!(branch.body.len(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_misplaced_or_incomplete_elseif_with_positions() {
+        for (source, token, expected) in [
+            ("elseif true then\n", "elseif", "トップレベル宣言"),
+            (
+                "func main()\nelseif true then\nendfunc\n",
+                "elseif",
+                "`endfunc`",
+            ),
+            (
+                "func main()\nif false then\nelseif true\nendif\nendfunc\n",
+                "\nendif",
+                "`then`",
+            ),
+            (
+                "func main()\nif false then\nelseif then\nendif\nendfunc\n",
+                "then\nendif",
+                "式",
+            ),
+            (
+                "func main()\nif false then\nelseif true then\nendfunc\n",
+                "endfunc",
+                "`endif`",
+            ),
+            (
+                "func main()\nif false then\nelseif true then\n",
+                "",
+                "`endif`",
+            ),
+            (
+                "func main()\nif false then\nelse\nelseif true then\nendif\nendfunc\n",
+                "elseif",
+                "`endif`",
+            ),
+            (
+                "func main()\nif false then\nelseif true then\nelse\nelse\nendif\nendfunc\n",
+                "else\nendif",
+                "`endif`",
+            ),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(expected), "{source}: {error:?}");
+            let position = if token.is_empty() {
+                source.len()
+            } else {
+                source.find(token).unwrap()
+            };
+            assert_eq!(error.span.start, position, "{source}: {error:?}");
+            assert!(error.hint.is_some());
+            assert_eq!(error.limit, None);
+        }
+        for source in [
+            "let elseif = 1\n",
+            "func elseif()\nendfunc\n",
+            "alias elseif = int\n",
+        ] {
+            let error = parse(source).unwrap_err();
+            assert_eq!(&source[error.span.start..error.span.end], "elseif");
+            assert!(error.message.contains("名前"));
         }
     }
 

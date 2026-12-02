@@ -3,6 +3,8 @@ func main()
 comment */
 if not false then
 print(f"{f"{1}"}")
+elseif true then
+print("elseif")
 else
 print([1,2][0])
 endif

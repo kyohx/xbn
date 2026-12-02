@@ -41,7 +41,7 @@
         { "name": "storage.type.xbn", "match": "\\b(?:func|struct|enum|alias|let|const)\\b" },
         {
           "name": "keyword.control.xbn",
-          "match": "\\b(?:endfunc|endstruct|endenum|return|yield|try|catch|finally|endtry|with|endwith|throw|if|then|else|endif|while|endwhile|for|to|in|step|next|break|switch|case|endswitch)\\b"
+          "match": "\\b(?:endfunc|endstruct|endenum|return|yield|try|catch|finally|endtry|with|endwith|throw|if|then|else|elseif|endif|while|endwhile|for|to|in|step|next|break|switch|case|endswitch)\\b"
         },
         { "name": "keyword.operator.logical.xbn", "match": "\\b(?:not|and|or)\\b" },
         { "name": "constant.language.xbn", "match": "\\b(?:true|false|null)\\b" },

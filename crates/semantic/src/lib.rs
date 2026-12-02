@@ -1,6 +1,7 @@
 pub use xb_abi::numeric::Binary as NumericBinary;
 
 mod collections;
+mod conditional;
 mod flow;
 mod format;
 mod generics;
@@ -99,8 +100,7 @@ pub enum HirStmt {
         initialize: bool,
     },
     If {
-        condition: HirExpr,
-        then_body: Vec<HirStmt>,
+        branches: Vec<HirIfBranch>,
         else_body: Vec<HirStmt>,
     },
     While {
@@ -120,6 +120,12 @@ pub enum HirStmt {
         cases: Vec<HirCase>,
         fallback: Vec<HirStmt>,
     },
+}
+
+#[derive(Debug)]
+pub struct HirIfBranch {
+    pub condition: HirExpr,
+    pub body: Vec<HirStmt>,
 }
 
 #[derive(Debug)]
@@ -533,33 +539,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             }
             StmtKind::Print(args) => self.print(args, stmt.span)?,
             StmtKind::If {
-                condition,
-                then_body,
+                branches,
                 else_body,
-            } => {
-                let test = self.typed(condition, Type::Bool)?;
-                let (yes, no) = self.condition_facts(condition)?;
-                self.facts.replace(yes);
-                let then_body = self.block(then_body)?;
-                let then_facts = self.facts.replace(no);
-                let else_body = self.block(else_body)?;
-                let else_facts = self.facts.borrow().clone();
-                let result = match (
-                    flow::can_fall_through(&then_body),
-                    flow::can_fall_through(&else_body),
-                ) {
-                    (true, true) => optional::intersect(then_facts, &else_facts),
-                    (true, false) => then_facts,
-                    (false, true) => else_facts,
-                    (false, false) => optional::Facts::new(),
-                };
-                self.facts.replace(result);
-                HirStmt::If {
-                    condition: test,
-                    then_body,
-                    else_body,
-                }
-            }
+            } => self.if_statement(branches, else_body)?,
             StmtKind::While { condition, body } => {
                 self.invalidate_writes(body);
                 let test = self.typed(condition, Type::Bool)?;

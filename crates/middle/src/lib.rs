@@ -4,7 +4,7 @@ mod testing;
 use exceptions::{Destination, FinallyFrame, Transfer};
 use xb_semantic::{
     BinaryOp, Callee, ConstantValue, GlobalId, HirCase, HirCatch, HirExpr, HirExprKind,
-    HirFunction, HirProgram, HirStmt, LocalId, Type, UnaryOp,
+    HirFunction, HirIfBranch, HirProgram, HirStmt, LocalId, Type, UnaryOp,
 };
 pub use xb_semantic::{
     Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
@@ -520,11 +520,10 @@ impl Builder {
                     }
                 }
                 HirStmt::If {
-                    condition,
-                    then_body,
+                    branches,
                     else_body,
                 } => {
-                    self.if_statement(condition, then_body, else_body);
+                    self.if_statement(branches, else_body);
                 }
                 HirStmt::While { condition, body } => self.while_loop(condition, body),
                 HirStmt::For {
@@ -635,21 +634,21 @@ impl Builder {
         self.store(slot, value);
     }
 
-    fn if_statement(&mut self, condition: &HirExpr, then_body: &[HirStmt], else_body: &[HirStmt]) {
-        let condition = self.scalar_expression(condition);
-        let then_block = self.new_block();
-        let else_block = self.new_block();
+    fn if_statement(&mut self, branches: &[HirIfBranch], else_body: &[HirStmt]) {
         let join = self.new_block();
-        self.branch(condition, then_block, else_block);
+        for branch in branches {
+            let condition = self.scalar_expression(&branch.condition);
+            let body_block = self.new_block();
+            let next = self.new_block();
+            self.branch(condition, body_block, next);
 
-        self.start(then_block);
-        self.statements(then_body);
-        self.finish(Terminator::Jump(join));
-
-        self.start(else_block);
+            self.start(body_block);
+            self.statements(&branch.body);
+            self.finish(Terminator::Jump(join));
+            self.start(next);
+        }
         self.statements(else_body);
         self.finish(Terminator::Jump(join));
-
         self.start(join);
     }
 
