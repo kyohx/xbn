@@ -611,6 +611,36 @@ fn elseif_optional_facts_match_nested_if_else() {
             "if x != null then\nelseif true then\nreturn\nelse\nreturn\nendif\nlet n: int = x",
             true,
         ),
+        // Keep constant-condition fact merging compatible with the pre-elseif
+        // analyzer, including its conservative handling of unreachable writes.
+        (
+            "if x == null then\nreturn\nendif\nif false then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif true then\nelse\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif true then\nelse\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nreturn\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif true then\nreturn\nelse\nx = null\nendif\nlet n: int = x",
+            true,
+        ),
+        (
+            "if x == null then\nreturn\nendif\nif flag then\nelseif not flag then\nx = null\nendif\nlet n: int = x",
+            false,
+        ),
     ] {
         let mut count = 0;
         let mut nested = String::new();
