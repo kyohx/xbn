@@ -26,7 +26,7 @@ module.exports = grammar({
     keyword: _ => choice(
       'func', 'struct', 'enum', 'alias', 'import', 'const', 'let', 'pub',
       'endfunc', 'endstruct', 'endenum', 'return', 'yield', 'try', 'catch',
-      'finally', 'endtry', 'with', 'endwith', 'throw', 'if', 'then', 'else',
+      'finally', 'endtry', 'with', 'endwith', 'throw', 'if', 'then', 'else', 'elseif',
       'endif', 'while', 'endwhile', 'for', 'to', 'in', 'step', 'next', 'break',
       'switch', 'case', 'endswitch', 'print',
     ),
