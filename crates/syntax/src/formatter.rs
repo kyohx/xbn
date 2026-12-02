@@ -114,7 +114,7 @@ impl Formatter {
 
         match kind {
             EndFunc | EndStruct | EndEnum | EndIf | EndWhile | Next | EndTry | EndWith | Else
-            | Catch | Finally => self.block_depth -= 1,
+            | ElseIf | Catch | Finally => self.block_depth -= 1,
             Case => {
                 let has_case = self.switch_has_case.last_mut().expect("case inside switch");
                 self.block_depth -= usize::from(*has_case);
@@ -128,8 +128,8 @@ impl Formatter {
         }
         self.line_depth = self.block_depth;
         match kind {
-            Func | Struct | Enum | If | Else | While | For | Try | Catch | Finally | With
-            | Case => {
+            Func | Struct | Enum | If | Else | ElseIf | While | For | Try | Catch | Finally
+            | With | Case => {
                 self.block_depth += 1;
             }
             Switch => {
@@ -233,6 +233,32 @@ mod tests {
             "        case else\n            print(2)\n    endswitch\nendfunc\n"
         );
         assert_format(source, expected);
+    }
+
+    #[test]
+    fn aligns_elseif_and_preserves_comments_literals_and_newlines() {
+        let source = concat!(
+            "func main ( )\nif false then ' 先頭  \nprint(\" elseif \" )\n",
+            "elseif (\ntrue /* 条件 */\n) then\n",
+            "if false then\nprint(b\"a b\")\nelseif true then\n",
+            "print(f\" value {1+2} \" )\nelse\nprint(255)\nendif\n",
+            "elseif false then /* 本体\n  コメント */\n",
+            "print(\"\"\"\n\t本文  \n \"\"\")\nelse\nprint(0)\nendif\nendfunc\n"
+        );
+        let expected = concat!(
+            "func main()\n    if false then ' 先頭  \n        print(\" elseif \")\n",
+            "    elseif (\n        true /* 条件 */\n    ) then\n",
+            "        if false then\n            print(b\"a b\")\n        elseif true then\n",
+            "            print(f\" value {1+2} \")\n        else\n            print(255)\n        endif\n",
+            "    elseif false then /* 本体\n  コメント */\n",
+            "        print(\"\"\"\n\t本文  \n \"\"\")\n    else\n        print(0)\n    endif\nendfunc\n"
+        );
+        for newline in ["\n", "\r\n"] {
+            assert_format(
+                &source.replace('\n', newline),
+                &expected.replace('\n', newline),
+            );
+        }
     }
 
     #[test]

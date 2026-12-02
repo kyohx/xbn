@@ -101,6 +101,7 @@ fn corpus_and_deterministic_mutations() {
         "日本語",
         "**",
         "??",
+        "elseif",
         "\\u{",
         "\0",
     ];

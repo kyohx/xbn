@@ -178,6 +178,31 @@ grep -Fxq '  3 |     if 1 then' "$workdir/stderr"
 
 printf 'M5 control-flow smoke tests passed\n'
 
+check_xbn_test "$fixtures/m5/test_elseif.xbn"
+build examples/elseif.xbn
+test "$("$workdir/program")" = B
+build "$fixtures/m5/elseif-exit.xbn"
+status=0
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 23
+test ! -s "$workdir/stderr"
+test "$(cat "$workdir/stdout")" = cleanup
+
+# Generate enough sibling branches to exceed both depth limits if lowered as
+# recursive if/else nodes. Compile and execute the last branch.
+{
+    printf 'func main()\nlet value = 300\nif value == 0 then\nprint(0)\n'
+    branch=1
+    while [ "$branch" -le 300 ]; do
+        printf 'elseif value == %s then\nprint(%s)\n' "$branch" "$branch"
+        branch=$((branch + 1))
+    done
+    printf 'else\nprint(-1)\nendif\nendfunc\n'
+} > "$workdir/long-elseif.xbn"
+build "$workdir/long-elseif.xbn"
+test "$("$workdir/program")" = 300
+printf 'Elseif smoke tests passed\n'
+
 . ./tests/linux-functions.sh
 
 . ./tests/linux-collections.sh

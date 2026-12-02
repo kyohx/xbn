@@ -3,6 +3,7 @@
 コマンドはリポジトリのルートディレクトリで実行します。
 
 - [整数の足し算](hello.xbn)は、10と20を足す最小例です。`xbn run examples/hello.xbn` は `30` と表示します。
+- [複数の条件分岐](elseif.xbn)は、点数に応じた評価を選びます。`xbn run examples/elseif.xbn` は `B` と表示します。
 - [挿入ソート](insertion-sort.xbn)は、負数や重複を含む整数の配列を昇順に並べ替えます。`xbn run examples/insertion-sort.xbn` で結果を表示します。
 - [気象庁の天気予報 CLI](weather.xbn)は、指定した地域の天気予報を取得します。`xbn run examples/weather.xbn -- 130000` は東京都の例です。
 - [ハイ＆ロー](high-low.xbn)は、上か下かのヒントを頼りに、1〜100の隠された数字を当てます。`xbn run examples/high-low.xbn` で遊べます。

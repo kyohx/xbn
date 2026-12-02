@@ -1,0 +1,24 @@
+import system
+
+func leave() -> bool
+    system.exit(23)
+endfunc
+
+func main()
+    try
+        if false then
+            print("wrong first body")
+        elseif leave() then
+            print("wrong body")
+        elseif true then
+            print("wrong later body")
+        else
+            print("wrong fallback")
+        endif
+        print("wrong continuation")
+    catch error
+        print("wrong catch")
+    finally
+        print("cleanup")
+    endtry
+endfunc

@@ -9,7 +9,7 @@ syntax iskeyword a-z,A-Z,48-57,_
 
 syntax match xbnFunction /\<[A-Za-z_][A-Za-z0-9_]*\>\ze\s*\%(\[[A-Za-z0-9_.,?\[\]() >-]*\]\s*\)\?(/
 syntax match xbnBuiltin /\%([A-Za-z0-9_.]\s*\)\@<!\<\%(input\|read_line\|format\|len\|array\|copy\|append\|remove_at\|slice\|encode\|decode\|get\|contains\|remove\|keys\|values\|add\|union\|intersection\|is_closed\)\>\ze\s*(/
-syntax keyword xbnStatement endfunc endstruct endenum return yield try catch finally endtry with endwith throw if then else endif while endwhile for to in step next break switch case endswitch
+syntax keyword xbnStatement endfunc endstruct endenum return yield try catch finally endtry with endwith throw if then else elseif endif while endwhile for to in step next break switch case endswitch
 syntax keyword xbnDeclaration let const pub import
 syntax keyword xbnDeclaration func nextgroup=xbnDeclaredFunction skipwhite
 syntax keyword xbnDeclaration struct enum alias nextgroup=xbnDeclaredType skipwhite

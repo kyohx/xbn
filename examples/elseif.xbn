@@ -1,0 +1,12 @@
+func main()
+    let score = 75
+    if score >= 90 then
+        print("A")
+    elseif score >= 70 then
+        print("B")
+    elseif score >= 50 then
+        print("C")
+    else
+        print("D")
+    endif
+endfunc

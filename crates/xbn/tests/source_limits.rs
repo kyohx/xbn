@@ -226,6 +226,10 @@ fn accepted_boundaries_also_complete_analysis_on_the_minimum_stack() {
             "(".repeat(128),
             ")".repeat(128)
         ),
+        format!(
+            "func main()\nif false then\n{}endif\nendfunc\n",
+            "elseif false then\n".repeat(10_000)
+        ),
     ] {
         fs::write(&path, source).unwrap();
         let output = run("check", &path);
@@ -234,5 +238,25 @@ fn accepted_boundaries_also_complete_analysis_on_the_minimum_stack() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn long_incomplete_elseif_chains_report_syntax_errors_in_every_cli_entry() {
+    let directory = Directory::new();
+    let path = directory.0.join("test_elseif.xbn");
+    let source = format!(
+        "func main()\nif false then\n{}",
+        "elseif false then\n".repeat(10_000)
+    );
+    fs::write(&path, &source).unwrap();
+    for command in ["check", "build", "run", "test", "fmt"] {
+        let output = run(command, &path);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}: {error}");
+        assert!(error.contains("test_elseif.xbn:10003:1:"), "{error}");
+        assert!(error.contains("`endif`"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
     }
 }
