@@ -1,0 +1,83 @@
+import env
+import files
+import test
+
+func main()
+    let path = env.args()[0]
+    let outer = files.open(path, "rb")
+    let previous: files.File? = null
+    let previous_deep: files.File? = null
+    let trace = 0
+    let outer_finally = 0
+    with active = outer
+        try
+            for i = 1 to 3
+                if previous != null then
+                    test.assert(is_closed(previous))
+                endif
+                if previous_deep != null then
+                    test.assert(is_closed(previous_deep))
+                endif
+                let middle = files.open(path, "rb")
+                let inner = files.open(path, "rb")
+                previous = middle
+                previous_deep = inner
+                with current = middle
+                    try
+                        with deep = inner
+                            try
+                                let owned = [files.read(deep, 1), files.read(current, 1)]
+                                test.assert_equal(len(owned), 2)
+                                continue
+                            finally
+                                test.assert(not is_closed(deep))
+                                test.assert(not is_closed(current))
+                                trace = trace * 10 + 1
+                            endtry
+                        endwith
+                    finally
+                        test.assert(is_closed(inner))
+                        test.assert(not is_closed(current))
+                        trace = trace * 10 + 2
+                    endtry
+                endwith
+                test.assert(false, "continue did not leave the iteration")
+            next
+            test.assert_equal(trace, 121212)
+            test.assert(not is_closed(active))
+            if previous != null then
+                test.assert(is_closed(previous))
+            endif
+            if previous_deep != null then
+                test.assert(is_closed(previous_deep))
+            endif
+            test.assert_equal(len(files.read(active, 1)), 1)
+        finally
+            outer_finally += 1
+            test.assert(not is_closed(active))
+        endtry
+    endwith
+    test.assert_equal(outer_finally, 1)
+    test.assert(is_closed(outer))
+
+    let cancellation_count = 0
+    with active = files.open(path, "rb")
+        for i = 1 to 2
+            let inner = files.open(path, "rb")
+            try
+                with current = inner
+                    try
+                        continue
+                    finally
+                        throw ValueError("cancel after with")
+                    endtry
+                endwith
+            catch error: ValueError
+                test.assert(is_closed(inner))
+                test.assert(not is_closed(active))
+            endtry
+            cancellation_count += 1
+        next
+    endwith
+    test.assert_equal(cancellation_count, 2)
+endfunc

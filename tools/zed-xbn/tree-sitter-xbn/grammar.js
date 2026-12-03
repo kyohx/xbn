@@ -27,7 +27,7 @@ module.exports = grammar({
       'func', 'struct', 'enum', 'alias', 'import', 'const', 'let', 'pub',
       'endfunc', 'endstruct', 'endenum', 'return', 'yield', 'try', 'catch',
       'finally', 'endtry', 'with', 'endwith', 'throw', 'if', 'then', 'else', 'elseif',
-      'endif', 'while', 'endwhile', 'for', 'to', 'in', 'step', 'next', 'break',
+      'endif', 'while', 'endwhile', 'for', 'to', 'in', 'step', 'next', 'break', 'continue',
       'switch', 'case', 'endswitch', 'print',
     ),
     builtin_type: _ => choice('int', 'float', 'bool', 'byte', 'str', 'bytes', 'dict', 'set', 'stream'),

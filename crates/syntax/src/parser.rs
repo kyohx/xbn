@@ -527,6 +527,10 @@ impl Parser<'_> {
                 self.cursor += 1;
                 StmtKind::Break
             }
+            Kind::Continue => {
+                self.cursor += 1;
+                StmtKind::Continue
+            }
             Kind::Switch => self.switch_statement()?,
             _ => return Err(self.expected("文")),
         };
@@ -1157,6 +1161,32 @@ mod tests {
         match &program.items[0] {
             Item::Function(function) => &function.statements,
             _ => panic!("expected function"),
+        }
+    }
+
+    #[test]
+    fn parses_continue_as_a_standalone_statement_and_reserves_its_name() {
+        let source = "func main()\nwhile true\ncontinue\nendwhile\nendfunc\n";
+        let program = parse(source).unwrap();
+        let StmtKind::While { body, .. } = &main_body(&program)[0].kind else {
+            panic!("expected while");
+        };
+        assert!(matches!(body[0].kind, StmtKind::Continue));
+        assert_eq!(&source[body[0].span.start..body[0].span.end], "continue");
+        for source in [
+            "let continue = 1\n",
+            "func continue()\nendfunc\n",
+            "alias continue = int\n",
+        ] {
+            let error = parse(source).unwrap_err();
+            assert_eq!(&source[error.span.start..error.span.end], "continue");
+            assert!(error.message.contains("名前"));
+        }
+        for suffix in ["1", "outer", "()"] {
+            let source = format!("func main()\ncontinue {suffix}\nendfunc\n");
+            let error = parse(&source).unwrap_err();
+            assert!(error.message.contains("改行"));
+            assert_eq!(error.span.start, source.rfind(suffix).unwrap());
         }
     }
 

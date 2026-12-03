@@ -115,6 +115,7 @@ pub enum HirStmt {
         body: Vec<HirStmt>,
     },
     Break,
+    Continue,
     Switch {
         target: HirExpr,
         cases: Vec<HirCase>,
@@ -642,11 +643,13 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     }
                 }
             }
-            StmtKind::Break => {
+            StmtKind::Break | StmtKind::Continue => {
+                let is_break = matches!(stmt.kind, StmtKind::Break);
+                let keyword = if is_break { "break" } else { "continue" };
                 if self.loop_depth == 0 {
                     return Err(Diagnostic::new(
                         stmt.span,
-                        "`break` はループ内でのみ使えます".into(),
+                        format!("`{keyword}` はループ内でのみ使えます"),
                     ));
                 }
                 if self
@@ -656,14 +659,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 {
                     return Err(Diagnostic::new(
                         stmt.span,
-                        "`finally` の外へ `break` できません".into(),
+                        format!("`finally` の外へ `{keyword}` できません"),
                     ));
                 }
-                self.loop_exits
-                    .last_mut()
-                    .unwrap()
-                    .push(self.facts.borrow().clone());
-                HirStmt::Break
+                if is_break {
+                    self.loop_exits
+                        .last_mut()
+                        .unwrap()
+                        .push(self.facts.borrow().clone());
+                    HirStmt::Break
+                } else {
+                    HirStmt::Continue
+                }
             }
             StmtKind::Switch {
                 target,

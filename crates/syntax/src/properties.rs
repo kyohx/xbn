@@ -102,6 +102,7 @@ fn corpus_and_deterministic_mutations() {
         "**",
         "??",
         "elseif",
+        "continue",
         "\\u{",
         "\0",
     ];

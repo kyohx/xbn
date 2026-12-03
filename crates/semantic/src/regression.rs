@@ -693,3 +693,106 @@ fn elseif_return_analysis_matches_nested_branches() {
         assert_eq!(check(&source).is_ok(), accepted, "{source}");
     }
 }
+
+#[test]
+fn continue_diagnostics_point_to_the_jump_and_enforce_finally_boundaries() {
+    for (body, expected) in [
+        ("continue", "`continue` はループ内でのみ使えます"),
+        (
+            "switch 1\ncase 1\ncontinue\nendswitch",
+            "`continue` はループ内でのみ使えます",
+        ),
+        (
+            "while true\ntry\nfinally\ncontinue\nendtry\nendwhile",
+            "`finally` の外へ `continue` できません",
+        ),
+        (
+            "for i = 1 to 2\ntry\nfinally\ncontinue\nendtry\nnext",
+            "`finally` の外へ `continue` できません",
+        ),
+        (
+            "for value in [1]\ntry\nfinally\ncontinue\nendtry\nnext",
+            "`finally` の外へ `continue` できません",
+        ),
+        (
+            "while true\ntry\nfinally\nwhile true\ntry\nfinally\ncontinue\nendtry\nendwhile\nendtry\nendwhile",
+            "`finally` の外へ `continue` できません",
+        ),
+    ] {
+        let source = format!("func main()\n{body}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert_eq!(error.message, expected, "{source}");
+        assert_eq!(error.span.start, source.find("continue").unwrap());
+        assert_eq!(&source[error.span.start..error.span.end], "continue");
+    }
+    for body in [
+        "try\nfinally\nwhile false\ncontinue\nendwhile\nendtry",
+        "try\nfinally\nfor i = 1 to 2\ncontinue\nnext\nendtry",
+        "try\nfinally\nfor item in [1]\ncontinue\nnext\nendtry",
+        "while false\nswitch 1\ncase 1\ncontinue\nendswitch\nendwhile",
+        "while false\ntry\ncontinue\ncatch e\ncontinue\nfinally\nprint(1)\nendtry\nendwhile",
+    ] {
+        check(&format!("func main()\n{body}\nendfunc\n")).unwrap();
+    }
+    let error = check("func main()\nwhile false\ncontinue\nprint(missing)\nendwhile\nendfunc\n")
+        .unwrap_err();
+    assert_eq!(error.message, "未定義の名前です: missing");
+}
+
+#[test]
+fn continue_return_analysis_distinguishes_next_iteration_from_loop_exit() {
+    for (body, accepted) in [
+        ("for i = 1 to 1\ncontinue\nnext", false),
+        ("for i = 1 to 1\ncontinue\nnext\nreturn 1", true),
+        (
+            "for i = 1 to 1\nif flag then\ncontinue\nelse\nreturn 1\nendif\nnext",
+            false,
+        ),
+        (
+            "for i = 1 to 1\ntry\ncontinue\nfinally\nprint(1)\nendtry\nnext",
+            false,
+        ),
+        (
+            "for i = 1 to 1\ntry\ncontinue\nfinally\nthrow ValueError(\"cancel\")\nendtry\nnext",
+            true,
+        ),
+        ("while true\ncontinue\nendwhile", true),
+        ("while true\ncontinue\nbreak\nendwhile", true),
+        (
+            "while true\nif flag then\ncontinue\nelse\nreturn 1\nendif\nendwhile",
+            true,
+        ),
+        (
+            "while true\nfor i = 1 to 1\ncontinue\nnext\nbreak\nendwhile",
+            false,
+        ),
+        ("for i = 1 to 1\nwhile true\ncontinue\nendwhile\nnext", true),
+        ("for item in [1]\ncontinue\nnext", false),
+        (
+            "for i = 1 to 1\nswitch 1\ncase 1\ncontinue\nendswitch\nnext",
+            false,
+        ),
+    ] {
+        let source = format!("func main()\nendfunc\nfunc f(flag: bool) -> int\n{body}\nendfunc\n");
+        let result = check(&source);
+        assert_eq!(result.is_ok(), accepted, "{source}: {result:?}");
+    }
+}
+
+#[test]
+fn continue_paths_do_not_contribute_optional_facts_to_breaks_or_following_statements() {
+    for body in [
+        "while flag\nif x == null then\ncontinue\nendif\nlet n: int = x\nendwhile",
+        "for i = 1 to 2\nif x == null then\ncontinue\nendif\nlet n: int = x\nnext",
+        "for item in [1, 2]\nif x == null then\ncontinue\nendif\nlet n: int = x\nnext",
+        "while x == null\ncontinue\nendwhile\nlet n: int = x",
+        "while true\nif x == null then\ncontinue\nendif\nbreak\nendwhile\nlet n: int = x",
+    ] {
+        let source =
+            format!("func main()\nendfunc\nfunc f(x: int?, flag: bool)\n{body}\nendfunc\n");
+        check(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+    }
+    let source = "func main()\nendfunc\nfunc f(x: int?)\nfor i = 1 to 2\nif x == null then\ncontinue\nendif\nnext\nlet n: int = x\nendfunc\n";
+    let error = check(source).unwrap_err();
+    assert!(error.message.contains("実際の型は `int?`"));
+}

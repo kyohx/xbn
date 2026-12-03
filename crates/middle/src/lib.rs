@@ -334,7 +334,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
             module: function.module.0,
         },
         current: Some(BlockId(0)),
-        break_targets: Vec::new(),
+        loop_targets: Vec::new(),
         span: Span { start: 0, end: 0 },
         handlers: Vec::new(),
         finally_stack: Vec::new(),
@@ -377,7 +377,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
 struct Builder {
     program: MirFunction,
     current: Option<BlockId>,
-    break_targets: Vec<(BlockId, usize, usize, usize)>,
+    loop_targets: Vec<LoopTargets>,
     locals: Vec<Slot>,
     temporaries: Vec<Slot>,
     span: Span,
@@ -385,6 +385,13 @@ struct Builder {
     finally_stack: Vec<usize>,
     finally_frames: Vec<FinallyFrame>,
     return_slot: Option<Slot>,
+}
+
+#[derive(Clone, Copy)]
+struct LoopTargets {
+    exit: Destination,
+    advance: Destination,
+    finally_depth: usize,
 }
 
 impl Builder {
@@ -535,16 +542,14 @@ impl Builder {
                 } => {
                     self.for_loop(local_slot(*local), start, end, step, body);
                 }
-                HirStmt::Break => {
-                    let &(block, locals, temporaries, depth) = self.break_targets.last().unwrap();
-                    self.transfer(
-                        Transfer::Jump(Destination {
-                            block,
-                            locals,
-                            temporaries,
-                        }),
-                        depth,
-                    );
+                HirStmt::Break | HirStmt::Continue => {
+                    let targets = *self.loop_targets.last().unwrap();
+                    let target = if matches!(stmt, HirStmt::Break) {
+                        targets.exit
+                    } else {
+                        targets.advance
+                    };
+                    self.transfer(Transfer::Jump(target), targets.finally_depth);
                 }
                 HirStmt::Switch {
                     target,
@@ -652,10 +657,27 @@ impl Builder {
         self.start(join);
     }
 
+    fn push_loop_targets(&mut self, exit: BlockId, advance: BlockId, locals: usize) {
+        let destination = Destination {
+            block: exit,
+            locals,
+            temporaries: self.temporaries.len(),
+        };
+        self.loop_targets.push(LoopTargets {
+            exit: destination,
+            advance: Destination {
+                block: advance,
+                ..destination
+            },
+            finally_depth: self.finally_stack.len(),
+        });
+    }
+
     fn while_loop(&mut self, condition: &HirExpr, body: &[HirStmt]) {
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
+        let advance = self.new_block();
         self.finish(Terminator::Jump(header));
 
         self.start(header);
@@ -663,14 +685,11 @@ impl Builder {
         self.branch(condition, body_block, exit);
 
         self.start(body_block);
-        self.break_targets.push((
-            exit,
-            self.locals.len(),
-            self.temporaries.len(),
-            self.finally_stack.len(),
-        ));
+        self.push_loop_targets(exit, advance, self.locals.len());
         self.statements(body);
-        self.break_targets.pop();
+        self.loop_targets.pop();
+        self.finish(Terminator::Jump(advance));
+        self.start(advance);
         self.mark_safepoint();
         self.finish(Terminator::Jump(header));
 
@@ -698,6 +717,7 @@ impl Builder {
         let ascending = self.compare(Comparison::Greater, step, zero);
         let bind = self.new_block();
         let exit = self.new_block();
+        let advance = self.new_block();
         let candidate = self.new_slot();
         self.store(candidate, start);
         self.finish(Terminator::Jump(bind));
@@ -718,23 +738,18 @@ impl Builder {
 
         self.start(body_block);
         self.store(slot, value);
-        self.break_targets.push((
-            exit,
-            self.locals.len(),
-            self.temporaries.len(),
-            self.finally_stack.len(),
-        ));
+        self.push_loop_targets(exit, advance, self.locals.len());
         self.statements(body);
-        self.break_targets.pop();
+        self.loop_targets.pop();
 
-        if self.current.is_some() {
-            let current = self.load(slot);
-            // Signed overflow in the step means the mathematical value already passed the bound.
-            let next = self.checked_add(current, step, exit);
-            self.store(candidate, next);
-            self.mark_safepoint();
-            self.finish(Terminator::Jump(bind));
-        }
+        self.finish(Terminator::Jump(advance));
+        self.start(advance);
+        let current = self.load(slot);
+        // Signed overflow in the step means the mathematical value already passed the bound.
+        let next = self.checked_add(current, step, exit);
+        self.store(candidate, next);
+        self.mark_safepoint();
+        self.finish(Terminator::Jump(bind));
 
         self.start(exit);
     }
@@ -753,6 +768,7 @@ impl Builder {
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
+        let advance = self.new_block();
         self.finish(Terminator::Jump(header));
         self.start(header);
         let index = self.load(index_slot);
@@ -769,22 +785,17 @@ impl Builder {
             .runtime(Operation::Get, vec![snapshot, index], true)
             .unwrap();
         self.store(slot, value);
-        self.break_targets.push((
-            exit,
-            scope,
-            self.temporaries.len(),
-            self.finally_stack.len(),
-        ));
+        self.push_loop_targets(exit, advance, scope);
         self.statements(body);
-        self.break_targets.pop();
+        self.loop_targets.pop();
         self.clear_locals(scope);
         self.locals.truncate(scope);
-        if self.current.is_some() {
-            let next = self.checked_add(index, one, exit);
-            self.store(index_slot, next);
-            self.mark_safepoint();
-            self.finish(Terminator::Jump(header));
-        }
+        self.finish(Terminator::Jump(advance));
+        self.start(advance);
+        let next = self.checked_add(index, one, exit);
+        self.store(index_slot, next);
+        self.mark_safepoint();
+        self.finish(Terminator::Jump(header));
         self.start(exit);
     }
 
@@ -793,6 +804,7 @@ impl Builder {
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
+        let advance = self.new_block();
         self.finish(Terminator::Jump(header));
 
         self.start(header);
@@ -814,16 +826,13 @@ impl Builder {
             self.locals.push(slot);
         }
         self.store(slot, value);
-        self.break_targets.push((
-            exit,
-            scope,
-            self.temporaries.len(),
-            self.finally_stack.len(),
-        ));
+        self.push_loop_targets(exit, advance, scope);
         self.statements(body);
-        self.break_targets.pop();
+        self.loop_targets.pop();
         self.clear_locals(scope);
         self.locals.truncate(scope);
+        self.finish(Terminator::Jump(advance));
+        self.start(advance);
         self.mark_safepoint();
         self.finish(Terminator::Jump(header));
 
@@ -1406,8 +1415,12 @@ mod tests {
                     return None;
                 };
                 let body = &blocks[when_true.0];
-                matches!(body.terminator, Some(Terminator::Jump(target)) if target.0 == header)
-                    .then_some((header, body))
+                let Some(Terminator::Jump(advance)) = body.terminator else {
+                    return None;
+                };
+                let advance = &blocks[advance.0];
+                matches!(advance.terminator, Some(Terminator::Jump(target)) if target.0 == header)
+                    .then_some((header, advance))
             })
             .unwrap();
         assert_eq!(body.instructions, [Instruction::Safepoint]);

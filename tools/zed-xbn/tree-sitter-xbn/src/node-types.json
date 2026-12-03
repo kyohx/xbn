@@ -773,6 +773,10 @@
     "named": true
   },
   {
+    "type": "continue",
+    "named": false
+  },
+  {
     "type": "dict",
     "named": false
   },
