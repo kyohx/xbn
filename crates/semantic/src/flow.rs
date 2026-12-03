@@ -6,6 +6,7 @@ use super::*;
 struct Flow {
     falls_through: bool,
     breaks: bool,
+    continues: bool,
 }
 
 pub(super) fn first_yield(body: &[Stmt]) -> Option<Span> {
@@ -34,6 +35,7 @@ fn sequence(body: &[HirStmt]) -> Flow {
     let mut flow = Flow {
         falls_through: true,
         breaks: false,
+        continues: false,
     };
     for statement in body {
         if !flow.falls_through {
@@ -42,6 +44,7 @@ fn sequence(body: &[HirStmt]) -> Flow {
         let next = statement_flow(statement);
         flow.falls_through = next.falls_through;
         flow.breaks |= next.breaks;
+        flow.continues |= next.continues;
     }
     flow
 }
@@ -50,6 +53,7 @@ fn statement_flow(statement: &HirStmt) -> Flow {
     let ordinary = || Flow {
         falls_through: true,
         breaks: false,
+        continues: false,
     };
     match statement {
         HirStmt::Block(body) => sequence(body),
@@ -82,6 +86,12 @@ fn statement_flow(statement: &HirStmt) -> Flow {
         HirStmt::Break => Flow {
             falls_through: false,
             breaks: true,
+            continues: false,
+        },
+        HirStmt::Continue => Flow {
+            falls_through: false,
+            breaks: false,
+            continues: true,
         },
         HirStmt::If {
             branches,
@@ -99,6 +109,7 @@ fn statement_flow(statement: &HirStmt) -> Flow {
         HirStmt::While { condition, body } => Flow {
             falls_through: known_bool(condition) != Some(true) || sequence(body).breaks,
             breaks: false,
+            continues: false,
         },
         HirStmt::For {
             start,
@@ -116,8 +127,9 @@ fn statement_flow(statement: &HirStmt) -> Flow {
                 if (step > 0 && start <= end) || (step < 0 && start >= end) {
                     let inner = sequence(body);
                     return Flow {
-                        falls_through: inner.falls_through || inner.breaks,
+                        falls_through: inner.falls_through || inner.breaks || inner.continues,
                         breaks: false,
+                        continues: false,
                     };
                 }
             }
@@ -162,6 +174,7 @@ fn merge(left: Flow, right: Flow) -> Flow {
     Flow {
         falls_through: left.falls_through || right.falls_through,
         breaks: left.breaks || right.breaks,
+        continues: left.continues || right.continues,
     }
 }
 

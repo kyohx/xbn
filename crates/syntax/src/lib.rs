@@ -164,6 +164,7 @@ pub enum StmtKind {
         body: Vec<Stmt>,
     },
     Break,
+    Continue,
     Switch {
         target: Expr,
         cases: Vec<Case>,

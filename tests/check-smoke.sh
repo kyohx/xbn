@@ -29,6 +29,13 @@ check_rejects "$check_dir/left.xbn" 'エントリーファイルに `func main()
 check_rejects "$fixtures/m5/invalid-condition.xbn" \
     "$fixtures/m5/invalid-condition.xbn:3:8: エラー: "'型が一致しません。必要な型は `bool`、実際の型は `int` です'
 
+printf 'func main()\n    continue\nendfunc\n' > "$check_dir/continue.xbn"
+check_rejects "$check_dir/continue.xbn" \
+    "$check_dir/continue.xbn:2:5: エラー: "'`continue` はループ内でのみ使えます'
+printf 'func main()\n    while true\n        try\n        finally\n            continue\n        endtry\n    endwhile\nendfunc\n' > "$check_dir/continue.xbn"
+check_rejects "$check_dir/continue.xbn" \
+    "$check_dir/continue.xbn:5:13: エラー: "'`finally` の外へ `continue` できません'
+
 cp "$fixtures/m6/invalid-import/broken.xbn" "$check_dir/shared.xbn"
 check_rejects "$check_dir/main.xbn" "$check_dir/shared.xbn:3:12:"
 

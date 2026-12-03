@@ -203,6 +203,18 @@ build "$workdir/long-elseif.xbn"
 test "$("$workdir/program")" = 300
 printf 'Elseif smoke tests passed\n'
 
+check_xbn_test "$fixtures/m5/test_continue.xbn"
+build examples/continue.xbn
+"$workdir/program" > "$workdir/stdout"
+printf '1\n3\n' > "$workdir/expected"
+cmp "$workdir/expected" "$workdir/stdout"
+build "$fixtures/m5/continue-cleanup.xbn"
+printf 'continue cleanup\n' > "$workdir/continue-input"
+"$workdir/program" "$workdir/continue-input" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stdout"
+test ! -s "$workdir/stderr"
+printf 'Continue smoke tests passed\n'
+
 . ./tests/linux-functions.sh
 
 . ./tests/linux-collections.sh

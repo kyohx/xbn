@@ -359,6 +359,23 @@ mod tests {
     }
 
     #[test]
+    fn continue_preserves_the_existing_block_nesting_limit() {
+        for depth in [126, 127, 128, 1000] {
+            let source = format!(
+                "func main()\n{}continue\n{}endfunc\n",
+                "while true\n".repeat(depth),
+                "endwhile\n".repeat(depth)
+            );
+            if depth < MAX_NESTING {
+                let formatted = format_source(&source).unwrap();
+                assert_eq!(format_source(&formatted).unwrap(), formatted);
+            } else {
+                limit(&source, Limit::Nesting);
+            }
+        }
+    }
+
+    #[test]
     fn formatted_size_is_checked_before_returning_output() {
         let source = format!("func main()\n{}endfunc\n", "print(1)\n".repeat(90_000));
         assert!(source.len() < MAX_SOURCE_BYTES);

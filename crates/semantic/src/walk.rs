@@ -70,7 +70,8 @@ pub(super) fn statement<'ast, V: Visit<'ast> + ?Sized>(
         | StmtKind::Yield(_)
         | StmtKind::Throw(_)
         | StmtKind::Print(_)
-        | StmtKind::Break => {}
+        | StmtKind::Break
+        | StmtKind::Continue => {}
     }
     ControlFlow::Continue(())
 }
@@ -144,7 +145,8 @@ pub(super) fn statement_mut<V: VisitMut + ?Sized>(
         | StmtKind::Yield(_)
         | StmtKind::Throw(_)
         | StmtKind::Print(_)
-        | StmtKind::Break => {}
+        | StmtKind::Break
+        | StmtKind::Continue => {}
     }
     Ok(())
 }

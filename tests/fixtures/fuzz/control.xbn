@@ -1,4 +1,7 @@
 func main()
+while false
+continue
+endwhile
 /* a
 comment */
 if not false then

@@ -262,6 +262,26 @@ mod tests {
     }
 
     #[test]
+    fn preserves_continue_in_all_loop_forms_with_comments_and_newlines() {
+        let source = concat!(
+            "func main ( )\nwhile true\ncontinue ' 次へ  \nendwhile\n",
+            "for i=1 to 3\nif i==2 then\ncontinue /* skip */\nendif\nnext\n",
+            "for item in [1,2]\ncontinue\nnext\nendfunc\n"
+        );
+        let expected = concat!(
+            "func main()\n    while true\n        continue ' 次へ  \n    endwhile\n",
+            "    for i = 1 to 3\n        if i == 2 then\n            continue /* skip */\n        endif\n    next\n",
+            "    for item in [1, 2]\n        continue\n    next\nendfunc\n"
+        );
+        for newline in ["\n", "\r\n"] {
+            assert_format(
+                &source.replace('\n', newline),
+                &expected.replace('\n', newline),
+            );
+        }
+    }
+
+    #[test]
     fn formats_stream_types_and_yield() {
         assert_format(
             "func numbers ( )->stream [int]\nyield -1\nendfunc\n",
