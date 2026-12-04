@@ -478,6 +478,8 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
 
     def test_workflow_isolates_standalone_restore_save_and_verification(self):
         source = (ROOT / ".github/workflows/windows.yml").read_text()
+        standalone_input = source.split("      standalone-cache:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("default: false", standalone_input)
         self.assertIn("STANDALONE_CACHE_ENABLED: ${{ inputs.restore-cache && inputs.standalone-cache }}", source)
         steps = re.split(r"(?m)^      - ", source)[1:]
         restore = next(s for s in steps if "id: standalone-cache" in s)

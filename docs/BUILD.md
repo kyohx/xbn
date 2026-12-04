@@ -191,7 +191,7 @@ Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
 
 ### CI のキャッシュ
 
-[Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64、Windows x86-64 です。通常版のビルド先は、ワークスペースのテストや内蔵版のビルド先から分離します。Windows は内蔵版のCargoビルド成果物も別のキャッシュに保存します。
+[Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64、Windows x86-64 です。通常版のビルド先は、ワークスペースのテストや内蔵版のビルド先から分離します。Windows は有効化した場合、内蔵版のCargoビルド成果物も別のキャッシュに保存します。
 
 復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。sccache の版には、両ワークフローの `SCCACHE_VERSION` を使います。保存キーの末尾にコミット識別子を付け、同じコミットでは完全一致、変更後は共通の接頭辞で復元します。
 
@@ -207,7 +207,7 @@ Windows の内蔵版キャッシュには、GNUランタイムとMSVCコンパ�
 
 フォークからの PR に対する Linux CI は復元のみ行います。キャッシュの保存と削除は行いません。macOS CI と Windows CI は手動起動を維持します。各 OS の対象ジョブには、保存世代の整理に必要な Actions 書き込み権限を設定します。
 
-キャッシュなしで比較する場合は、対象 OS のワークフローを手動実行し、`restore-cache` を無効にします。この実行では復元・保存・削除を行いません。有効にした手動実行では、通常どおりキャッシュを利用します。Windows の `standalone-cache` は内蔵版キャッシュだけを切り替える入力で、既定値は有効です。`restore-cache=false` の場合は、この入力に関係なく全キャッシュの復元・保存・削除を無効にします。macOS CI と Windows CI の起動には、費用を伴うため事前承認が必要です。
+キャッシュなしで比較する場合は、対象 OS のワークフローを手動実行し、`restore-cache` を無効にします。この実行では復元・保存・削除を行いません。有効にした手動実行では、通常どおりキャッシュを利用します。Windows の `standalone-cache` は内蔵版キャッシュだけを切り替える入力で、既定値は無効です。`restore-cache=false` の場合は、この入力に関係なく全キャッシュの復元・保存・削除を無効にします。macOS CI と Windows CI の起動には、費用を伴うため事前承認が必要です。
 
 実行結果のサマリーには、完全一致の `exact`、接頭辞で復元した `prefix`、復元できなかった `cold` を表示します。これらはアーカイブの復元結果であり、sccache のヒット数・ミス数とは別です。保存キー、復元したキー、処理別の秒数、保存件数、容量も記録します。Windows の内蔵版は `Standalone cache` に復元結果を表示し、無効時は `disabled` と表示します。復元・保存にかかった時間はジョブの各ステップで確認してください。
 
@@ -216,6 +216,8 @@ Windows の内蔵版キャッシュには、GNUランタイムとMSVCコンパ�
 キー生成、復元結果の分類、世代整理、OS・CPU 間の分離、計測失敗時の終了コードは `python3 tests/ci-scripts.py` で確認できます。ワークフローのキャッシュ条件とビルド・検証の設定も検査します。GitHub Actions との連携は、承認した代表構成で確認します。キャッシュが不足する場合の復元確認は、次回の通常実行で補います。
 
 #### Windows の内蔵版キャッシュの効果を比較する
+
+通常運用で内蔵版キャッシュを使う場合は、転送を含む総時間が短縮するかを先に確認します。
 
 同じコミットと実行環境で、次の順にWindows CIを実行します。各起動前に承認を得ます。
 
