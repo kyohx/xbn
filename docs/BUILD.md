@@ -2,13 +2,17 @@
 
 ビルドコマンドはリポジトリのルートで実行します。ビルド後のコマンド例は [CLI の使い方](CLI.md)を参照してください。
 
-Rust 1.100.0 と C ツールチェーンを使います。対象は Linux GNU と macOS の ARM64・x86-64、および Windows の x86-64（MSVC）です。
+Rust 1.100.0 と C ツールチェーンを使います。対象は Linux GNU の ARM64・x86-64、macOS の ARM64、および Windows の x86-64（MSVC）です。
 
-## 配布用ビルド
+<a id="配布用ビルド"></a>
 
-各 OS で配布する `xbn` にはリンカとランタイムを組み込みます。生成先は `target/standalone/xbn` です。Windows での生成先は `target/standalone/xbn.exe` です。
+## リンカ・ランタイム内蔵ビルド
 
-配布先で `xbn build`、`xbn run`、`xbn test` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。macOS の配布先では SDK や Command Line Tools も不要です。
+リリース成果物として配布する対象は Linux ARM64・x86-64 です。macOS ARM64 と Windows x86-64 ではローカルでビルドします。
+
+内蔵ビルドでは `xbn` にリンカとランタイムを組み込みます。生成先は `target/standalone/xbn` です。Windows での生成先は `target/standalone/xbn.exe` です。
+
+生成したバイナリで `xbn build`、`xbn run`、`xbn test` を使うために、Rust、C コンパイラ、外部リンカ、別置きの XBN ランタイムを用意する必要はありません。生成した macOS のバイナリは SDK や Command Line Tools も使いません。
 
 `run` と `test` で内蔵ランタイムを使う場合は `XBN_RUNTIME` を未設定にします。内蔵リンカは実行可能な一時ディレクトリに展開します。
 
@@ -24,27 +28,35 @@ sh scripts/build-linux-standalone.sh
 
 配布先は同じ CPU の GNU/Linux 環境です。配布用の `xbn` と内蔵リンカは GNU/Linux の共有ライブラリを使います。生成したプログラムは musl と XBN ランタイムを静的にリンクします。
 
-### macOS
+### macOS ARM64 のローカルビルド
 
-ホスト CPU 向けの Rust ツールチェーンに加え、Python 3 を用意します。
+Apple Silicon の Mac で、ARM64 ネイティブのシェルを使います。Intel Mac と Rosetta 上の実行は対象外です。ビルドには ARM64 向けの Rust 1.100.0、Python 3.11 以降、Xcode または Command Line Tools を用意します。
 
 ```sh
-sh scripts/build-macos-standalone.sh
+python3 scripts/build-local.py
 ```
 
-配布先は同じ CPU の Mac です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
+スクリプトは Rust の版・ホストCPU、SDK、Clang、内蔵するリンカの存在を確認し、既存の内蔵ビルド処理を実行します。ツールが不足する場合は対処を表示し、非ゼロで終了します。Command Line Tools は `xcode-select --install` で導入できます。
 
-### Windows x86-64
+生成先は `target/standalone/xbn` です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
 
-ビルド環境に x86-64 MSVC の Rust、Visual Studio Build Tools、Windows SDK、Python 3 を用意します。MSYS2 の UCRT64 環境で `mingw-w64-ucrt-x86_64-gcc` と `mingw-w64-ucrt-x86_64-lld` をインストールします。UCRT64 の `bin` を PowerShell の PATH の先頭に追加します。
+### Windows x86-64 のローカルビルド
+
+x86-64 MSVC の Rust 1.100.0、Visual Studio Build Tools の C++ ビルドツール、Windows SDK、Python 3.11 以降を用意します。MSYS2 の UCRT64 環境で `mingw-w64-ucrt-x86_64-gcc` と `mingw-w64-ucrt-x86_64-lld` を導入します。
+
+PowerShell から次の1コマンドを実行します。
 
 ```powershell
-rustup target add x86_64-pc-windows-gnu
-python scripts/build-windows-standalone.py
-.\target\standalone\xbn.exe build examples/hello.xbn
+python scripts/build-local.py
 ```
 
-配布するファイルは `xbn.exe` です。リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用側では Visual Studio Build Tools や Windows SDK のインストールは不要です。
+スクリプトは MSYS2 の `ucrt64/bin` を検出し、子プロセスの PATH を設定します。探索順は環境変数 `MSYS_ROOT`、PATH 上の GCC、`C:\msys64` です。別の場所に MSYS2 を導入した場合は、`MSYS_ROOT` にそのルートを指定します。
+
+Rust の版・ホストCPUと MinGW-w64 のツールを確認し、不足している Rust GNU ターゲットを `rustup target add` で追加します。初回の追加にはネットワーク接続が必要です。MSVC と Windows SDK は、小さな Rust プログラムのリンクで確認します。確認やビルドに失敗すると、対処または失敗したコマンドを表示し、非ゼロで終了します。
+
+生成先は `target/standalone/xbn.exe` です。リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用時には Visual Studio Build Tools や Windows SDK を必要としません。
+
+両OSのローカルビルドはリポジトリ内の既存スクリプトを呼び出します。`CARGO_TARGET_DIR` を設定した場合は、そのディレクトリの `standalone` 配下へ生成します。成功すると生成したバイナリの絶対パスを表示します。
 
 ## 開発用ビルド
 
@@ -84,7 +96,7 @@ xbn run examples/hello.xbn
 
 次の例は Linux と macOS 向けです。
 
-配布用のビルドを実行した場合は、リポジトリのルートで次を実行します。
+リンカ・ランタイム内蔵ビルドを実行した場合は、リポジトリのルートで次を実行します。
 
 ```sh
 export PATH="$PWD/target/standalone:$PATH"
@@ -125,9 +137,23 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 - Linux x86-64 では `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` を実行します。
 - Windows x86-64 では GitHub Actions の Windows CI を手動実行できます。ワークスペースのテストと、`build`、`run`、`test` のスモークテストを実行します。
 
+### ローカルビルドのCI検証
+
+macOS ARM64 と Windows x86-64 のCIは、通常のテストに加え、上記と同じ `scripts/build-local.py` で生成したバイナリを検証します。両OSのバイナリはリリース成果物として公開しません。両CIは手動実行で、費用を伴うため起動前の承認が必要です。
+
+macOS はビルド後に次のコマンドで検証できます。
+
+```sh
+sh tests/macos-standalone.sh target/standalone/xbn
+```
+
+この検証はバイナリを別ディレクトリへ移し、PATH・SDK・Command Line Tools を参照できない環境で実行します。`--version`、`build`、`run`、`test` と内蔵ランタイムを確認します。Windows でも、次節の PATH を制限する手順で同じコマンド群を検証します。
+
+準備処理と失敗時の動作は `python3 tests/local-build-test.py` で検査します。CIの対象と呼び出し設定は `python3 tests/ci-scripts.py` で検査します。
+
 ### Windows の標準ライブラリ検証
 
-[Windows のスモークテスト](../tests/windows-smoke.ps1)は、開発版と単体配布版で同じ検証を実行します。テスト環境には PowerShell 7 と Python 3.11 以降が必要です。開発用ビルドを済ませ、外部リンカを利用できる管理者権限の PowerShell で実行します。権限が不足している場合は、証明書を準備する前に終了します。
+[Windows のスモークテスト](../tests/windows-smoke.ps1)は、開発版と内蔵ビルド版で同じ検証を実行します。テスト環境には PowerShell 7 と Python 3.11 以降が必要です。開発用ビルドを済ませ、外部リンカを利用できる管理者権限の PowerShell で実行します。権限が不足している場合は、証明書を準備する前に終了します。
 
 ```powershell
 ./tests/windows-smoke.ps1 -Xbn ./target/x86_64-pc-windows-msvc/debug/xbn.exe
@@ -152,7 +178,7 @@ HTTP/TLS はローカルの試験サーバーを使います。実行ごとに C
 
 [Windows ランナー](../tests/windows-smoke.py)は、証明書の生成・追加・削除を別プロセスで実行します。生成の上限は30秒、追加と削除は各15秒です。追加処理が途中でタイムアウトした場合も、別プロセスで同じ CA の削除を実行します。各工程の開始と終了をログに出し、Windows CI にはスモークテスト全体の上限も各6分で設定しています。
 
-単体配布版を開発ツールなしで検証する場合は、PATH を制限する前に Python の絶対パスを取得し、`-Python` に渡します。Windows CI はこの条件で同じテストを実行します。CI の実行には事前承認が必要です。
+内蔵ビルド版を開発ツールなしで検証する場合は、PATH を制限する前に Python の絶対パスを取得し、`-Python` に渡します。Windows CI はこの条件で同じテストを実行します。CI の実行には事前承認が必要です。
 
 ```powershell
 $python = ./tests/resolve-python.ps1
@@ -165,7 +191,7 @@ Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
 
 ### CI のキャッシュ
 
-[Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64 / x86-64、Windows x86-64 です。スモーク用のビルド先は、ワークスペースのテストや単体配布用ビルドから分離します。
+[Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64、Windows x86-64 です。スモーク用のビルド先は、ワークスペースのテストや単体配布用ビルドから分離します。
 
 復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。sccache の版には、両ワークフローの `SCCACHE_VERSION` を使います。保存キーの末尾にコミット識別子を付け、同じコミットでは完全一致、変更後は共通の接頭辞で復元します。
 

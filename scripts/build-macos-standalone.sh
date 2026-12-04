@@ -5,8 +5,7 @@ cd "$(dirname "$0")/.."
 
 case "$(uname -s):$(uname -m)" in
     Darwin:arm64) arch=arm64; host=aarch64-apple-darwin ;;
-    Darwin:x86_64) arch=x86_64; host=x86_64-apple-darwin ;;
-    *) printf 'This build requires an Apple Silicon or Intel Mac.\n' >&2; exit 1 ;;
+    *) printf 'This build requires macOS ARM64 (Apple Silicon, without Rosetta). Intel Macs are not supported.\n' >&2; exit 1 ;;
 esac
 if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$host" ]; then
     printf 'This build requires the %s Rust host toolchain.\n' "$host" >&2

@@ -16,6 +16,10 @@ standalone_build() {
         XBN_RUNTIME=/nonexistent "$xbn" build "$@"
 }
 
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+test "$(env -u XBN_RUNTIME PATH=/nonexistent SDKROOT=/nonexistent DEVELOPER_DIR=/nonexistent \
+    "$xbn" --version)" = "XBN v$version"
+
 cp examples/hello.xbn "$workdir/hello.xbn"
 standalone_build "$workdir/hello.xbn"
 test "$("$workdir/hello")" = 30

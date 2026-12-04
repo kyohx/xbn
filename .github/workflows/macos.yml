@@ -20,8 +20,6 @@ jobs:
         include:
           - runner: macos-15
             arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -84,15 +82,17 @@ jobs:
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'CI script regression tests' -- python3 tests/ci-scripts.py
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
+            --phase 'Local build script regression tests' -- python3 tests/local-build-test.py
+          python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'Rust workspace tests' -- cargo test --workspace --locked
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'Smoke total (build and tests)' -- sh tests/smoke.sh
-      - name: Test standalone build
+      - name: Build and verify the local standalone compiler
         run: |
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
-            --phase 'Distribution build' -- sh scripts/build-macos-standalone.sh
+            --phase 'Local standalone build' -- python3 scripts/build-local.py
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
-            --phase 'Distribution verification' -- sh tests/macos-standalone.sh target/standalone/xbn
+            --phase 'Local standalone verification' -- sh tests/macos-standalone.sh target/standalone/xbn
       - name: Measure caches and stop sccache
         if: always()
         continue-on-error: true
