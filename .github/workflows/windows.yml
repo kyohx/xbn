@@ -8,6 +8,10 @@ on:
         description: Restore and update Windows caches
         type: boolean
         default: true
+      standalone-cache:
+        description: Restore and update standalone Cargo outputs (disable for comparison)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -22,6 +26,7 @@ jobs:
     timeout-minutes: 30
     env:
       CACHE_WRITE: ${{ inputs.restore-cache }}
+      STANDALONE_CACHE_ENABLED: ${{ inputs.restore-cache && inputs.standalone-cache }}
       CARGO_INCREMENTAL: '0'
       RUSTC_WRAPPER: sccache
       SCCACHE_VERSION: v0.20.0
@@ -34,6 +39,7 @@ jobs:
         run: |
           "SCCACHE_DIR=$env:RUNNER_TEMP/xbn-ci-cache/sccache" >> $env:GITHUB_ENV
           "XBN_SMOKE_TARGET_DIR=$env:RUNNER_TEMP/xbn-smoke-target" >> $env:GITHUB_ENV
+          "XBN_STANDALONE_TARGET_DIR=$env:RUNNER_TEMP/xbn-standalone-target" >> $env:GITHUB_ENV
           "XBN_SMOKE_PYTHON=$(./tests/resolve-python.ps1)" >> $env:GITHUB_ENV
       - name: Set up MinGW-w64 for the bundled runtime
         id: mingw
@@ -48,7 +54,7 @@ jobs:
           MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          New-Item -ItemType Directory -Force -Path $env:SCCACHE_DIR, "$env:RUNNER_TEMP/xbn-ci-metrics", $env:XBN_SMOKE_TARGET_DIR | Out-Null
+          New-Item -ItemType Directory -Force -Path $env:SCCACHE_DIR, "$env:RUNNER_TEMP/xbn-ci-metrics", $env:XBN_SMOKE_TARGET_DIR, $env:XBN_STANDALONE_TARGET_DIR | Out-Null
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw 'MSVC installation not found' }
@@ -87,7 +93,10 @@ jobs:
           restore-keys: |
             ${{ steps.cache-identity.outputs.smoke-prefix }}
       - name: Check local build scripts
-        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local build script regression tests' -- python tests/local-build-test.py
+        run: |
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local build script regression tests' -- python tests/local-build-test.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Restored Cargo build regression tests' -- python tests/standalone-cache-test.py
       - name: Run workspace tests
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Rust workspace tests' -- cargo test --workspace --locked --target x86_64-pc-windows-msvc
       - name: Build the compiler and runtime
@@ -95,20 +104,33 @@ jobs:
       - name: Run native smoke tests
         timeout-minutes: 6
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke execution tests' -- pwsh -NoProfile -File tests/windows-smoke.ps1 -Xbn "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe"
+      - name: Restore standalone release builds
+        id: standalone-cache
+        if: env.STANDALONE_CACHE_ENABLED == 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-gnu/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-msvc/release
+          key: ${{ steps.cache-identity.outputs.standalone-key }}
+          restore-keys: |
+            ${{ steps.cache-identity.outputs.standalone-prefix }}
       - name: Build the local standalone compiler
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
+          CARGO_TARGET_DIR: ${{ env.XBN_STANDALONE_TARGET_DIR }}
         run: |
           python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone build' -- python scripts/build-local.py
       - name: Test standalone compiler without development tools on PATH
         timeout-minutes: 6
         run: |
-          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $env:XBN_SMOKE_PYTHON'
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn "$env:XBN_STANDALONE_TARGET_DIR/standalone/xbn.exe" -Python $env:XBN_SMOKE_PYTHON'
       - name: Measure caches and stop sccache
         if: always()
         continue-on-error: true
-        run: python scripts/ci-cache.py measure --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" "$env:USERPROFILE/.cargo/registry" "$env:SCCACHE_DIR" "$env:XBN_SMOKE_TARGET_DIR"
+        run: python scripts/ci-cache.py measure --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" "$env:USERPROFILE/.cargo/registry" "$env:SCCACHE_DIR" "$env:XBN_SMOKE_TARGET_DIR" "$env:XBN_STANDALONE_TARGET_DIR/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-gnu/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-msvc/release"
       - name: Save Rust dependencies and sccache
         if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -123,6 +145,15 @@ jobs:
         with:
           path: ${{ env.XBN_SMOKE_TARGET_DIR }}
           key: ${{ steps.cache-identity.outputs.smoke-key }}
+      - name: Save standalone release builds
+        if: success() && env.CACHE_WRITE == 'true' && env.STANDALONE_CACHE_ENABLED == 'true' && steps.standalone-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-gnu/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-msvc/release
+          key: ${{ steps.cache-identity.outputs.standalone-key }}
       - name: Record cache inventory and retain useful generations
         if: always()
         continue-on-error: true
@@ -130,11 +161,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
           SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
+          STANDALONE_KEY: ${{ steps.cache-identity.outputs.standalone-key }}
           VERIFICATION_STATUS: ${{ job.status }}
         run: |
           $write = @()
           if ($env:CACHE_WRITE -eq 'true' -and $env:VERIFICATION_STATUS -eq 'success') { $write = @('--write') }
-          python scripts/ci-cache.py maintain --os windows --ref $env:GITHUB_REF --protected $env:RUST_KEY $env:SMOKE_KEY --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" @write
+          $protected = @($env:RUST_KEY, $env:SMOKE_KEY)
+          if ($env:STANDALONE_CACHE_ENABLED -eq 'true') { $protected += $env:STANDALONE_KEY }
+          python scripts/ci-cache.py maintain --os windows --ref $env:GITHUB_REF --protected @protected --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" @write
       - name: Summarize Windows timings
         if: always()
         continue-on-error: true
@@ -143,6 +177,8 @@ jobs:
           RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
           SMOKE_MATCH: ${{ steps.smoke-cache.outputs.cache-matched-key }}
           SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
+          STANDALONE_MATCH: ${{ steps.standalone-cache.outputs.cache-matched-key }}
+          STANDALONE_KEY: ${{ steps.cache-identity.outputs.standalone-key }}
         run: |
           "## Windows x86-64`n`nCommit: $env:GITHUB_SHA`n" >> $env:GITHUB_STEP_SUMMARY
           python scripts/ci-cache.py summary --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" >> $env:GITHUB_STEP_SUMMARY

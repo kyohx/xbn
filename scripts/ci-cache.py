@@ -25,6 +25,8 @@ MANAGED = re.compile(
 
 
 def family(key):
+    if re.match(r"^windows-standalone-v1-x86_64-", key):
+        return ("windows", "x86_64", "standalone")
     match = MANAGED.match(key)
     if match:
         return ("linux", next(v for v in match.groups() if v),
@@ -69,6 +71,13 @@ def native_identities(root, system, arch, environment, commit):
     for kind in ("rust", "smoke"):
         prefix = f"{system}-{kind}-v1-{arch}-release-track-allocations-{digest}-"
         result.update({f"{kind}-prefix": prefix, f"{kind}-key": prefix + commit})
+    if system == "windows":
+        # The recipe defines both target triples, release profiles, features,
+        # and the compiler's crt-static flags. Keep old cache identities intact.
+        recipe = (root / "scripts/build-windows-standalone.py").read_text()
+        standalone = hashlib.sha256(json.dumps([inputs, recipe], sort_keys=True).encode()).hexdigest()[:24]
+        prefix = f"windows-standalone-v1-x86_64-{standalone}-"
+        result.update({"standalone-prefix": prefix, "standalone-key": prefix + commit})
     return result
 
 
@@ -183,10 +192,16 @@ def restore_result(primary, matched):
 
 
 def summary(metrics):
-    for kind, label in [("rust", "Rust"), ("smoke", "Smoke")]:
+    kinds = [("rust", "Rust"), ("smoke", "Smoke")]
+    if os.environ.get("STANDALONE_KEY"):
+        kinds.append(("standalone", "Standalone"))
+    for kind, label in kinds:
         primary = os.environ.get(f"{kind.upper()}_KEY", "")
         matched = os.environ.get(f"{kind.upper()}_MATCH", "")
-        print(f"{label} cache: **{restore_result(primary, matched)}**\n")
+        state = restore_result(primary, matched)
+        if kind == "standalone" and os.environ.get("STANDALONE_CACHE_ENABLED") != "true":
+            state = "disabled"
+        print(f"{label} cache: **{state}**\n")
         print(f"Restored key: `{matched or 'none'}`\n\nSave key: `{primary}`\n")
     print("| Phase | Seconds | Exit status |\n| --- | ---: | ---: |")
     if (path := metrics / "phases.tsv").exists():
@@ -262,7 +277,7 @@ def main():
     keys.add_argument("--root", type=Path, default=Path("."))
     maintenance = sub.add_parser("maintain")
     maintenance.add_argument("--ref", required=True)
-    maintenance.add_argument("--protected", nargs=2, required=True)
+    maintenance.add_argument("--protected", nargs="+", required=True)
     maintenance.add_argument("--metrics", type=Path, required=True)
     maintenance.add_argument("--write", action="store_true")
     maintenance.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")

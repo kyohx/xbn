@@ -207,6 +207,8 @@ class NativeCachePolicyTest(unittest.TestCase):
             root = Path(directory)
             for name in ("Cargo.toml", "rust-toolchain.toml"):
                 shutil.copyfile(ROOT / name, root / name)
+            (root / "scripts").mkdir()
+            shutil.copyfile(ROOT / "scripts/build-windows-standalone.py", root / "scripts/build-windows-standalone.py")
             manifest = (root / "Cargo.toml").read_text()
             for system, arch in self.TARGETS:
                 with self.subTest(system=system, arch=arch):
@@ -370,6 +372,131 @@ class NativeCachePolicyTest(unittest.TestCase):
                         CACHE.main()
 
 
+class WindowsStandaloneCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="xbn-standalone-cache-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for name in ("Cargo.toml", "rust-toolchain.toml", "scripts/build-windows-standalone.py"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, path)
+
+    def keys(self, commit="a" * 40, environment="same SDK and compilers"):
+        return CACHE.native_identities(self.root, "windows", "x86_64", environment, commit)
+
+    def test_later_commits_restore_only_compatible_standalone_builds(self):
+        original = self.keys()
+        prefix = original["standalone-prefix"]
+        for name in ("source.rs", "Cargo.lock"):
+            (self.root / name).write_text("changed source or dependencies")
+        following = self.keys("b" * 40)
+        self.assertEqual(prefix, following["standalone-prefix"])
+        self.assertTrue(original["standalone-key"].startswith(following["standalone-prefix"]))
+        self.assertNotEqual(original["standalone-key"], following["standalone-key"])
+        for kind in ("rust", "smoke"):
+            self.assertFalse(original[f"{kind}-key"].startswith(prefix))
+        self.assertEqual(CACHE.family(original["standalone-key"]), ("windows", "x86_64", "standalone"))
+        self.assertNotEqual(prefix, self.keys(environment="different SDK")["standalone-prefix"])
+        self.assertNotIn("standalone-key", CACHE.native_identities(self.root, "macos", "arm64", "sdk", "a" * 40))
+
+    def test_recipe_changes_invalidate_only_standalone_cache(self):
+        original = self.keys()
+        recipe = self.root / "scripts/build-windows-standalone.py"
+        saved = recipe.read_text()
+        for before, after in (("x86_64-pc-windows-gnu", "aarch64-pc-windows-gnullvm"),
+                              ("--release", "--profile=dev"),
+                              ("-Ctarget-feature=+crt-static", "-Ctarget-feature=-crt-static"),
+                              ('"--", "--print"', '"--features", "track-allocations", "--", "--print"')):
+            with self.subTest(setting=before):
+                self.assertIn(before, saved)
+                recipe.write_text(saved.replace(before, after))
+                changed = self.keys()
+                self.assertNotEqual(original["standalone-prefix"], changed["standalone-prefix"])
+                for kind in ("rust", "smoke"):
+                    self.assertEqual(original[f"{kind}-key"], changed[f"{kind}-key"])
+        recipe.write_text(saved)
+        with patch.dict(os.environ, CARGO_ENCODED_RUSTFLAGS="-Copt-level=1"):
+            self.assertNotEqual(original["standalone-prefix"], self.keys()["standalone-prefix"])
+        manifest = self.root / "Cargo.toml"
+        manifest.write_text(manifest.read_text().replace('lto = "thin"', 'lto = "fat"'))
+        self.assertNotEqual(original["standalone-prefix"], self.keys()["standalone-prefix"])
+
+    def test_standalone_retention_is_opt_in_and_keeps_a_fallback(self):
+        prefix = self.keys()["standalone-prefix"]
+        entries = [dict(CachePolicyTest.entry(i), key=prefix + str(i)) for i in range(1, 5)]
+        current = entries[-1]["key"]
+        normal = CACHE.native_identities(ROOT, "windows", "x86_64", "sdk", "a" * 40)
+        entries += [dict(CachePolicyTest.entry(10), key=normal["smoke-key"])]
+        class Inventory:
+            def __init__(self):
+                self.entries = entries[:]
+                self.deleted = []
+            def caches(self):
+                return self.entries
+            def request(self, path, method="GET"):
+                if method != "DELETE":
+                    raise AssertionError((path, method))
+                number = int(path.rsplit("/", 1)[-1])
+                self.deleted.append(number)
+                self.entries = [entry for entry in self.entries if entry["id"] != number]
+        normal_keys = {normal["rust-key"], normal["smoke-key"]}
+        disabled = Inventory()
+        CACHE.maintain(disabled, "refs/heads/main", normal_keys, True)
+        self.assertEqual(disabled.deleted, [])
+        enabled = Inventory()
+        CACHE.maintain(enabled, "refs/heads/main", normal_keys | {current}, True)
+        self.assertEqual(set(enabled.deleted), {1, 2})
+        self.assertEqual({entry["id"] for entry in enabled.entries}, {3, 4, 10})
+        read_only = Inventory()
+        CACHE.maintain(read_only, "refs/heads/main", normal_keys | {current}, False)
+        self.assertEqual(read_only.deleted, [])
+        unpublished = Inventory()
+        CACHE.maintain(unpublished, "refs/heads/main", normal_keys | {current + "-missing"}, True)
+        self.assertEqual(unpublished.deleted, [])
+
+    def test_maintenance_cli_accepts_existing_and_additional_keys(self):
+        for protected in (("rust", "smoke"), ("rust", "smoke", "standalone")):
+            argv = ["ci-cache.py", "maintain", "--os", "windows", "--ref", "refs/heads/main",
+                    "--protected", *protected, "--metrics", str(self.root / "metrics")]
+            with self.subTest(protected=protected), patch("sys.argv", argv), \
+                    patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"), \
+                    patch.object(CACHE, "maintain", return_value={}) as maintain:
+                CACHE.main()
+                self.assertEqual(maintain.call_args.args[2], set(protected))
+                self.assertFalse(maintain.call_args.args[3])
+
+    def test_standalone_summary_reports_match_or_disabled(self):
+        for enabled, matched, state in (("true", "", "cold"), ("true", "old", "prefix"),
+                                         ("true", "new", "exact"), ("false", "", "disabled")):
+            with self.subTest(state=state), patch.dict(os.environ, STANDALONE_KEY="new",
+                    STANDALONE_MATCH=matched, STANDALONE_CACHE_ENABLED=enabled):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    CACHE.summary(self.root)
+                self.assertIn(f"Standalone cache: **{state}**", output.getvalue())
+
+    def test_workflow_isolates_standalone_restore_save_and_verification(self):
+        source = (ROOT / ".github/workflows/windows.yml").read_text()
+        self.assertIn("STANDALONE_CACHE_ENABLED: ${{ inputs.restore-cache && inputs.standalone-cache }}", source)
+        steps = re.split(r"(?m)^      - ", source)[1:]
+        restore = next(s for s in steps if "id: standalone-cache" in s)
+        save = next(s for s in steps if s.startswith("name: Save standalone release builds"))
+        for step in (restore, save):
+            self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
+            self.assertIn("outputs.standalone-key", step)
+            for directory in ("release", "x86_64-pc-windows-gnu/release", "x86_64-pc-windows-msvc/release"):
+                self.assertIn("${{ env.XBN_STANDALONE_TARGET_DIR }}/" + directory + "\n", step)
+            self.assertNotIn("/debug", step)
+            self.assertNotIn("/standalone\n", step)
+        maintenance = next(s for s in steps if "ci-cache.py maintain" in s)
+        self.assertIn("if ($env:STANDALONE_CACHE_ENABLED -eq 'true') { $protected += $env:STANDALONE_KEY }", maintenance)
+        self.assertIn("--protected @protected", maintenance)
+        self.assertIn("standalone-cache.outputs.cache-matched-key", source)
+        self.assertLess(steps.index(restore), next(i for i, s in enumerate(steps) if "scripts/build-local.py" in s))
+        self.assertGreater(steps.index(save), next(i for i, s in enumerate(steps) if s.startswith("name: Test standalone compiler")))
+
+
 class NativeWorkflowTest(unittest.TestCase):
     def test_native_cache_lifecycle_and_verification(self):
         for system in ("macos", "windows"):
@@ -385,12 +512,16 @@ class NativeWorkflowTest(unittest.TestCase):
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]
                 saves = [s for s in steps if "uses: actions/cache/save@" in s]
-                self.assertEqual(len(restores), 2)
-                self.assertEqual(len(saves), 2)
+                expected = 3 if system == "windows" else 2
+                self.assertEqual(len(restores), expected)
+                self.assertEqual(len(saves), expected)
                 self.assertNotIn("uses: actions/cache@", source)
                 for step in restores:
-                    self.assertIn("if: inputs.restore-cache", step)
-                    self.assertRegex(step, r"restore-keys: \|\n            \$\{\{ steps.cache-identity.outputs\.(rust|smoke)-prefix \}\}")
+                    if "id: standalone-cache" in step:
+                        self.assertIn("if: env.STANDALONE_CACHE_ENABLED == 'true'", step)
+                    else:
+                        self.assertIn("if: inputs.restore-cache", step)
+                    self.assertRegex(step, r"restore-keys: \|\n            \$\{\{ steps.cache-identity.outputs\.(rust|smoke|standalone)-prefix \}\}")
                 for step in saves:
                     self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
                     self.assertIn("outputs.cache-hit != 'true'", step)
@@ -405,7 +536,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 summary = next(s for s in steps if "ci-cache.py summary" in s)
                 for token in ("RUST_MATCH", "RUST_KEY", "SMOKE_MATCH", "SMOKE_KEY", "GITHUB_STEP_SUMMARY"):
                     self.assertIn(token, summary)
-                last_restore = max(i for i, s in enumerate(steps) if "uses: actions/cache/restore@" in s)
+                last_restore = max(i for i, s in enumerate(steps) if "uses: actions/cache/restore@" in s and "id: standalone-cache" not in s)
                 first_save = min(i for i, s in enumerate(steps) if "uses: actions/cache/save@" in s)
                 verify = "\n".join(steps[last_restore + 1:first_save])
                 self.assertIn("cargo test --workspace --locked", verify)
@@ -431,9 +562,11 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn('VCToolsVersion.default.txt', source)
                     self.assertIn('gcc.exe" --version', source)
                     self.assertIn('ld.lld.exe" --version', source)
-                    # The distribution must retain its independent default target directory.
+                    # The standalone build has a separate directory from smoke and workspace builds.
                     distribution = next(s for s in steps if "scripts/build-local.py" in s)
-                    self.assertNotIn("CARGO_TARGET_DIR", distribution)
+                    self.assertIn("CARGO_TARGET_DIR: ${{ env.XBN_STANDALONE_TARGET_DIR }}", distribution)
+                    self.assertNotIn("CARGO_TARGET_DIR:", source.split("    steps:", 1)[0])
+                    self.assertIn('"$env:XBN_STANDALONE_TARGET_DIR/standalone/xbn.exe"', verify)
                     self.assertIn("$env:Path =", verify)
                     self.assertIn("Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME", verify)
                     for label in ("Run native smoke tests", "Test standalone compiler without development tools on PATH"):
