@@ -86,6 +86,8 @@ jobs:
           key: ${{ steps.cache-identity.outputs.smoke-key }}
           restore-keys: |
             ${{ steps.cache-identity.outputs.smoke-prefix }}
+      - name: Check local build scripts
+        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local build script regression tests' -- python tests/local-build-test.py
       - name: Run workspace tests
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Rust workspace tests' -- cargo test --workspace --locked --target x86_64-pc-windows-msvc
       - name: Build the compiler and runtime
@@ -93,19 +95,16 @@ jobs:
       - name: Run native smoke tests
         timeout-minutes: 6
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke execution tests' -- pwsh -NoProfile -File tests/windows-smoke.ps1 -Xbn "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe"
-      - name: Package standalone compiler
+      - name: Build the local standalone compiler
         shell: pwsh
         env:
           MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
         run: |
-          $env:Path = "$env:MSYS_ROOT\ucrt64\bin;$env:Path"
-          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution preparation' -- rustup target add x86_64-pc-windows-gnu
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution build' -- python scripts/build-windows-standalone.py
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone build' -- python scripts/build-local.py
       - name: Test standalone compiler without development tools on PATH
         timeout-minutes: 6
         run: |
-          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Distribution verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $env:XBN_SMOKE_PYTHON'
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $env:XBN_SMOKE_PYTHON'
       - name: Measure caches and stop sccache
         if: always()
         continue-on-error: true

@@ -52,7 +52,6 @@ def identities(root, arch, image, commit):
 
 def native_identities(root, system, arch, environment, commit):
     targets = {("macos", "arm64"): "aarch64-apple-darwin",
-               ("macos", "x86_64"): "x86_64-apple-darwin",
                ("windows", "x86_64"): "x86_64-pc-windows-msvc"}
     if (system, arch) not in targets or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid native cache target or commit")

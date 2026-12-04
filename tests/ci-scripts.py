@@ -171,7 +171,7 @@ class CachePolicyTest(unittest.TestCase):
 
 
 class NativeCachePolicyTest(unittest.TestCase):
-    TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"))
+    TARGETS = (("macos", "arm64"), ("windows", "x86_64"))
 
     def test_sccache_upgrade_changes_native_restore_prefixes(self):
         for system, arch in self.TARGETS:
@@ -244,6 +244,7 @@ class NativeCachePolicyTest(unittest.TestCase):
         for system, arch, environment, commit in (
             ("windows", "arm64", "msvc", "a" * 40),
             ("macos", "amd64", "sdk", "a" * 40),
+            ("macos", "x86_64", "sdk", "a" * 40),
             ("macos", "arm64", "", "a" * 40),
             ("macos", "arm64", "sdk", "not-a-commit"),
         ):
@@ -259,11 +260,10 @@ class NativeCachePolicyTest(unittest.TestCase):
                     entry = CachePolicyTest.entry(len(entries) + 1)
                     entry["key"] = f"{system}-{kind}-v1-{arch}-release-track-allocations-{generation}"
                     entries.append(entry)
+        closed_entries = [dict(entries[offset * 8], id=102 + offset, ref="refs/pull/10/merge")
+                          for offset in range(len(self.TARGETS))]
         entries += [CachePolicyTest.entry(100),
-                    dict(entries[0], id=101, ref="refs/heads/other"),
-                    dict(entries[0], id=102, ref="refs/pull/10/merge"),
-                    dict(entries[8], id=103, ref="refs/pull/10/merge"),
-                    dict(entries[16], id=104, ref="refs/pull/10/merge")]
+                    dict(entries[0], id=101, ref="refs/heads/other"), *closed_entries]
 
         class Inventory:
             def __init__(self):
@@ -409,14 +409,19 @@ class NativeWorkflowTest(unittest.TestCase):
                 first_save = min(i for i, s in enumerate(steps) if "uses: actions/cache/save@" in s)
                 verify = "\n".join(steps[last_restore + 1:first_save])
                 self.assertIn("cargo test --workspace --locked", verify)
-                self.assertIn("--phase 'Distribution build'", verify)
-                self.assertIn("--phase 'Distribution verification'", verify)
+                self.assertIn("--phase 'Local standalone build'", verify)
+                self.assertIn("--phase 'Local standalone verification'", verify)
+                self.assertIn("scripts/build-local.py", verify)
+                self.assertNotIn("actions/upload-artifact@", source)
+                self.assertNotIn("gh release", source)
                 if system == "macos":
                     self.assertIn("sh tests/smoke.sh", verify)
                     self.assertIn("XBN_SMOKE_TARGET_DIR=%s/xbn-smoke-target", source)
                     self.assertIn("--show-sdk-build-version", source)
                     self.assertIn("arch: arm64", source)
-                    self.assertIn("arch: x86_64", source)
+                    self.assertNotIn("arch: x86_64", source)
+                    self.assertNotIn("macos-15-intel", source)
+                    self.assertIn("tests/macos-standalone.sh target/standalone/xbn", verify)
                 else:
                     mingw = next(s for s in steps if "uses: msys2/setup-msys2@" in s)
                     self.assertIn("cache: ${{ inputs.restore-cache }}", mingw)
@@ -427,7 +432,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn('gcc.exe" --version', source)
                     self.assertIn('ld.lld.exe" --version', source)
                     # The distribution must retain its independent default target directory.
-                    distribution = next(s for s in steps if "scripts/build-windows-standalone.py" in s)
+                    distribution = next(s for s in steps if "scripts/build-local.py" in s)
                     self.assertNotIn("CARGO_TARGET_DIR", distribution)
                     self.assertIn("$env:Path =", verify)
                     self.assertIn("Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME", verify)
