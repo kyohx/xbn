@@ -18,12 +18,52 @@ Rust 1.100.0 と C ツールチェーンを使います。対象は Linux GNU �
 
 ### Linux
 
-Rust GNU ツールチェーンに加え、`musl-gcc` とホスト CPU 向けの Rust musl ターゲットを用意します。
+ARM64 または x86-64 の GNU/Linux 上で、実行する CPU 向けにビルドします。以下のパッケージ導入例は、CI と同じ Debian 12（bookworm）向けです。他のディストリビューションでは、同等のツールを各 OS のパッケージ管理手順に従って導入してください。
+
+#### 1. 必要なツールを導入する
+
+[Debian の公式パッケージ管理手順](https://www.debian.org/doc/manuals/debian-reference/ch02.en.html#_basic_package_management_operations_with_the_commandline)に沿って、C ツールチェーン、musl 向けの GCC、Python、Rust の導入に使う curl と証明書を用意します。パッケージの導入には管理者権限を使います。
+
+```sh
+sudo apt update
+sudo apt install build-essential binutils musl-tools python3 curl ca-certificates
+```
+
+`build-essential` は GCC などのビルドツール、`binutils` は `strip` などのバイナリ処理ツールを含みます。[musl-tools](https://packages.debian.org/bookworm/musl-tools)は、静的リンクに使う C 標準ライブラリ musl 向けの `musl-gcc` を提供します。Python は 3.11 以降が必要です。[Python の Linux 向け公式案内](https://docs.python.org/3/using/unix.html)も参照してください。
+
+続いて [Rust の公式インストール手順](https://rust-lang.org/tools/install/)に沿って、rustup を導入します。rustup は Rust と Cargo を管理するツールです。
+
+#### 2. 環境を確認してビルドする
+
+導入後はターミナルを開き直し、リポジトリのルートに移動して次を実行します。
+
+```sh
+uname -m
+rustup toolchain install 1.100.0
+rustc -vV
+cc --version
+musl-gcc --version
+strip --version
+python3 --version
+```
+
+`uname -m` が `aarch64` または `x86_64`、Rust が `1.100.0` であることを確認します。Rust の `host` は CPU に応じて `aarch64-unknown-linux-gnu` または `x86_64-unknown-linux-gnu` を使います。C ツールのバージョンと、Python `3.11` 以降が表示されれば準備完了です。Rust の使用バージョンは [`rust-toolchain.toml`](../rust-toolchain.toml)で指定しています。
+
+[Rust のターゲット追加手順](https://rust-lang.github.io/rustup/cross-compilation.html)に沿って、ホスト CPU に対応する musl ターゲットを追加してからビルドします。初回のターゲット追加にはネットワーク接続が必要です。
 
 ```sh
 host=$(rustc -vV | sed -n 's/^host: //p')
 rustup target add "${host%-gnu}-musl"
 sh scripts/build-linux-standalone.sh
+```
+
+#### 3. 生成したコンパイラを確認する
+
+生成先は `target/standalone/xbn` です。リポジトリのルートで次を実行し、バージョンとサンプルの出力 `30` を確認します。
+
+```sh
+./target/standalone/xbn --version
+./target/standalone/xbn run examples/hello.xbn
 ```
 
 配布先は同じ CPU の GNU/Linux 環境です。配布用の `xbn` と内蔵リンカは GNU/Linux の共有ライブラリを使います。生成したプログラムは musl と XBN ランタイムを静的にリンクします。
@@ -129,7 +169,7 @@ python scripts/build-local.py
 
 リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用時には Visual Studio Build Tools や Windows SDK を必要としません。
 
-両OSのローカルビルドはリポジトリ内の既存スクリプトを呼び出します。`CARGO_TARGET_DIR` を設定した場合は、そのディレクトリの `standalone` 配下へ生成します。成功すると生成したバイナリの絶対パスを表示します。上記の動作確認コマンドも、設定した生成先のパスに置き換えてください。
+`CARGO_TARGET_DIR` を設定した場合は、各OSともそのディレクトリの `standalone` 配下へ生成します。上記の動作確認コマンドも、設定した生成先のパスに置き換えてください。macOS と Windows のローカルビルドはリポジトリ内の既存スクリプトを呼び出し、成功すると生成したバイナリの絶対パスを表示します。
 
 ## 開発用ビルド
 
