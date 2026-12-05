@@ -30,33 +30,106 @@ sh scripts/build-linux-standalone.sh
 
 ### macOS ARM64 のローカルビルド
 
-Apple Silicon の Mac で、ARM64 ネイティブのシェルを使います。Intel Mac と Rosetta 上の実行は対象外です。ビルドには ARM64 向けの Rust 1.100.0、Python 3.11 以降、Xcode または Command Line Tools を用意します。
+Apple Silicon の Mac で、ARM64 ネイティブのターミナルを使います。Intel Mac と Rosetta 上の実行は対象外です。
+
+#### 1. 必要なツールを導入する
+
+1. [Apple の公式手順](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)に沿って、ターミナルで `xcode-select --install` を実行します。表示された画面から Command Line Tools を導入すると、Clang と macOS SDK が揃います。Xcode に含まれるツールも使えます。
+2. [Rust の公式インストール手順](https://rust-lang.org/tools/install/)に沿って、rustup を導入します。rustup は Rust と Cargo を管理するツールです。
+3. [Python の macOS 向けダウンロードページ](https://www.python.org/downloads/macos/)から、Python 3.11 以降の「macOS installer」を取得して実行します。
+
+#### 2. 環境を確認してビルドする
+
+導入後はターミナルを開き直し、リポジトリのルートに移動して次を実行します。
+
+```sh
+uname -m
+rustup toolchain install 1.100.0
+rustc -vV
+python3 --version
+xcrun --sdk macosx --show-sdk-path
+```
+
+`uname -m` が `arm64`、Rust が `1.100.0`、`host` が `aarch64-apple-darwin` であることを確認します。Python は `3.11` 以降、最後のコマンドは SDK のパスを表示すれば準備完了です。Rust の使用バージョンはリポジトリの [`rust-toolchain.toml`](../rust-toolchain.toml)で指定しています。
 
 ```sh
 python3 scripts/build-local.py
 ```
 
-スクリプトは Rust の版・ホストCPU、SDK、Clang、内蔵するリンカの存在を確認し、既存の内蔵ビルド処理を実行します。ツールが不足する場合は対処を表示し、非ゼロで終了します。Command Line Tools は `xcode-select --install` で導入できます。
+スクリプトは Rust の版・ホストCPU、SDK、Clang、内蔵するリンカを確認してビルドします。ツールが不足する場合は対処を表示し、非ゼロで終了します。
 
-生成先は `target/standalone/xbn` です。生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
+#### 3. 生成したコンパイラを確認する
+
+生成先は `target/standalone/xbn` です。リポジトリのルートで次を実行し、バージョンとサンプルの出力 `30` を確認します。
+
+```sh
+./target/standalone/xbn --version
+./target/standalone/xbn run examples/hello.xbn
+```
+
+生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
 
 ### Windows x86-64 のローカルビルド
 
-x86-64 MSVC の Rust 1.100.0、Visual Studio Build Tools の C++ ビルドツール、Windows SDK、Python 3.11 以降を用意します。MSYS2 の UCRT64 環境で `mingw-w64-ucrt-x86_64-gcc` と `mingw-w64-ucrt-x86_64-lld` を導入します。
+Windows x86-64 上で、Windows 向けの Rust と Python を使います。MSYS2 のツール導入には「MSYS2 UCRT64」、XBN のビルドには PowerShell を使います。
 
-PowerShell から次の1コマンドを実行します。
+#### 1. 必要なツールを導入する
+
+1. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)をダウンロードし、インストーラーで「C++ によるデスクトップ開発」を選びます。MSVC の x64/x86 ビルドツールと Windows SDK を含めて導入します。画面の操作は [Microsoft の公式手順](https://learn.microsoft.com/en-us/cpp/build/vscpp-step-0-installation)を参照してください。
+2. [Rust の公式インストール手順](https://rust-lang.org/tools/install/)から x64 向けの `rustup-init.exe` を取得して実行します。ホストには `x86_64-pc-windows-msvc` を使います。
+3. [Python の Windows 向け公式手順](https://docs.python.org/3/using/windows.html)に沿って、Python 3.11 以降を導入します。PowerShell で `python` コマンドを使えるようにします。
+4. [MSYS2 の公式手順](https://www.msys2.org/)に沿って x86_64 向けのインストーラーを実行します。以下は標準の `C:\msys64` に導入した場合の手順です。
+
+スタートメニューから「MSYS2 UCRT64」を開き、[公式の更新手順](https://www.msys2.org/docs/updating/)に従ってパッケージを更新します。
+
+```sh
+pacman -Syu
+```
+
+更新中に端末の終了を求められたら、画面の指示に従います。その後「MSYS2 UCRT64」を開き直して `pacman -Syu` を再実行し、残りの更新を完了します。更新後、同じ端末で GCC と LLVM LLD を導入します。
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lld
+```
+
+#### 2. 環境を確認してビルドする
+
+ここからは PowerShell を新しく開き、リポジトリのルートに移動して実行します。
+
+```powershell
+rustup toolchain install 1.100.0
+rustc -vV
+python --version
+```
+
+Rust が `1.100.0`、`host` が `x86_64-pc-windows-msvc`、Python が `3.11` 以降であることを確認します。Rust の使用バージョンは [`rust-toolchain.toml`](../rust-toolchain.toml)で指定しています。
+
+MSYS2 を `C:\msys64` 以外に導入した場合は、同じ PowerShell で `MSYS_ROOT` に実際の導入先を設定します。たとえば `D:\msys64` に導入した場合は次を実行します。
+
+```powershell
+$env:MSYS_ROOT = 'D:\msys64'
+```
+
+次のコマンドでビルドします。
 
 ```powershell
 python scripts/build-local.py
 ```
 
-スクリプトは MSYS2 の `ucrt64/bin` を検出し、子プロセスの PATH を設定します。探索順は環境変数 `MSYS_ROOT`、PATH 上の GCC、`C:\msys64` です。別の場所に MSYS2 を導入した場合は、`MSYS_ROOT` にそのルートを指定します。
+スクリプトは MSYS2 の `ucrt64/bin` を検出し、子プロセスの PATH を設定します。探索順は `MSYS_ROOT`、PATH 上の GCC、`C:\msys64` です。不足している Rust GNU ターゲットは自動で追加するため、初回の追加にはネットワーク接続が必要です。MSVC と Windows SDK は、小さな Rust プログラムのリンクで確認します。確認やビルドに失敗すると、対処または失敗したコマンドを表示し、非ゼロで終了します。
 
-Rust の版・ホストCPUと MinGW-w64 のツールを確認し、不足している Rust GNU ターゲットを `rustup target add` で追加します。初回の追加にはネットワーク接続が必要です。MSVC と Windows SDK は、小さな Rust プログラムのリンクで確認します。確認やビルドに失敗すると、対処または失敗したコマンドを表示し、非ゼロで終了します。
+#### 3. 生成したコンパイラを確認する
 
-生成先は `target/standalone/xbn.exe` です。リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用時には Visual Studio Build Tools や Windows SDK を必要としません。
+生成先は `target/standalone/xbn.exe` です。リポジトリのルートで次を実行し、バージョンとサンプルの出力 `30` を確認します。
 
-両OSのローカルビルドはリポジトリ内の既存スクリプトを呼び出します。`CARGO_TARGET_DIR` を設定した場合は、そのディレクトリの `standalone` 配下へ生成します。成功すると生成したバイナリの絶対パスを表示します。
+```powershell
+.\target\standalone\xbn.exe --version
+.\target\standalone\xbn.exe run examples/hello.xbn
+```
+
+リンク時に内蔵の LLVM LLD、XBN ランタイム、MinGW-w64 の起動コードとライブラリを一時ディレクトリに展開します。利用時には Visual Studio Build Tools や Windows SDK を必要としません。
+
+両OSのローカルビルドはリポジトリ内の既存スクリプトを呼び出します。`CARGO_TARGET_DIR` を設定した場合は、そのディレクトリの `standalone` 配下へ生成します。成功すると生成したバイナリの絶対パスを表示します。上記の動作確認コマンドも、設定した生成先のパスに置き換えてください。
 
 ## 開発用ビルド
 
