@@ -102,6 +102,40 @@ func narrowed(value: int?) -> int
     endif
 endfunc
 
+func constant_narrowed(value: int?, flag: bool) -> int
+    if value == null then
+        return 0
+    endif
+    if false then
+        value = null
+    endif
+    if true then
+    else
+        value = null
+    endif
+    if flag then
+    elseif false then
+        value = null
+    endif
+    if flag then
+    elseif true then
+    else
+        value = null
+    endif
+    if false and mark(1, true) then
+        value = null
+    elseif true or mark(2, false) then
+    else
+        value = null
+    endif
+    if not false and 1 + 2 < 4 then
+    else
+        value = null
+    endif
+    let n: int = value
+    return n
+endfunc
+
 func sequence() -> stream[int]
     if false then
     elseif false then
@@ -145,6 +179,11 @@ func test_elseif()
     test.assert_equal(narrowed(20), 20)
     test.assert_equal(narrowed(5), 6)
     test.assert_equal(narrowed(0), -1)
+    trace = 0
+    test.assert_equal(constant_narrowed(null, false), 0)
+    test.assert_equal(constant_narrowed(42, false), 42)
+    test.assert_equal(constant_narrowed(42, true), 42)
+    test.assert_equal(trace, 0)
     let sum = 0
     for item in sequence()
         sum += item
