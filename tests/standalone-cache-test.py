@@ -27,6 +27,7 @@ def load_script(name):
 CACHED = load_script("build-cached-windows")
 BUNDLE = load_script("build-windows-standalone")
 UNIX = load_script("build-cached-standalone")
+LINUX_RUNTIME = load_script("package-linux-runtime")
 import build_cache
 from build_cache import update_file
 
@@ -68,6 +69,12 @@ class RestoredCargoBuildTest(unittest.TestCase):
                     CACHED.main()
 
     def test_cached_sources_and_payload_survive_fresh_checkout_without_hiding_changes(self):
+        self.check_cached_profile("release")
+
+    def test_distribution_profile_preserves_host_build_script_outputs(self):
+        self.check_cached_profile("distribution-runtime")
+
+    def check_cached_profile(self, profile):
         with tempfile.TemporaryDirectory(prefix="xbn cached inputs 日本語 ") as directory:
             root = Path(directory)
             project = root / "checkout"
@@ -75,7 +82,8 @@ class RestoredCargoBuildTest(unittest.TestCase):
             (project / "src").mkdir()
             shutil.copyfile(ROOT / "rust-toolchain.toml", project / "rust-toolchain.toml")
             (project / "Cargo.toml").write_text(
-                '[package]\nname = "cache-input-probe"\nversion = "0.0.0"\nedition = "2024"\n', encoding="utf-8")
+                '[package]\nname = "cache-input-probe"\nversion = "0.0.0"\nedition = "2024"\n'
+                '[profile.distribution-runtime]\ninherits = "release"\n', encoding="utf-8")
             (project / "build.rs").write_text(
                 'fn main() { println!("cargo::rerun-if-env-changed=XBN_WINDOWS_BUNDLE"); }\n', encoding="utf-8")
             source = project / "src/main.rs"
@@ -100,7 +108,7 @@ class RestoredCargoBuildTest(unittest.TestCase):
             git("-c", "user.name=Cache Test", "-c", "user.email=cache@example.invalid", "commit", "-qm", "fixture")
             host = subprocess.check_output(["rustc", "-vV"], text=True)
             host = next(line.removeprefix("host: ") for line in host.splitlines() if line.startswith("host: "))
-            executable = target / host / "release" / ("cache-input-probe.exe" if os.name == "nt" else "cache-input-probe")
+            executable = target / host / profile / ("cache-input-probe.exe" if os.name == "nt" else "cache-input-probe")
             payload = root / "toolchain payload"
             payload.write_bytes(b"A")
 
@@ -110,7 +118,7 @@ class RestoredCargoBuildTest(unittest.TestCase):
                     {"payload.bin": payload}, [sequence], inputs))
 
             def build(expected):
-                result = subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "--target", host,
+                result = subprocess.run(["cargo", "build", "--locked", "--offline", "--profile", profile, "--target", host,
                                          "--message-format=json"], cwd=staged, env=env, capture_output=True,
                                         encoding="utf-8", timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -121,8 +129,8 @@ class RestoredCargoBuildTest(unittest.TestCase):
 
             def snapshot(name):
                 saved = root / name
-                # The exact directories cached by Windows CI, including persistent inputs.
-                for relative in (Path("release"), Path(host) / "release", Path("source"), Path("standalone-inputs")):
+                # Preserve host build scripts as well as target outputs for each profile.
+                for relative in (Path(profile), Path(host) / profile, Path("source"), Path("standalone-inputs")):
                     shutil.copytree(target / relative, saved / relative)
                 return saved
 
@@ -178,7 +186,7 @@ class RestoredCargoBuildTest(unittest.TestCase):
             version.unlink()
             prepare(checkout)
             self.assertFalse((staged / "src/version.rs").exists())
-            result = subprocess.run(["cargo", "build", "--locked", "--offline", "--release", "--target", host],
+            result = subprocess.run(["cargo", "build", "--locked", "--offline", "--profile", profile, "--target", host],
                                     cwd=staged, env=env, capture_output=True, text=True, timeout=120)
             self.assertNotEqual(result.returncode, 0, "Deleted module incorrectly reused a cached binary")
             self.assertIn("version", result.stderr)
@@ -239,6 +247,35 @@ class RestoredCargoBuildTest(unittest.TestCase):
                 manifest.write_bytes(b"script\0")
                 with self.assertRaisesRegex(ValueError, "Symlink"):
                     CACHED.sync_sources(checkout, target, manifest)
+
+    def test_generated_runtime_checks_input_bytes_settings_and_cached_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = [root / name for name in ("startup", "runtime", "rustc", "std", "llvm", "linker", "strip")]
+            for path in inputs:
+                path.write_bytes(b"A")
+            output = root / "standalone-inputs/runtime.o"
+            def produce(path):
+                path.write_bytes(b"combined:" + b"".join(p.read_bytes() for p in inputs))
+            self.assertTrue(LINUX_RUNTIME.materialize(output, inputs, ["musl", "lto"], produce))
+            previous_time = output.stat().st_mtime_ns
+            self.assertFalse(LINUX_RUNTIME.materialize(output, inputs, ["musl", "lto"], produce))
+            self.assertEqual(output.stat().st_mtime_ns, previous_time)
+            for path in inputs:
+                timestamp = path.stat().st_mtime_ns
+                path.write_bytes(b"B")
+                os.utime(path, ns=(timestamp, timestamp))
+                self.assertTrue(LINUX_RUNTIME.materialize(output, inputs, ["musl", "lto"], produce), path.name)
+            self.assertTrue(LINUX_RUNTIME.materialize(output, inputs, ["musl", "different flags"], produce))
+            output.write_bytes(b"corrupt output")
+            self.assertTrue(LINUX_RUNTIME.materialize(output, inputs, ["musl", "different flags"], produce))
+            self.assertFalse(LINUX_RUNTIME.materialize(output, inputs, ["musl", "different flags"], produce))
+            inputs[0].write_bytes(b"C")
+            def failure(path):
+                raise subprocess.CalledProcessError(9, ["runtime producer"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                LINUX_RUNTIME.materialize(output, inputs, ["musl", "different flags"], failure)
+            self.assertTrue(LINUX_RUNTIME.materialize(output, inputs, ["musl", "different flags"], produce))
 
     def test_windows_rooted_and_drive_relative_manifest_paths_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

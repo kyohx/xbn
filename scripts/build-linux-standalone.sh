@@ -57,12 +57,10 @@ bundle=$(mktemp -d "$output_dir/.bundle.XXXXXXXX")
 trap 'rm -rf "$bundle"' EXIT
 cp "$target_dir/$host/release/xbn" "$bundle/xbn"
 printf '%s' "${llvm##*/}" > "$bundle/llvm-name"
-xbn_time 'Standalone startup generation' rustc --target "$target" --edition 2024 --emit obj -O -C linker-plugin-lto \
-    crates/runtime/src/startup.rs -o "$bundle/startup.bc"
-xbn_time 'Standalone runtime combination' "$linker" -flavor gnu -r \
-    -o "$bundle/runtime.o" "$bundle/startup.bc" \
-    --whole-archive "$target_dir/$target/distribution-runtime/libxb_runtime.a" --no-whole-archive
-strip --strip-debug "$bundle/runtime.o"
+xbn_time 'Standalone combined runtime preparation' python3 scripts/package-linux-runtime.py --sysroot "$sysroot" --target "$target" \
+    --linker "$linker" --runtime "$target_dir/$target/distribution-runtime/libxb_runtime.a" \
+    --output "$target_dir/standalone-inputs/runtime.o"
+
 
 # The ELF loader ignores trailing data. See standalone.rs for the payload format.
 append_file() {
@@ -79,7 +77,7 @@ assembly_started=$(date +%s)
     for file in crt1.o crti.o crtbegin.o crtend.o crtn.o libc.a libunwind.a; do
         append_file "$musl_libdir/$file"
     done
-    append_file "$bundle/runtime.o"
+    append_file "$target_dir/standalone-inputs/runtime.o"
     printf '%020dXBN-LINUX-BUNDLE-v2' "$offset"
 } >> "$bundle/xbn"
 mv -fT "$bundle/xbn" "$output_dir/xbn"

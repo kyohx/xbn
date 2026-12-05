@@ -92,6 +92,8 @@ jobs:
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'Restored Cargo build regression tests' -- python3 tests/standalone-cache-test.py
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
+            --phase 'Smoke runner regression tests' -- python3 tests/stdlib-runner-test.py
+          python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'Rust workspace tests' -- cargo test --workspace --locked
           python3 scripts/ci-cache.py run --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             --phase 'Smoke total (build and tests)' -- sh tests/smoke.sh
@@ -102,6 +104,7 @@ jobs:
         with:
           path: |
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/distribution-runtime
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/aarch64-apple-darwin/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/aarch64-apple-darwin/distribution-runtime
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/source
@@ -124,6 +127,7 @@ jobs:
           python3 scripts/ci-cache.py measure --metrics "$RUNNER_TEMP/xbn-ci-metrics" \
             "$HOME/.cargo/registry" "$SCCACHE_DIR" "$XBN_SMOKE_TARGET_DIR" \
             "$XBN_STANDALONE_TARGET_DIR/release" \
+            "$XBN_STANDALONE_TARGET_DIR/distribution-runtime" \
             "$XBN_STANDALONE_TARGET_DIR/aarch64-apple-darwin/release" \
             "$XBN_STANDALONE_TARGET_DIR/aarch64-apple-darwin/distribution-runtime" \
             "$XBN_STANDALONE_TARGET_DIR/source" "$XBN_STANDALONE_TARGET_DIR/standalone-inputs"
@@ -147,6 +151,7 @@ jobs:
         with:
           path: |
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/distribution-runtime
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/aarch64-apple-darwin/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/aarch64-apple-darwin/distribution-runtime
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/source

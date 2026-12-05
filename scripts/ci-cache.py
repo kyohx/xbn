@@ -88,7 +88,7 @@ BUILD_ENVIRONMENT = (
 
 def standalone_identity(root, system, arch, environment, commit):
     recipes = {
-        "linux": ("build-linux-standalone.sh", "build-cached-standalone.py"),
+        "linux": ("build-linux-standalone.sh", "build-cached-standalone.py", "package-linux-runtime.py"),
         "macos": ("build-macos-standalone.sh", "package-macos-bundle.py",
                   "build-local.py", "build-cached-standalone.py"),
         "windows": ("build-windows-standalone.py", "build-cached-windows.py", "build-local.py"),

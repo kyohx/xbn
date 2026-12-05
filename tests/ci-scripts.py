@@ -570,7 +570,7 @@ class UnixStandaloneCacheTest(unittest.TestCase):
                 self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
                 self.assertIn("outputs.standalone-key", step)
                 self.assertIn("/source\n", step)
-                self.assertIn("/distribution-runtime\n", step)
+                self.assertRegex(step, r"xbn-standalone-target/distribution-runtime\n|XBN_STANDALONE_TARGET_DIR \}\}/distribution-runtime\n")
                 self.assertNotIn("/debug", step)
                 self.assertNotIn("/standalone\n", step)
             self.assertIn("env.CACHE_WRITE == 'true'", save)
