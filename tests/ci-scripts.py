@@ -29,6 +29,7 @@ class CachePolicyTest(unittest.TestCase):
             root = Path(directory)
             for name in ["Cargo.toml", "rust-toolchain.toml", "compose.yaml"]:
                 shutil.copyfile(ROOT / name, root / name)
+            shutil.copytree(ROOT / "scripts", root / "scripts", dirs_exist_ok=True)
             original = CACHE.identities(root, "arm64", "image-one", "a" * 40)
             manifest = (root / "Cargo.toml").read_text()
             version_change = re.sub(r'(?m)^version = "[^"]+"', 'version = "0.0.0-cache-probe"', manifest, count=1)
@@ -210,6 +211,7 @@ class NativeCachePolicyTest(unittest.TestCase):
             (root / "scripts").mkdir()
             shutil.copyfile(ROOT / "scripts/build-windows-standalone.py", root / "scripts/build-windows-standalone.py")
             shutil.copyfile(ROOT / "scripts/build-cached-windows.py", root / "scripts/build-cached-windows.py")
+            shutil.copytree(ROOT / "scripts", root / "scripts", dirs_exist_ok=True)
             manifest = (root / "Cargo.toml").read_text()
             for system, arch in self.TARGETS:
                 with self.subTest(system=system, arch=arch):
@@ -383,6 +385,8 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, path)
 
+        shutil.copytree(ROOT / "scripts", self.root / "scripts", dirs_exist_ok=True)
+
     def keys(self, commit="a" * 40, environment="same SDK and compilers"):
         return CACHE.native_identities(self.root, "windows", "x86_64", environment, commit)
 
@@ -399,7 +403,7 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
             self.assertFalse(original[f"{kind}-key"].startswith(prefix))
         self.assertEqual(CACHE.family(original["standalone-key"]), ("windows", "x86_64", "standalone"))
         self.assertNotEqual(prefix, self.keys(environment="different SDK")["standalone-prefix"])
-        self.assertNotIn("standalone-key", CACHE.native_identities(self.root, "macos", "arm64", "sdk", "a" * 40))
+        self.assertNotEqual(prefix, CACHE.native_identities(self.root, "macos", "arm64", "sdk", "a" * 40)["standalone-prefix"])
 
     def test_recipe_changes_invalidate_only_standalone_cache(self):
         original = self.keys()
@@ -509,6 +513,95 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         self.assertGreater(steps.index(save), next(i for i, s in enumerate(steps) if s.startswith("name: Test standalone compiler")))
 
 
+class UnixStandaloneCacheTest(unittest.TestCase):
+    def test_keys_separate_targets_profiles_recipes_and_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Cargo.toml", "rust-toolchain.toml", "compose.yaml"):
+                shutil.copyfile(ROOT / name, root / name)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            def identities(system, arch, commit="a" * 40):
+                if system == "linux":
+                    return CACHE.identities(root, arch, "same-image", commit)
+                return CACHE.native_identities(root, system, arch, "same-sdk", commit)
+            targets = (("linux", "arm64"), ("linux", "amd64"), ("macos", "arm64"))
+            keys = [identities(*target) for target in targets]
+            self.assertEqual(len({k["standalone-prefix"] for k in keys}), 3)
+            for (system, arch), initial in zip(targets, keys):
+                with self.subTest(system=system, arch=arch):
+                    self.assertEqual(CACHE.family(initial["standalone-key"]), (system, arch, "standalone"))
+                    following = identities(system, arch, "b" * 40)
+                    self.assertEqual(initial["standalone-prefix"], following["standalone-prefix"])
+                    for name in ("build_cache.py", "build-cached-standalone.py",
+                                 "build-linux-standalone.sh" if system == "linux" else "package-macos-bundle.py"):
+                        recipe = root / "scripts" / name
+                        previous = recipe.read_text()
+                        recipe.write_text(previous + "\n# changed recipe\n")
+                        changed = identities(system, arch)
+                        self.assertNotEqual(initial["standalone-key"], changed["standalone-key"])
+                        self.assertEqual(initial["rust-key"], changed["rust-key"])
+                        self.assertEqual(initial["smoke-key"], changed["smoke-key"])
+                        recipe.write_text(previous)
+                    for name in ("CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_DISTRIBUTION_RUNTIME_LTO", "CC_aarch64_unknown_linux_musl", "SDKROOT"):
+                        with patch.dict(os.environ, {name: "different-condition"}):
+                            self.assertNotEqual(initial["standalone-key"], identities(system, arch)["standalone-key"], name)
+
+    def test_disabled_standalone_archives_are_excluded_from_all_maintenance(self):
+        entries = [dict(CachePolicyTest.entry(i, ref="refs/pull/10/merge"),
+                        key=f"linux-standalone-v1-arm64-{i}") for i in range(1, 4)]
+        entries += [CachePolicyTest.entry(4)]
+        class Inventory:
+            def caches(self):
+                return entries
+            def request(self, *args, **kwargs):
+                raise AssertionError("disabled standalone cache must not be queried or deleted")
+        result = CACHE.maintain(Inventory(), "refs/heads/main", {entries[-1]["key"]}, True,
+                                excluded=("standalone",))
+        self.assertEqual(result["before"]["entries"], [entries[-1]])
+        self.assertEqual(result["deleted"], [])
+
+    def test_unix_workflows_gate_new_cache_and_keep_full_verification(self):
+        for system in ("ci", "macos"):
+            source = (ROOT / f".github/workflows/{system}.yml").read_text()
+            steps = re.split(r"(?m)^      - ", source)[1:]
+            restore = next(s for s in steps if "id: standalone-cache" in s)
+            save = next(s for s in steps if s.startswith("name: Save standalone release builds"))
+            for step in (restore, save):
+                self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
+                self.assertIn("outputs.standalone-key", step)
+                self.assertIn("/source\n", step)
+                self.assertRegex(step, r"xbn-standalone-target/distribution-runtime\n|XBN_STANDALONE_TARGET_DIR \}\}/distribution-runtime\n")
+                self.assertNotIn("/debug", step)
+                self.assertNotIn("/standalone\n", step)
+            self.assertIn("env.CACHE_WRITE == 'true'", save)
+            maintenance = next(s for s in steps if "ci-cache.py maintain" in s)
+            self.assertIn("exclude=(--exclude standalone)", maintenance)
+            self.assertIn('protected+=("$STANDALONE_KEY")', maintenance)
+            self.assertIn('"${exclude[@]}"', maintenance)
+            self.assertIn("inputs.restore-cache", source)
+            self.assertIn("inputs.standalone-cache", source)
+            self.assertIn("STANDALONE_MATCH", source)
+            self.assertIn("STANDALONE_KEY", source)
+            if system == "ci":
+                self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", source)
+                self.assertIn("git ls-files --cached -z", source)
+                self.assertIn('tracked-files:/tracked-files:ro', source)
+                self.assertIn('xbn-standalone-target:/standalone-target', source)
+                runner = (ROOT / "scripts/test-linux.sh").read_text()
+                self.assertIn("cp -R /source/.github", runner)
+                self.assertIn("cargo test --workspace --locked", runner)
+                self.assertIn("sh tests/linux-smoke.sh", runner)
+                self.assertIn("scripts/build-cached-standalone.py", runner)
+                self.assertIn('tests/linux-standalone.sh "${XBN_STANDALONE_TARGET_DIR:-target}/standalone/xbn"', runner)
+            else:
+                self.assertIn("XBN_STANDALONE_TARGET_DIR/source", restore.replace("${{ env.XBN_STANDALONE_TARGET_DIR }}", "XBN_STANDALONE_TARGET_DIR"))
+                self.assertIn("scripts/build-cached-standalone.py", source)
+                self.assertIn("tests/macos-standalone.sh", source)
+                builder = (ROOT / "scripts/build-macos-standalone.sh").read_text()
+                for required in ("Standalone SDK link probe", "package-macos-bundle.py", "codesign --verify --strict", "XBN_MACOS_BUNDLE"):
+                    self.assertIn(required, builder)
+
+
 class NativeWorkflowTest(unittest.TestCase):
     def test_native_cache_lifecycle_and_verification(self):
         for system in ("macos", "windows"):
@@ -524,7 +617,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]
                 saves = [s for s in steps if "uses: actions/cache/save@" in s]
-                expected = 3 if system == "windows" else 2
+                expected = 3
                 self.assertEqual(len(restores), expected)
                 self.assertEqual(len(saves), expected)
                 self.assertNotIn("uses: actions/cache@", source)
@@ -554,7 +647,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.assertIn("cargo test --workspace --locked", verify)
                 self.assertIn("--phase 'Local standalone build'", verify)
                 self.assertIn("--phase 'Local standalone verification'", verify)
-                self.assertIn("scripts/build-local.py" if system == "macos" else "scripts/build-cached-windows.py", verify)
+                self.assertIn("scripts/build-cached-standalone.py" if system == "macos" else "scripts/build-cached-windows.py", verify)
                 self.assertNotIn("actions/upload-artifact@", source)
                 self.assertNotIn("gh release", source)
                 if system == "macos":
@@ -564,7 +657,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn("arch: arm64", source)
                     self.assertNotIn("arch: x86_64", source)
                     self.assertNotIn("macos-15-intel", source)
-                    self.assertIn("tests/macos-standalone.sh target/standalone/xbn", verify)
+                    self.assertIn('tests/macos-standalone.sh "$XBN_STANDALONE_TARGET_DIR/standalone/xbn"', verify)
                 else:
                     mingw = next(s for s in steps if "uses: msys2/setup-msys2@" in s)
                     self.assertIn("cache: ${{ inputs.restore-cache }}", mingw)

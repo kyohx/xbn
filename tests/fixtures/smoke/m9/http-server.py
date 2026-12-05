@@ -1,7 +1,9 @@
 """Serve deterministic HTTP and TLS fixtures on three loopback ports."""
 
+import faulthandler
 import http.server
 import pathlib
+import socketserver
 import ssl
 import sys
 import threading
@@ -67,16 +69,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_POST = do_PUT = do_PATCH = do_DELETE = receive
 
 
+class LoopbackServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer's default bind reverse-resolves the address. These fixtures
+        # only need numeric loopback endpoints, including during startup.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 def server():
-    return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return LoopbackServer(("127.0.0.1", 0), Handler)
 
 
-first, second, secure = server(), server(), server()
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[2], sys.argv[3])
-secure.socket = context.wrap_socket(secure.socket, server_side=True)
-for endpoint in (first, second, secure):
-    threading.Thread(target=endpoint.serve_forever, daemon=True).start()
-path = pathlib.Path(sys.argv[1])
-path.write_text(f"{first.server_port} {secure.server_port}\n", encoding="utf-8")
-threading.Event().wait()
+def main():
+    global first, second, secure
+    # Preserve the blocked startup stack in the existing CI server log before
+    # the smoke runners' startup deadlines; cancel once readiness is published.
+    faulthandler.dump_traceback_later(5)
+    print("Binding loopback listeners", flush=True)
+    first, second, secure = server(), server(), server()
+    print("Configuring TLS", flush=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(sys.argv[2], sys.argv[3])
+    secure.socket = context.wrap_socket(secure.socket, server_side=True)
+    print("Starting request handlers", flush=True)
+    for endpoint in (first, second, secure):
+        threading.Thread(target=endpoint.serve_forever, daemon=True).start()
+    path = pathlib.Path(sys.argv[1])
+    path.write_text(f"{first.server_port} {secure.server_port}\n", encoding="utf-8")
+    faulthandler.cancel_dump_traceback_later()
+    print("HTTP/TLS fixtures ready", flush=True)
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

@@ -49,5 +49,9 @@ xbn_time 'Fuzz runner regression tests' python3 tests/fuzz-runner-test.py
 xbn_time 'Rust workspace tests' cargo test --workspace --locked
 xbn_time 'Smoke total (build and tests)' sh tests/linux-smoke.sh
 xbn_time 'Distribution preparation' sh scripts/test-linux.sh prepare-distribution
-xbn_time 'Distribution build' sh scripts/build-linux-standalone.sh
-xbn_time 'Distribution verification' sh tests/linux-standalone.sh target/standalone/xbn
+if [ -n "${XBN_STANDALONE_TARGET_DIR:-}" ]; then
+    CARGO_TARGET_DIR="$XBN_STANDALONE_TARGET_DIR" xbn_time 'Distribution build' python3 scripts/build-cached-standalone.py
+else
+    xbn_time 'Distribution build' sh scripts/build-linux-standalone.sh
+fi
+xbn_time 'Distribution verification' sh tests/linux-standalone.sh "${XBN_STANDALONE_TARGET_DIR:-target}/standalone/xbn"

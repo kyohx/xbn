@@ -2,6 +2,7 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+. ./scripts/ci-timing.sh
 
 case "$(uname -s):$(uname -m)" in
     Linux:aarch64) arch=aarch64 ;;
@@ -45,10 +46,10 @@ esac
         RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clinker-plugin-lto"
         export RUSTFLAGS
     fi
-    CARGO_PROFILE_DISTRIBUTION_RUNTIME_LTO=off cargo build --locked \
+    CARGO_PROFILE_DISTRIBUTION_RUNTIME_LTO=off xbn_time 'Standalone runtime Cargo build' cargo build --locked \
         --target-dir "$target_dir" --target "$target" --profile distribution-runtime -p xb-runtime
 )
-cargo build --locked --target-dir "$target_dir" --target "$host" --release -p xbn
+xbn_time 'Standalone compiler Cargo build' cargo build --locked --target-dir "$target_dir" --target "$host" --release -p xbn
 
 output_dir="$target_dir/standalone"
 mkdir -p "$output_dir"
@@ -56,12 +57,10 @@ bundle=$(mktemp -d "$output_dir/.bundle.XXXXXXXX")
 trap 'rm -rf "$bundle"' EXIT
 cp "$target_dir/$host/release/xbn" "$bundle/xbn"
 printf '%s' "${llvm##*/}" > "$bundle/llvm-name"
-rustc --target "$target" --edition 2024 --emit obj -O -C linker-plugin-lto \
-    crates/runtime/src/startup.rs -o "$bundle/startup.bc"
-"$linker" -flavor gnu -r \
-    -o "$bundle/runtime.o" "$bundle/startup.bc" \
-    --whole-archive "$target_dir/$target/distribution-runtime/libxb_runtime.a" --no-whole-archive
-strip --strip-debug "$bundle/runtime.o"
+xbn_time 'Standalone combined runtime preparation' python3 scripts/package-linux-runtime.py --sysroot "$sysroot" --target "$target" \
+    --linker "$linker" --runtime "$target_dir/$target/distribution-runtime/libxb_runtime.a" \
+    --output "$target_dir/standalone-inputs/runtime.o"
+
 
 # The ELF loader ignores trailing data. See standalone.rs for the payload format.
 append_file() {
@@ -70,6 +69,7 @@ append_file() {
     cat "$1"
 }
 offset=$(wc -c < "$bundle/xbn")
+assembly_started=$(date +%s)
 {
     append_file "$bundle/llvm-name"
     append_file "$linker"
@@ -77,8 +77,9 @@ offset=$(wc -c < "$bundle/xbn")
     for file in crt1.o crti.o crtbegin.o crtend.o crtn.o libc.a libunwind.a; do
         append_file "$musl_libdir/$file"
     done
-    append_file "$bundle/runtime.o"
+    append_file "$target_dir/standalone-inputs/runtime.o"
     printf '%020dXBN-LINUX-BUNDLE-v2' "$offset"
 } >> "$bundle/xbn"
 mv -fT "$bundle/xbn" "$output_dir/xbn"
+xbn_record_timing 'Standalone ELF assembly' "$assembly_started" 0
 printf 'Built xbn: %s/xbn\n' "$output_dir"

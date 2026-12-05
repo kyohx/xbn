@@ -11,6 +11,7 @@ import time
 import unittest
 import os
 import subprocess
+import socket
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -44,6 +45,16 @@ class SmokeRunnerTest(unittest.TestCase):
             before = marker.read_bytes()
             time.sleep(0.15)
             self.assertEqual(marker.read_bytes(), before, "A descendant survived the timeout")
+
+    def test_loopback_fixture_starts_without_reverse_dns(self):
+        fixture_path = Path(__file__).parent / "fixtures/smoke/m9/http-server.py"
+        spec = importlib.util.spec_from_file_location("http_fixture", fixture_path)
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        with patch.object(socket, "getfqdn", side_effect=AssertionError("Unexpected reverse DNS")):
+            with fixture.server() as server:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertGreater(server.server_port, 0)
 
     def test_server_startup_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:

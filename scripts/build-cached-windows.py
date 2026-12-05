@@ -10,39 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def sync_sources(root, destination):
-    paths = subprocess.check_output(
-        ["git", "ls-files", "--cached", "-z"], cwd=root).decode("utf-8").split("\0")
-    files = {}
-    for name in filter(None, paths):
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError(f"Invalid tracked path: {name}")
-        source = root / relative
-        if source.is_symlink():
-            raise ValueError(f"Symlink build inputs are unsupported: {name}")
-        if source.is_file():
-            files[relative] = source
-    if not files:
-        raise ValueError("No tracked build inputs")
-    destination.mkdir(parents=True, exist_ok=True)
-    # Delete inputs removed in the new checkout, including obsolete modules.
-    for path in sorted(destination.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-        if path.is_symlink() or (path.is_file() and path.relative_to(destination) not in files):
-            path.unlink()
-        elif path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
-    changed = 0
-    for relative, source in files.items():
-        output = destination / relative
-        content = source.read_bytes()
-        if output.is_file() and output.read_bytes() == content:
-            continue
-        output.parent.mkdir(parents=True, exist_ok=True)
-        # Do not copy checkout timestamps: changed contents must become newer.
-        output.write_bytes(content)
-        changed += 1
-    print(f"Cached build sources: {len(files)} files, {changed} updated", flush=True)
+from build_cache import sync_sources
 
 
 def main():
