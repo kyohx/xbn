@@ -4,8 +4,6 @@
 
 Rust 1.100.0 と C ツールチェーンを使います。対象は Linux GNU の ARM64・x86-64、macOS の ARM64、および Windows の x86-64（MSVC）です。
 
-<a id="配布用ビルド"></a>
-
 ## リンカ・ランタイム内蔵ビルド
 
 リリース成果物として配布する対象は Linux ARM64・x86-64 です。macOS ARM64 と Windows x86-64 ではローカルでビルドします。

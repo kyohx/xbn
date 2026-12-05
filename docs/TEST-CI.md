@@ -61,8 +61,6 @@ Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
 ./tests/windows-smoke.ps1 -Xbn ./target/standalone/xbn.exe -Python $python
 ```
 
-<a id="linux-ci-のキャッシュ"></a>
-
 ### CI のキャッシュ
 
 [Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64、Windows x86-64 です。通常版のビルド先は、ワークスペースのテストや内蔵版のビルド先から分離します。内蔵版の Cargo 成果物とビルド入力も、専用のキャッシュに保存します。
