@@ -4,6 +4,8 @@
 
 ## 処理系のテスト
 
+Linux のテストには、`docker compose` でコンテナを起動できる環境が必要です。
+
 - macOS では `cargo test --workspace --locked` と `sh tests/smoke.sh` を実行します。
 - Linux ARM64 では `docker compose run --rm -T test` を実行します。
 - Linux x86-64 では `XBN_TEST_ARCH=amd64 docker compose run --rm -T test` を実行します。
