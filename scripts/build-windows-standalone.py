@@ -1,5 +1,6 @@
 """Build the x86-64 Windows distribution using an MSVC host and MinGW-w64 GCC."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,32 @@ TARGET = "x86_64-pc-windows-gnu"
 
 def capture(args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs)
+
+
+def bundle_manifest(files, sequence, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    for name, source in files.items():
+        output = directory / name
+        # Compare bytes even when the toolchain's size and mtime are unchanged.
+        if output.is_file() and digest(output) == digest(source):
+            continue
+        # A changed input gets a new timestamp, independent of its source mtime.
+        shutil.copyfile(source, output)
+    literal = lambda value: json.dumps(value, ensure_ascii=False)
+    entries = [f"({literal(name)}, include_bytes!({literal((directory / name).as_posix())}))"
+               for name in sorted(files)]
+    content = ("const FILES: &[(&str, &[u8])] = &[\n" + ",\n".join(entries)
+               + "\n];\nconst LINK_INPUTS: &[&str] = &[" +
+               ", ".join(map(literal, sequence)) + "];\n").encode("utf-8")
+    manifest = directory / "bundle.rs"
+    if not manifest.is_file() or manifest.read_bytes() != content:
+        manifest.write_bytes(content)
+    return manifest
 
 
 def link_inputs(gcc, runtime, libs, scratch):
@@ -99,14 +126,7 @@ def main():
                 files[name] = path
                 names[path] = name
         sequence = [names.get(path, "program.obj") for path in inputs]
-        # Rust string literals accept these JSON escapes for Windows paths.
-        literal = lambda value: json.dumps(value, ensure_ascii=False)
-        manifest = scratch / "bundle.rs"
-        entries = [f"({literal(name)}, include_bytes!({literal(path.as_posix())}))"
-                   for name, path in files.items()]
-        manifest.write_text("const FILES: &[(&str, &[u8])] = &[\n" + ",\n".join(entries)
-                            + "\n];\nconst LINK_INPUTS: &[&str] = &[" +
-                            ", ".join(map(literal, sequence)) + "];\n", encoding="utf-8")
+        manifest = bundle_manifest(files, sequence, target / "standalone-inputs")
         env["XBN_WINDOWS_BUNDLE"] = str(manifest)
         # Keep the compiler independent of the Visual C++ redistributable.
         env["CARGO_ENCODED_RUSTFLAGS"] = "-Ctarget-feature=+crt-static"

@@ -74,7 +74,8 @@ def native_identities(root, system, arch, environment, commit):
     if system == "windows":
         # The recipe defines both target triples, release profiles, features,
         # and the compiler's crt-static flags. Keep old cache identities intact.
-        recipe = (root / "scripts/build-windows-standalone.py").read_text()
+        recipe = [(root / "scripts" / name).read_text() for name in (
+            "build-windows-standalone.py", "build-cached-windows.py")]
         standalone = hashlib.sha256(json.dumps([inputs, recipe], sort_keys=True).encode()).hexdigest()[:24]
         prefix = f"windows-standalone-v1-x86_64-{standalone}-"
         result.update({"standalone-prefix": prefix, "standalone-key": prefix + commit})

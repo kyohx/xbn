@@ -113,6 +113,8 @@ jobs:
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-gnu/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-msvc/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/source
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/standalone-inputs
           key: ${{ steps.cache-identity.outputs.standalone-key }}
           restore-keys: |
             ${{ steps.cache-identity.outputs.standalone-prefix }}
@@ -122,7 +124,7 @@ jobs:
           MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
           CARGO_TARGET_DIR: ${{ env.XBN_STANDALONE_TARGET_DIR }}
         run: |
-          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone build' -- python scripts/build-local.py
+          python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone build' -- python scripts/build-cached-windows.py
       - name: Test standalone compiler without development tools on PATH
         timeout-minutes: 6
         run: |
@@ -130,7 +132,7 @@ jobs:
       - name: Measure caches and stop sccache
         if: always()
         continue-on-error: true
-        run: python scripts/ci-cache.py measure --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" "$env:USERPROFILE/.cargo/registry" "$env:SCCACHE_DIR" "$env:XBN_SMOKE_TARGET_DIR" "$env:XBN_STANDALONE_TARGET_DIR/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-gnu/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-msvc/release"
+        run: python scripts/ci-cache.py measure --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" "$env:USERPROFILE/.cargo/registry" "$env:SCCACHE_DIR" "$env:XBN_SMOKE_TARGET_DIR" "$env:XBN_STANDALONE_TARGET_DIR/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-gnu/release" "$env:XBN_STANDALONE_TARGET_DIR/x86_64-pc-windows-msvc/release" "$env:XBN_STANDALONE_TARGET_DIR/source" "$env:XBN_STANDALONE_TARGET_DIR/standalone-inputs"
       - name: Save Rust dependencies and sccache
         if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -153,6 +155,8 @@ jobs:
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-gnu/release
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/x86_64-pc-windows-msvc/release
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/source
+            ${{ env.XBN_STANDALONE_TARGET_DIR }}/standalone-inputs
           key: ${{ steps.cache-identity.outputs.standalone-key }}
       - name: Record cache inventory and retain useful generations
         if: always()

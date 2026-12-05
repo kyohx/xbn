@@ -209,6 +209,7 @@ class NativeCachePolicyTest(unittest.TestCase):
                 shutil.copyfile(ROOT / name, root / name)
             (root / "scripts").mkdir()
             shutil.copyfile(ROOT / "scripts/build-windows-standalone.py", root / "scripts/build-windows-standalone.py")
+            shutil.copyfile(ROOT / "scripts/build-cached-windows.py", root / "scripts/build-cached-windows.py")
             manifest = (root / "Cargo.toml").read_text()
             for system, arch in self.TARGETS:
                 with self.subTest(system=system, arch=arch):
@@ -377,7 +378,7 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="xbn-standalone-cache-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name in ("Cargo.toml", "rust-toolchain.toml", "scripts/build-windows-standalone.py"):
+        for name in ("Cargo.toml", "rust-toolchain.toml", "scripts/build-windows-standalone.py", "scripts/build-cached-windows.py"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, path)
@@ -416,6 +417,14 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
                 for kind in ("rust", "smoke"):
                     self.assertEqual(original[f"{kind}-key"], changed[f"{kind}-key"])
         recipe.write_text(saved)
+        mirror = self.root / "scripts/build-cached-windows.py"
+        mirror_saved = mirror.read_text()
+        mirror.write_text(mirror_saved + "\n# changed source synchronization\n")
+        changed = self.keys()
+        self.assertNotEqual(original["standalone-prefix"], changed["standalone-prefix"])
+        for kind in ("rust", "smoke"):
+            self.assertEqual(original[f"{kind}-key"], changed[f"{kind}-key"])
+        mirror.write_text(mirror_saved)
         with patch.dict(os.environ, CARGO_ENCODED_RUSTFLAGS="-Copt-level=1"):
             self.assertNotEqual(original["standalone-prefix"], self.keys()["standalone-prefix"])
         manifest = self.root / "Cargo.toml"
@@ -487,7 +496,8 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         for step in (restore, save):
             self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
             self.assertIn("outputs.standalone-key", step)
-            for directory in ("release", "x86_64-pc-windows-gnu/release", "x86_64-pc-windows-msvc/release"):
+            for directory in ("release", "x86_64-pc-windows-gnu/release", "x86_64-pc-windows-msvc/release",
+                              "source", "standalone-inputs"):
                 self.assertIn("${{ env.XBN_STANDALONE_TARGET_DIR }}/" + directory + "\n", step)
             self.assertNotIn("/debug", step)
             self.assertNotIn("/standalone\n", step)
@@ -495,7 +505,7 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         self.assertIn("if ($env:STANDALONE_CACHE_ENABLED -eq 'true') { $protected += $env:STANDALONE_KEY }", maintenance)
         self.assertIn("--protected @protected", maintenance)
         self.assertIn("standalone-cache.outputs.cache-matched-key", source)
-        self.assertLess(steps.index(restore), next(i for i, s in enumerate(steps) if "scripts/build-local.py" in s))
+        self.assertLess(steps.index(restore), next(i for i, s in enumerate(steps) if "scripts/build-cached-windows.py" in s))
         self.assertGreater(steps.index(save), next(i for i, s in enumerate(steps) if s.startswith("name: Test standalone compiler")))
 
 
@@ -544,7 +554,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.assertIn("cargo test --workspace --locked", verify)
                 self.assertIn("--phase 'Local standalone build'", verify)
                 self.assertIn("--phase 'Local standalone verification'", verify)
-                self.assertIn("scripts/build-local.py", verify)
+                self.assertIn("scripts/build-local.py" if system == "macos" else "scripts/build-cached-windows.py", verify)
                 self.assertNotIn("actions/upload-artifact@", source)
                 self.assertNotIn("gh release", source)
                 if system == "macos":
@@ -565,7 +575,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn('gcc.exe" --version', source)
                     self.assertIn('ld.lld.exe" --version', source)
                     # The standalone build has a separate directory from smoke and workspace builds.
-                    distribution = next(s for s in steps if "scripts/build-local.py" in s)
+                    distribution = next(s for s in steps if "scripts/build-cached-windows.py" in s)
                     self.assertIn("CARGO_TARGET_DIR: ${{ env.XBN_STANDALONE_TARGET_DIR }}", distribution)
                     self.assertNotIn("CARGO_TARGET_DIR:", source.split("    steps:", 1)[0])
                     self.assertIn('"$env:XBN_STANDALONE_TARGET_DIR/standalone/xbn.exe"', verify)
