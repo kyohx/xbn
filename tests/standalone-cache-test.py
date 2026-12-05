@@ -4,7 +4,7 @@
 import json
 import importlib.util
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -27,6 +27,7 @@ def load_script(name):
 CACHED = load_script("build-cached-windows")
 BUNDLE = load_script("build-windows-standalone")
 UNIX = load_script("build-cached-standalone")
+import build_cache
 from build_cache import update_file
 
 
@@ -238,6 +239,16 @@ class RestoredCargoBuildTest(unittest.TestCase):
                 manifest.write_bytes(b"script\0")
                 with self.assertRaisesRegex(ValueError, "Symlink"):
                     CACHED.sync_sources(checkout, target, manifest)
+
+    def test_windows_rooted_and_drive_relative_manifest_paths_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            listing = root / "list"
+            for value in (b"/absolute\0", b"C:/absolute\0", b"C:relative\0", b"../escape\0"):
+                listing.write_bytes(value)
+                with self.subTest(value=value), patch.object(build_cache, "Path", PureWindowsPath):
+                    with self.assertRaisesRegex(ValueError, "Invalid tracked path"):
+                        CACHED.sync_sources(root, root / "destination", listing)
 
     @unittest.skipUnless(sys.platform == "darwin", "Mach-O linker section")
     def test_macos_cargo_tracks_fixed_linker_data_from_actual_build_script(self):

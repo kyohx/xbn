@@ -27,7 +27,7 @@ def sync_sources(root, destination, file_list=None):
     files = {}
     for name in filter(None, listing.decode("utf-8").split("\0")):
         relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts or relative == Path("."):
+        if relative.anchor or ".." in relative.parts or relative == Path("."):
             raise ValueError(f"Invalid tracked path: {name}")
         source = root / relative
         if any((root / part).is_symlink() for part in (relative, *relative.parents)):
