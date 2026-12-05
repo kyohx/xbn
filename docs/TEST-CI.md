@@ -13,7 +13,7 @@ Linux のテストには、`docker compose` でコンテナを起動できる環
 
 ### ローカルビルドのCI検証
 
-macOS ARM64 と Windows x86-64 のCIは、通常のテストに加え、[ビルド手順](BUILD.md)で案内している `scripts/build-local.py` で生成したバイナリを検証します。両OSのバイナリはリリース成果物として公開しません。両CIは手動実行で、費用を伴うため起動前の承認が必要です。
+macOS ARM64 と Windows x86-64 のCIは、通常のテストに加え、[ビルド手順](BUILD.md)で案内している `scripts/build-local.py` で生成したバイナリを検証します。
 
 macOS はビルド後に次のコマンドで検証できます。
 
