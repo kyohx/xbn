@@ -611,23 +611,22 @@ fn elseif_optional_facts_match_nested_if_else() {
             "if x != null then\nelseif true then\nreturn\nelse\nreturn\nendif\nlet n: int = x",
             true,
         ),
-        // Keep constant-condition fact merging compatible with the pre-elseif
-        // analyzer, including its conservative handling of unreachable writes.
+        // Unreachable writes do not erase facts from reachable branches.
         (
             "if x == null then\nreturn\nendif\nif false then\nx = null\nendif\nlet n: int = x",
-            false,
+            true,
         ),
         (
             "if x == null then\nreturn\nendif\nif true then\nelse\nx = null\nendif\nlet n: int = x",
-            false,
+            true,
         ),
         (
             "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nendif\nlet n: int = x",
-            false,
+            true,
         ),
         (
             "if x == null then\nreturn\nendif\nif flag then\nelseif true then\nelse\nx = null\nendif\nlet n: int = x",
-            false,
+            true,
         ),
         (
             "if x == null then\nreturn\nendif\nif flag then\nelseif false then\nx = null\nreturn\nendif\nlet n: int = x",
@@ -666,6 +665,128 @@ fn elseif_optional_facts_match_nested_if_else() {
         if let (Err(actual), Err(expected)) = (result, reference) {
             assert_eq!(actual.message, expected.message, "{body}");
         }
+    }
+}
+
+#[test]
+fn constant_conditions_select_only_reachable_optional_facts() {
+    for (condition, known) in [
+        ("true", true),
+        ("false", false),
+        ("not false", true),
+        ("not true", false),
+        ("true and not false", true),
+        ("false or not true", false),
+        ("false and flag", false),
+        ("true or flag", true),
+        ("true == not false", true),
+        ("false != false", false),
+        ("-1 + 2 < 3", true),
+        ("1 + 2 >= 4", false),
+        ("1 <= 1", true),
+        ("2 > 3", false),
+        ("ALWAYS", true),
+        ("NEVER", false),
+    ] {
+        // Each branch must be selected independently of whether its sibling
+        // preserves or invalidates the incoming non-null fact.
+        for (yes, no) in [("", "x = null"), ("x = null", "")] {
+            let accepted = if known { yes } else { no }.is_empty();
+            for body in [
+                format!("if {condition} then\n{yes}\nelse\n{no}\nendif"),
+                format!("if flag then\nelseif {condition} then\n{yes}\nelse\n{no}\nendif"),
+                format!("if flag then\nelse\nif {condition} then\n{yes}\nelse\n{no}\nendif\nendif"),
+            ] {
+                let source = format!(
+                    "const ALWAYS = true\nconst NEVER = false\nfunc main()\nendfunc\nfunc f(x: int?, flag: bool)\nif x == null then\nreturn\nendif\n{body}\nlet n: int = x\nendfunc\n"
+                );
+                let result = check(&source);
+                assert_eq!(result.is_ok(), accepted, "{source}: {result:?}");
+                if let Err(error) = result {
+                    assert!(error.message.contains("実際の型は `int?`"), "{error:?}");
+                }
+            }
+        }
+    }
+    // Facts established inside the selected branch also reach the join.
+    for body in [
+        "if true then\nif x == null then\nreturn\nendif\nelse\nx = null\nendif",
+        "if false then\nx = null\nelseif x == null then\nreturn\nelseif true then\nelse\nx = null\nendif",
+        "if false then\nx = null\nelse\nif x == null then\nreturn\nelse\nif true then\nelse\nx = null\nendif\nendif\nendif",
+    ] {
+        let source =
+            format!("func main()\nendfunc\nfunc f(x: int?)\n{body}\nlet n: int = x\nendfunc\n");
+        check(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+    }
+}
+
+#[test]
+fn optional_facts_exclude_exiting_paths_but_include_reachable_writes() {
+    for exit in [
+        "return",
+        "throw ValueError(\"stop\")",
+        "break",
+        "continue",
+        "system.exit(0)",
+    ] {
+        for body in [
+            format!("if flag then\nx = null\n{exit}\nelseif false then\nx = null\nendif"),
+            format!("if flag then\nx = null\n{exit}\nelseif true then\nelse\nx = null\nendif"),
+            format!("if flag then\nx = null\n{exit}\nelse\nif false then\nx = null\nendif\nendif"),
+        ] {
+            let source = format!(
+                "import system\nfunc main()\nendfunc\nfunc f(x: int?, flag: bool)\nwhile flag\nif x == null then\nreturn\nendif\n{body}\nlet n: int = x\nendwhile\nendfunc\n"
+            );
+            check(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        }
+    }
+    for body in [
+        "if flag then\nx = null\nendif",
+        "if false then\nelseif flag then\nx = null\nendif",
+        "if flag then\nelseif true then\nx = null\nendif",
+        "if flag then\nreturn\nelseif false then\nelse\nx = null\nendif",
+    ] {
+        let source = format!(
+            "func main()\nendfunc\nfunc f(x: int?, flag: bool)\nif x == null then\nreturn\nendif\n{body}\nlet n: int = x\nendfunc\n"
+        );
+        let error = check(&source).unwrap_err();
+        assert!(
+            error.message.contains("実際の型は `int?`"),
+            "{source}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn unreachable_conditions_and_bodies_are_still_checked() {
+    for (invalid, expected) in [
+        ("if 1 then\nendif", "必要な型は `bool`、実際の型は `int`"),
+        ("print(missing)", "未定義の名前です: missing"),
+        ("let n: int = false", "必要な型は `int`、実際の型は `bool`"),
+    ] {
+        for body in [
+            format!("if false then\n{invalid}\nendif"),
+            format!("if true then\nelseif false then\n{invalid}\nendif"),
+            format!("if true then\nelse\n{invalid}\nendif"),
+        ] {
+            let source = format!("func main()\n{body}\nendfunc\n");
+            let error = check(&source).unwrap_err();
+            assert!(error.message.contains(expected), "{source}: {error:?}");
+        }
+    }
+    for (condition, expected) in [
+        ("1", "必要な型は `bool`、実際の型は `int`"),
+        ("missing", "未定義の名前です: missing"),
+        ("true and 1", "型"),
+    ] {
+        let source =
+            format!("func main()\nif true then\nelseif {condition} then\nendif\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains(expected), "{source}: {error:?}");
+        assert!(
+            error.span.start >= source.find("elseif ").unwrap() + 7,
+            "{error:?}"
+        );
     }
 }
 

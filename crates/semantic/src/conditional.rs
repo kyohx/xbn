@@ -25,13 +25,18 @@ impl Analyzer<'_, '_> {
         // Merge from the last branch, exactly as nested if/else would, without
         // constructing a recursive HIR chain or repeatedly walking its suffix.
         for (branch, (facts, falls)) in checked.iter().zip(outcomes).rev() {
-            result = match (falls, tail_falls) {
-                (true, true) => optional::intersect(facts, &result),
-                (true, false) => facts,
-                (false, true) => result,
-                (false, false) => optional::Facts::new(),
+            let known = flow::known_bool(&branch.condition);
+            result = match known {
+                Some(true) => facts,
+                Some(false) => result,
+                None => match (falls, tail_falls) {
+                    (true, true) => optional::intersect(facts, &result),
+                    (true, false) => facts,
+                    (false, true) => result,
+                    (false, false) => optional::Facts::new(),
+                },
             };
-            tail_falls = match flow::known_bool(&branch.condition) {
+            tail_falls = match known {
                 Some(true) => falls,
                 Some(false) => tail_falls,
                 None => falls || tail_falls,
