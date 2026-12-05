@@ -9,9 +9,9 @@ on:
         type: boolean
         default: true
       standalone-cache:
-        description: Restore and update standalone Cargo outputs (opt-in)
+        description: Restore and update standalone Cargo outputs and inputs
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
