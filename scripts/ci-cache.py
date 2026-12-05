@@ -25,8 +25,9 @@ MANAGED = re.compile(
 
 
 def family(key):
-    if re.match(r"^windows-standalone-v1-x86_64-", key):
-        return ("windows", "x86_64", "standalone")
+    match = re.match(r"^(linux|macos|windows)-standalone-v1-(arm64|amd64|x86_64)-", key)
+    if match:
+        return (match[1], match[2], "standalone")
     match = MANAGED.match(key)
     if match:
         return ("linux", next(v for v in match.groups() if v),
@@ -48,8 +49,10 @@ def identities(root, arch, image, commit):
     digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:24]
     rust = f"linux-v3-{arch}-sccache-0.20.0-{digest}-"
     smoke = f"linux-smoke-v2-{arch}-release-track-allocations-{digest}-"
-    return {"rust-prefix": rust, "rust-key": rust + commit,
-            "smoke-prefix": smoke, "smoke-key": smoke + commit}
+    result = {"rust-prefix": rust, "rust-key": rust + commit,
+              "smoke-prefix": smoke, "smoke-key": smoke + commit}
+    result.update(standalone_identity(root, "linux", arch, inputs, commit))
+    return result
 
 
 def native_identities(root, system, arch, environment, commit):
@@ -71,15 +74,32 @@ def native_identities(root, system, arch, environment, commit):
     for kind in ("rust", "smoke"):
         prefix = f"{system}-{kind}-v1-{arch}-release-track-allocations-{digest}-"
         result.update({f"{kind}-prefix": prefix, f"{kind}-key": prefix + commit})
-    if system == "windows":
-        # The recipe defines both target triples, release profiles, features,
-        # and the compiler's crt-static flags. Keep old cache identities intact.
-        recipe = [(root / "scripts" / name).read_text() for name in (
-            "build-windows-standalone.py", "build-cached-windows.py")]
-        standalone = hashlib.sha256(json.dumps([inputs, recipe], sort_keys=True).encode()).hexdigest()[:24]
-        prefix = f"windows-standalone-v1-x86_64-{standalone}-"
-        result.update({"standalone-prefix": prefix, "standalone-key": prefix + commit})
+    result.update(standalone_identity(root, system, arch, inputs, commit))
     return result
+
+
+BUILD_ENVIRONMENT = (
+    "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET",
+    "MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR", "CC", "CXX",
+    "CFLAGS", "CXXFLAGS", "LDFLAGS", "CARGO_PROFILE_RELEASE_LTO",
+    "CARGO_PROFILE_DISTRIBUTION_RUNTIME_LTO",
+)
+
+
+def standalone_identity(root, system, arch, environment, commit):
+    recipes = {
+        "linux": ("build-linux-standalone.sh", "build-cached-standalone.py"),
+        "macos": ("build-macos-standalone.sh", "package-macos-bundle.py",
+                  "build-local.py", "build-cached-standalone.py"),
+        "windows": ("build-windows-standalone.py", "build-cached-windows.py", "build-local.py"),
+    }
+    recipe = [(root / "scripts" / name).read_text()
+              for name in (*recipes[system], "build_cache.py", "ci-timing.sh")]
+    conditions = {name: value for name, value in os.environ.items()
+                  if name in BUILD_ENVIRONMENT or name.startswith(("CARGO_TARGET_", "CC_", "AR_", "CFLAGS_"))}
+    digest = hashlib.sha256(json.dumps([environment, recipe, conditions], sort_keys=True).encode()).hexdigest()[:24]
+    prefix = f"{system}-standalone-v1-{arch}-{digest}-"
+    return {"standalone-prefix": prefix, "standalone-key": prefix + commit}
 
 
 class GitHub:
@@ -152,13 +172,13 @@ def prune_candidates(entries, ref, protected, closed_refs, keep=2):
     return deletions
 
 
-def maintain(api, ref, protected, write, observe=lambda event: None):
+def maintain(api, ref, protected, write, observe=lambda event: None, excluded=()):
     # Native jobs own only their OS/CPU families. Preserve Linux's existing
     # closed-PR cleanup across both Linux CPUs.
     scope = {family(key) for key in protected} - {None}
 
     def scoped_caches():
-        entries = api.caches()
+        entries = [e for e in api.caches() if not (family(e["key"]) and family(e["key"])[2] in excluded)]
         if scope and all(kind[0] != "linux" for kind in scope):
             entries = [e for e in entries if family(e["key"]) in scope]
         return entries
@@ -281,6 +301,7 @@ def main():
     maintenance.add_argument("--protected", nargs="+", required=True)
     maintenance.add_argument("--metrics", type=Path, required=True)
     maintenance.add_argument("--write", action="store_true")
+    maintenance.add_argument("--exclude", action="append", default=[])
     maintenance.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")
     report = sub.add_parser("summary")
     report.add_argument("--metrics", type=Path, required=True)
@@ -321,7 +342,8 @@ def main():
         try:
             result = maintain(GitHub(os.environ["GITHUB_REPOSITORY"], args.os), args.ref,
                               set(args.protected), args.write,
-                              lambda event: print(json.dumps(event, indent=2), flush=True))
+                              lambda event: print(json.dumps(event, indent=2), flush=True),
+                              excluded=args.exclude)
         except (OSError, ValueError, KeyError) as error:
             # Cache telemetry/cleanup must not hide a successful or failed test result.
             print(f"::warning::Cache maintenance unavailable: {error}", file=sys.stderr)

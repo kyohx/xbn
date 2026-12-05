@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def load_script(name):
@@ -24,6 +26,8 @@ def load_script(name):
 
 CACHED = load_script("build-cached-windows")
 BUNDLE = load_script("build-windows-standalone")
+UNIX = load_script("build-cached-standalone")
+from build_cache import update_file
 
 
 class RestoredCargoBuildTest(unittest.TestCase):
@@ -159,6 +163,16 @@ class RestoredCargoBuildTest(unittest.TestCase):
             env["RUSTFLAGS"] = "-Copt-level=1"
             self.assertFalse(build("source-v2:66:changed.obj"))
 
+            added = checkout / "src/added.rs"
+            added.write_text('pub const TEXT: &str = "source-added";\n', encoding="utf-8")
+            git("add", "src/added.rs", cwd=checkout)
+            main = checkout / "src/main.rs"
+            main.write_text(main.read_text().replace("mod version;", "mod version;\nmod added;")
+                            .replace("version::TEXT", "added::TEXT"), encoding="utf-8")
+            prepare(checkout, sequence="changed.obj")
+            self.assertFalse(build("source-added:66:changed.obj"))
+            self.assertTrue(build("source-added:66:changed.obj"))
+
             # Deleted tracked modules must disappear from the cached sources too.
             version.unlink()
             prepare(checkout)
@@ -167,6 +181,107 @@ class RestoredCargoBuildTest(unittest.TestCase):
                                     cwd=staged, env=env, capture_output=True, text=True, timeout=120)
             self.assertNotEqual(result.returncode, 0, "Deleted module incorrectly reused a cached binary")
             self.assertIn("version", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "POSIX shell wrapper")
+    def test_unix_wrapper_uses_host_index_manifest_without_git_in_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            (checkout / "scripts").mkdir(parents=True)
+            script = checkout / "scripts/build-linux-standalone.sh"
+            script.write_text('printf "%s" "$(cat input)" > "$CARGO_TARGET_DIR/invoked"\n')
+            (checkout / "input").write_text("first")
+            manifest = root / "tracked-files"
+            manifest.write_bytes(b"scripts/build-linux-standalone.sh\0input\0")
+            target = root / "target"
+            with patch.object(UNIX, "ROOT", checkout), patch.object(UNIX.sys, "platform", "linux"), \
+                    patch.dict(os.environ, CARGO_TARGET_DIR=str(target), XBN_TRACKED_FILES=str(manifest)):
+                UNIX.main()
+                self.assertEqual((target / "invoked").read_text(), "first")
+                before = (target / "source/input").stat().st_mtime_ns
+                (checkout / "input").write_text("first")
+                UNIX.main()
+                self.assertEqual((target / "source/input").stat().st_mtime_ns, before)
+                (checkout / "input").unlink()
+                (checkout / "added").write_text("new")
+                manifest.write_bytes(manifest.read_bytes() + b"added\0")
+                script.write_text('cat added > "$CARGO_TARGET_DIR/invoked"\n')
+                UNIX.main()
+                self.assertEqual((target / "invoked").read_text(), "new")
+                self.assertFalse((target / "source/input").exists())
+                script.write_text("exit 17\n")
+                with self.assertRaises(subprocess.CalledProcessError) as failed:
+                    UNIX.main()
+                self.assertEqual(failed.exception.returncode, 17)
+
+    def test_source_manifest_rejects_escape_and_symlinks_and_preserves_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            source = checkout / "script"
+            source.write_text("original")
+            source.chmod(0o755)
+            manifest = root / "list"
+            target = root / "source"
+            manifest.write_bytes(b"script\0")
+            CACHED.sync_sources(checkout, target, manifest)
+            if os.name != "nt":
+                self.assertEqual((target / "script").stat().st_mode & 0o777, 0o755)
+            for value in (b"../escape\0", b"/absolute\0", b".\0"):
+                manifest.write_bytes(value)
+                with self.assertRaisesRegex(ValueError, "Invalid tracked path"):
+                    CACHED.sync_sources(checkout, target, manifest)
+            if os.name != "nt":
+                source.unlink()
+                source.symlink_to(manifest)
+                manifest.write_bytes(b"script\0")
+                with self.assertRaisesRegex(ValueError, "Symlink"):
+                    CACHED.sync_sources(checkout, target, manifest)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Mach-O linker section")
+    def test_macos_cargo_tracks_fixed_linker_data_from_actual_build_script(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "checkout"
+            (project / "src").mkdir(parents=True)
+            (project / "Cargo.toml").write_text(
+                '[package]\nname = "macos-cache-probe"\nversion = "0.0.0"\nedition = "2024"\n')
+            (project / "src/main.rs").write_text('fn main() { print!("source-v1"); }\n')
+            shutil.copyfile(ROOT / "crates/xbn/build.rs", project / "build.rs")
+            target = root / "target"
+            data = target / "standalone-inputs/data"
+            regenerated = root / "generated"
+            regenerated.write_bytes(b"xbn-cache-payload-A")
+            update_file(regenerated, data)
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0", XBN_MACOS_BUNDLE=str(data))
+            host = "aarch64-apple-darwin"
+            executable = target / host / "release/macos-cache-probe"
+            def build(expected):
+                result = subprocess.run([
+                    "cargo", "rustc", "--offline", "--release", "--target", host, "--message-format=json", "--",
+                    "-C", "link-arg=-Wl,-sectcreate,__DATA_CONST,__xbn_bundle," + str(data),
+                ], cwd=project, env=env, text=True, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, executable.read_bytes())
+                self.assertEqual(subprocess.check_output([str(executable)], text=True), "source-v1")
+                artifacts = [m for m in map(json.loads, result.stdout.splitlines())
+                             if m.get("reason") == "compiler-artifact" and "bin" in m["target"]["kind"]]
+                return artifacts[-1]["fresh"]
+            self.assertFalse(build(b"xbn-cache-payload-A"))
+            saved = root / "saved"
+            shutil.copytree(target, saved)
+            shutil.rmtree(target)
+            shutil.copytree(saved, target)
+            regenerated.write_bytes(b"xbn-cache-payload-A")
+            self.assertFalse(update_file(regenerated, data))
+            self.assertTrue(build(b"xbn-cache-payload-A"))
+            timestamp = regenerated.stat().st_mtime_ns
+            regenerated.write_bytes(b"xbn-cache-payload-B")
+            os.utime(regenerated, ns=(timestamp, timestamp))
+            self.assertTrue(update_file(regenerated, data))
+            self.assertFalse(build(b"xbn-cache-payload-B"))
+            self.assertTrue(build(b"xbn-cache-payload-B"))
 
     def test_cold_restore_bundle_replacement_and_source_change(self):
         with tempfile.TemporaryDirectory(prefix="xbn restored Cargo 日本語 ") as directory:
