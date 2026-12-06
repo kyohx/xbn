@@ -113,49 +113,24 @@ fn imports_never_fall_back_to_the_other_kind() {
 }
 
 #[test]
-fn standard_and_local_imports_cannot_share_a_qualifier_in_either_order() {
+fn duplicate_imports_report_the_second_name_and_first_declaration() {
     let directory = Directory::new();
     directory.write("string.xbn", "");
-    for (imports, column) in [
-        ("import string\nimport .string", 9),
-        ("import .string\nimport string", 8),
+    for (first, second, first_column, second_column) in [
+        ("import string", "import string", 8, 8),
+        ("import .string", "import .string", 9, 9),
+        ("import string", "import .string", 8, 9),
+        ("import .string", "import string", 9, 8),
     ] {
-        let entry = directory.write("main.xbn", &format!("{imports}\nfunc main()\nendfunc\n"));
-        let error = rejected(
-            &entry,
-            &directory.0,
-            &format!("2:{column}"),
-            "同じ名前で読み込めません: string",
-        );
-        assert!(
-            error.contains(&format!("開始位置: {}:1:", entry.display())),
-            "{error}"
-        );
-    }
-}
-
-#[test]
-fn duplicate_imports_preserve_the_first_binding_in_conflict_diagnostics() {
-    let directory = Directory::new();
-    directory.write("string.xbn", "");
-    for (first, conflicting, column, first_column) in [
-        ("import string", "import .string", 9, 8),
-        ("import .string", "import string", 8, 9),
-    ] {
-        for count in [2, 5] {
-            let imports = format!("{first}\n").repeat(count);
-            let entry = directory.write("main.xbn", &format!("{imports}func main()\nendfunc\n"));
-            accepted(&entry, &directory.0);
-            fs::write(
-                &entry,
-                format!("{imports}{conflicting}\nfunc main()\nendfunc\n"),
-            )
-            .unwrap();
+        for between in ["", "const marker = 0\nimport math\n"] {
+            let source = format!("{first}\n{between}{second}\n{second}\nfunc main()\nendfunc\n");
+            let entry = directory.write("main.xbn", &source);
+            let line = 2 + between.lines().count();
             let error = rejected(
                 &entry,
                 &directory.0,
-                &format!("{}:{column}", count + 1),
-                "同じ名前で読み込めません: string",
+                &format!("{line}:{second_column}"),
+                "import する名前が重複しています: string",
             );
             assert!(
                 error.contains(&format!("開始位置: {}:1:{first_column}", entry.display())),
@@ -163,6 +138,96 @@ fn duplicate_imports_preserve_the_first_binding_in_conflict_diagnostics() {
             );
         }
     }
+}
+
+#[test]
+fn every_compilation_command_rejects_duplicate_imports_before_execution() {
+    let directory = Directory::new();
+    directory.write("string.xbn", "");
+    let object = directory.0.join("rejected.o");
+    for (first, second, column) in [
+        ("import string", "import string", 8),
+        ("import .string", "import .string", 9),
+        ("import string", "import .string", 9),
+        ("import .string", "import string", 8),
+    ] {
+        let entry = directory.write("test_imports.xbn", &format!("{first}\n{second}\nfunc main()\nprint(\"unexpected execution\")\nendfunc\nfunc test_imports()\nprint(\"unexpected execution\")\nendfunc\n"));
+        for command in ["check", "build", "run", "test"] {
+            let mut invocation = Command::new(env!("CARGO_BIN_EXE_xbn"));
+            invocation.arg(command);
+            if command == "build" {
+                invocation.arg("--emit=obj");
+            } else if command == "test" {
+                invocation.arg("--quiet");
+            }
+            invocation.arg(&entry);
+            if command == "build" {
+                invocation.arg("-o").arg(&object);
+            }
+            let output = invocation.current_dir(&directory.0).output().unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{command}: {error}");
+            assert!(
+                error.contains("import する名前が重複しています: string"),
+                "{command}: {error}"
+            );
+            assert!(
+                error.contains(&format!("{}:2:{column}: エラー:", entry.display())),
+                "{command}: {error}"
+            );
+            assert!(
+                error.contains(&format!("開始位置: {}:1:", entry.display())),
+                "{command}: {error}"
+            );
+            if command == "test" {
+                assert_eq!(output.stdout, b"0 passed, 0 failed, 1 errors\n");
+            } else {
+                assert!(
+                    output.stdout.is_empty(),
+                    "{command}: program must not execute"
+                );
+            }
+            assert!(!object.exists());
+        }
+    }
+}
+
+#[test]
+fn duplicate_imports_in_dependencies_report_the_dependency_file() {
+    let directory = Directory::new();
+    let dependency = directory.write(
+        "dependency.xbn",
+        "import string\nconst marker = 0\nimport string\n",
+    );
+    let entry = directory.write("main.xbn", "import .dependency\nfunc main()\nendfunc\n");
+    let output = check(&entry, &directory.0);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        error.contains(&format!(
+            "{}:3:8: エラー: import する名前が重複しています: string",
+            dependency.display()
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("開始位置: {}:1:8", dependency.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn distinct_names_and_shared_imports_in_different_files_are_accepted() {
+    let directory = Directory::new();
+    directory.write(
+        "shared.xbn",
+        "pub func value() -> int\nreturn 42\nendfunc\n",
+    );
+    for name in ["left", "right"] {
+        directory.write(&format!("{name}.xbn"), "import string\nimport .shared\npub func value() -> int\nreturn shared.value() + string.len(\"\")\nendfunc\n");
+    }
+    let entry = directory.write("main.xbn", "import string\nimport .left\nimport .right\nimport .shared\nfunc main()\nprint(left.value(), right.value(), shared.value(), string.len(\"\"))\nendfunc\n");
+    accepted(&entry, &directory.0);
 }
 
 #[test]
