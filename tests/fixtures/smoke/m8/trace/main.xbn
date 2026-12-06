@@ -1,5 +1,5 @@
 ' 別ファイルの発生位置と呼び出し元を未捕捉診断で検証する。
-import library
+import .library
 func main()
     library.fail()
 endfunc

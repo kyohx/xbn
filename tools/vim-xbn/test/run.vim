@@ -24,6 +24,10 @@ function! s:Group(line, needle, expected, ...) abort
 endfunction
 
 try
+  call s:Open(['import .sample', 'import string'])
+  call s:Group(1, 'import', 'xbnDeclaration')
+  call s:Group(2, 'import', 'xbnDeclaration')
+  enew!
   " BufRead and BufNewFile, including names containing spaces.
   execute 'edit ' . fnameescape(s:plugin . '/test/fixtures/highlights.xbn')
   call assert_equal('xbn', &filetype)

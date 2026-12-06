@@ -66,10 +66,11 @@ enum Color
 endenum
 alias Callback = func(int) -> int
 import files
+import .sample
 const LIMIT = 10
 let items: dict[str, bytes] = {}`);
   for (const [text, name] of [['identity', 'function'], ['Box', 'type'], ['Color', 'type'],
-    ['Callback', 'type'], ['files', 'type'], ['LIMIT', 'constant'],
+    ['Callback', 'type'], ['files', 'type'], ['sample', 'type'], ['LIMIT', 'constant'],
     ['stream', 'type.builtin'], ['dict', 'type.builtin'], ['?', 'operator']]) {
     result.has(text, name);
   }

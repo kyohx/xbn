@@ -86,7 +86,22 @@ impl Parser<'_> {
             let item = match self.current().kind {
                 Kind::Import => {
                     self.cursor += 1;
-                    Item::Import(self.name()?)
+                    let kind = if self.take(Kind::Dot) {
+                        if self.current().kind == Kind::Dot {
+                            return Err(Diagnostic::new(
+                                self.current().span,
+                                "複数のドットによる import の階層指定は未対応です".into(),
+                            )
+                            .with_hint("ローカルモジュールは `import .名前` と書いてください"));
+                        }
+                        crate::ImportKind::Local
+                    } else {
+                        crate::ImportKind::Standard
+                    };
+                    Item::Import(crate::Import {
+                        name: self.name()?,
+                        kind,
+                    })
                 }
                 Kind::Let | Kind::Const => Item::Declaration(self.declaration()?),
                 Kind::Struct => self.struct_item()?,
@@ -1161,6 +1176,40 @@ fn infix(kind: Kind) -> Option<(BinaryOp, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_kinds_preserve_module_names_and_positions() {
+        let source = "import string\nimport .sample\nimport /* local */ . /* name */ other\n";
+        let program = parse(source).unwrap();
+        for (item, (text, kind)) in program.items.iter().zip([
+            ("string", crate::ImportKind::Standard),
+            ("sample", crate::ImportKind::Local),
+            ("other", crate::ImportKind::Local),
+        ]) {
+            let Item::Import(import) = item else {
+                panic!("expected import")
+            };
+            assert_eq!(import.name.text, text);
+            assert_eq!(import.kind, kind);
+            assert_eq!(&source[import.name.span.start..import.name.span.end], text);
+        }
+    }
+
+    #[test]
+    fn imports_reject_missing_names_and_unsupported_hierarchy() {
+        for (source, token, message) in [
+            ("import\n", "\n", "名前"),
+            ("import .\n", "\n", "名前"),
+            ("import ..sample\n", ".sample", "階層指定は未対応"),
+            ("import ...sample\n", "..sample", "階層指定は未対応"),
+            ("import ..\n", ".\n", "階層指定は未対応"),
+            ("import .sample.child\n", ".child", "改行"),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(message), "{error:?}");
+            assert_eq!(error.span.start, source.find(token).unwrap(), "{error:?}");
+        }
+    }
 
     #[test]
     fn struct_fields_require_types_and_nonempty_initializers() {

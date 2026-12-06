@@ -552,10 +552,10 @@ alias Scores = dict[str, int]
 alias Callback = func(int, int) -> int
 ```
 
-型エイリアスを別モジュールに公開するには `pub alias` を使う。たとえば `common.xbn` の `pub alias UserId = int` は、`import common` を書いたモジュールから `common.UserId` と参照できる。
+型エイリアスを別モジュールに公開するには `pub alias` を使う。たとえば `common.xbn` の `pub alias UserId = int` は、`import .common` を書いたモジュールから `common.UserId` と参照できる。
 
 ```basic
-import common
+import .common
 
 func main()
     let id: common.UserId = 100
@@ -664,7 +664,21 @@ endfunc
 
 ### 5.4 モジュール
 
-`import math_utils` は、エントリーファイルと同じディレクトリにある `math_utils.xbn` を読み込む。公開された関数は `math_utils.square(5)` のように修飾して参照する。公開には `pub` を使う。
+`import string` は標準モジュールを読み込み、`import .math_utils` はローカルの `math_utils.xbn` を読み込む。ローカル import はドット1個と名前で記述する。公開された関数は `math_utils.square(5)`、公開型は `math_utils.Point` のように修飾して参照する。公開には `pub` を使う。
+
+```basic
+import string
+import .math_utils
+
+func main()
+    print(string.len("hello"))
+    print(math_utils.square(5))
+endfunc
+```
+
+`.` はエントリーファイルと同じディレクトリを指す。例えば `xbn run src/main.xbn` の `import .math_utils` は `src/math_utils.xbn` を読み込む。依存先のモジュールからさらに import する場合も、探索基準はエントリーファイルのディレクトリとする。実行時のカレントディレクトリや、import を記述したファイルのディレクトリは探索基準に使わない。
+
+ドットなしの import は標準モジュールだけを、ドット付きはローカルモジュールだけを読み込む。同名のローカルファイルがあっても、標準 import の読み込み先は変わらない。指定した種類のモジュールが見つからなければ、もう一方を探さずコンパイルエラーとする。標準とローカルのモジュールを同じ修飾名に束縛する import も、コンパイルエラーとする。
 
 モジュール変数は同じモジュールの関数から読み書きできる。別のモジュールからは、`pub` で公開された関数を通してその状態を読み書きする。
 

@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use xb_semantic::{HirProgram, Module, ModuleId};
-use xb_syntax::{Diagnostic, Item, Name, Program};
+use xb_syntax::{Diagnostic, ImportKind, Item, Name, Program};
 
 use crate::{SOURCE_EXTENSION, render};
 
@@ -104,11 +103,11 @@ impl Project {
 
         let source = crate::source::read(&canonical)?;
         let ast = xb_syntax::parse(&source).map_err(|error| render(&path, &source, &error))?;
-        let names: Vec<_> = ast
+        let imports: Vec<_> = ast
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Import(name) => Some(name.clone()),
+                Item::Import(import) => Some(import.clone()),
                 _ => None,
             })
             .collect();
@@ -122,16 +121,39 @@ impl Project {
             complete: false,
         });
         self.by_path.insert(canonical, id);
-        for name in names {
-            let import_path = self
-                .directory
-                .join(format!("{}.{SOURCE_EXTENSION}", name.text));
-            let imported = if let Some(standard) = xb_abi::standard::Module::named(&name.text)
-                && matches!(fs::symlink_metadata(&import_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        let mut kinds = HashMap::new();
+        for import in imports {
+            let name = import.name;
+            if let Some((kind, span)) = kinds.insert(name.text.clone(), (import.kind, name.span))
+                && kind != import.kind
             {
-                ModuleId::for_standard(standard)
-            } else {
-                self.visit(import_path, Some((id, &name)))?
+                return Err(self.files[id.0].render(
+                    &Diagnostic::new(
+                        name.span,
+                        format!(
+                            "標準モジュールとローカルモジュールを同じ名前で読み込めません: {}",
+                            name.text
+                        ),
+                    )
+                    .with_related(Some(span)),
+                ));
+            }
+            let imported = match import.kind {
+                ImportKind::Standard => {
+                    let standard = xb_abi::standard::Module::named(&name.text).ok_or_else(|| {
+                        self.files[id.0].render(&Diagnostic::new(
+                            name.span,
+                            format!("未定義の標準モジュールです: {}", name.text),
+                        ).with_hint(format!("ローカルモジュールを読み込む場合は `import .{}` と書いてください", name.text)))
+                    })?;
+                    ModuleId::for_standard(standard)
+                }
+                ImportKind::Local => {
+                    let import_path = self
+                        .directory
+                        .join(format!("{}.{SOURCE_EXTENSION}", name.text));
+                    self.visit(import_path, Some((id, &name)))?
+                }
             };
             self.files[id.0].imports.insert(name.text, imported);
         }

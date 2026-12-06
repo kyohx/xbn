@@ -155,7 +155,7 @@ fn imports_cannot_bypass_size_identifier_or_tree_limits() {
     let entry = directory.0.join("test_entry.xbn");
     fs::write(
         &entry,
-        "import dependency\nfunc main()\nprint(42)\nendfunc\n",
+        "import .dependency\nfunc main()\nprint(42)\nendfunc\n",
     )
     .unwrap();
     let dependency = directory.0.join("dependency.xbn");

@@ -412,7 +412,7 @@ math_utils = "lib/math_utils.xbn.lib"
 ```
 
 ```basic
-import math_utils
+import .math_utils
 
 func main()
     print(math_utils.square(5))

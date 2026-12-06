@@ -1,0 +1,11 @@
+let count = 0
+let initialized = advance()
+
+func advance() -> int
+    count += 1
+    return count
+endfunc
+
+pub func current() -> int
+    return count
+endfunc

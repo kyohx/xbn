@@ -1,5 +1,5 @@
 ' 構造体コピーでスカラーフィールドが独立し、参照型フィールドが共有されることを確認する。
-import records
+import .records
 import test
 struct Wrapper
     items: int[]

@@ -1,4 +1,4 @@
-' 標準モジュールと同名のローカルモジュールが優先されることを検証する。
+' ドット付きの import で標準モジュールと同名のローカルモジュールを選択する。
 pub func local_marker() -> str
     return "local path"
 endfunc

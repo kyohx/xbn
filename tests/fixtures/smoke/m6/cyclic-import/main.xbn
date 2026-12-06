@@ -1,4 +1,4 @@
 ' シンボリックリンクで入口ファイルを再参照する循環インポートが拒否されることを確認する。
-import broken
+import .broken
 func main()
 endfunc

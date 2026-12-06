@@ -1,0 +1,15 @@
+import string
+import test
+import .sample
+import .other
+import .counter
+import .counter
+
+func test_imports()
+    test.assert_equal(string.len("hello"), 5)
+    let count: sample.Count = sample.value()
+    let box: sample.Box = sample.Box(count)
+    test.assert_equal(box.value, 1)
+    test.assert_equal(other.value(), 1)
+    test.assert_equal(counter.current(), 1)
+endfunc

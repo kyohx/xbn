@@ -1,5 +1,5 @@
 ' 別モジュールの非公開関数の呼び出しが拒否されることを確認する。
-import shared
+import .shared
 func main()
     print(shared.private())
 endfunc

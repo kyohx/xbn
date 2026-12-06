@@ -1,5 +1,5 @@
 ' 共通の依存先の初期化後に、最初に import したモジュールが初期化されることを確認する。
-import shared
+import .shared
 let started = shared.next_number()
 
 pub func value() -> int

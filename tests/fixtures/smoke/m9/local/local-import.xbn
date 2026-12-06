@@ -1,5 +1,5 @@
 ' ローカルの path と標準の system を同じプログラムから使えることを検証する。
-import path
+import .path
 import system
 
 func main()

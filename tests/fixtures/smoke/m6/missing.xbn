@@ -1,4 +1,4 @@
 ' 存在しないモジュールを import すると、import 元の行と列が診断に出ることを確認する。
-import unknown
+import .unknown
 func main()
 endfunc

@@ -88,7 +88,7 @@ pub func value() -> int
 endfunc
 XBN
 cat > "$check_dir/diagnostic-import.xbn" <<'XBN'
-import diagnostic_module
+import .diagnostic_module
 func main()
     print(diagnostic_module.value())
 endfunc

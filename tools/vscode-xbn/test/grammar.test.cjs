@@ -79,6 +79,13 @@ test('function, generic function, type and import declarations', () => {
   }
 });
 
+test('local imports highlight the module name after the dot', () => {
+  const { lines } = highlight('import .sample\nimport string');
+  assert.equal(lines[0].scope('import'), 'keyword.control.import.xbn');
+  assert.equal(lines[0].scope('sample'), 'entity.name.namespace.xbn');
+  assert.equal(lines[1].scope('string'), 'entity.name.namespace.xbn');
+});
+
 test('integer division is an operator, comments do not nest', () => {
   const { lines } = highlight("let n = 8 // 2 ' comment\n/* outer /* inner\n*/ print(n)");
   assert.equal(lines[0].scope('//'), 'keyword.operator.xbn');

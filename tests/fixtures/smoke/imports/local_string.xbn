@@ -1,0 +1,5 @@
+import .string
+
+func main()
+    print(string.value())
+endfunc
