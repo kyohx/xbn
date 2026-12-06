@@ -226,7 +226,7 @@ primary    = INTEGER | IDENT | "(" expression ")" ;
 
 ### 5.2 現在の Cargo Workspace
 
-Rust 2024 Editionを使う。Craneliftの直接依存はすべて0.125.4に揃える。
+Rust 2024 Edition を使う。Cranelift の直接依存 4 クレートは、すべて 0.135.11 に固定する。
 
 | クレート | 責務 |
 | --- | --- |

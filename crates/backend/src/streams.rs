@@ -1,6 +1,7 @@
 use super::{BackendResult, EXIT_OK};
 use cranelift_codegen::ir::{
-    AbiParam, Block, InstBuilder, MemFlags, StackSlotData, StackSlotKind, TrapCode, Value, types,
+    AbiParam, Block, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, TrapCode, Value,
+    types,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{DataDescription, FuncId, Linkage, Module};
@@ -15,6 +16,7 @@ pub(super) fn define_stream_factory(
     kind: i64,
     resume: FuncId,
 ) -> BackendResult<()> {
+    let target_config = module.target_config();
     let mut signature = module.make_signature();
     signature.params.extend([AbiParam::new(types::I64); 7]);
     signature.returns.push(AbiParam::new(types::I64));
@@ -45,14 +47,19 @@ pub(super) fn define_stream_factory(
         3,
     ));
     for (index, value) in arguments.into_iter().enumerate() {
-        builder.ins().stack_store(value, args, (index * 8) as i32);
+        builder.ins().stack_store(
+            target_config.pointer_type(),
+            value,
+            args,
+            (index * 8) as i32,
+        );
     }
     let resume = builder.ins().func_addr(types::I64, resume);
     let frame_size = builder.ins().iconst(
         types::I64,
         (1 + program.slot_count + program.value_count) as i64,
     );
-    let managed_slots = builder.ins().global_value(types::I64, metadata);
+    let managed_slots = builder.ins().symbol_value(types::I64, metadata);
     let managed_count = builder
         .ins()
         .iconst(types::I64, program.managed_slots.len() as i64);
@@ -77,7 +84,7 @@ pub(super) fn define_stream_factory(
     let status = builder.ins().iconst(types::I32, EXIT_OK);
     builder.ins().return_(&[status, result]);
     builder.seal_all_blocks();
-    builder.finalize();
+    builder.finalize(target_config);
     Ok(())
 }
 
@@ -102,7 +109,9 @@ pub(super) fn stream_entry(
         unreachable!("stream callback takes four arguments");
     };
     let (words, closing, result, transfer) = (*words, *closing, *result, *transfer);
-    let state = builder.ins().load(types::I64, MemFlags::new(), words, 0);
+    let state = builder
+        .ins()
+        .load(types::I64, MemFlagsData::new(), words, 0);
     let invalid = builder.create_block();
     let mut select = Switch::new();
     select.set_entry(0, blocks[0]);
