@@ -2,7 +2,7 @@
 xbn="$workdir/target/release/xbn"
 suite="$workdir/runner-suite"
 mkdir -p "$suite/nested" "$suite/empty"
-test "$("$xbn" --version)" = 'XBN v0.1.35'
+test "$("$xbn" --version)" = 'XBN v0.1.36'
 
 cat > "$suite/test_state.xbn" <<'XBN'
 import env

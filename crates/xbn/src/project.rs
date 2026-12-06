@@ -121,22 +121,17 @@ impl Project {
             complete: false,
         });
         self.by_path.insert(canonical, id);
-        let mut kinds = HashMap::new();
+        let mut import_spans = HashMap::new();
         for import in imports {
             let name = import.name;
-            let (kind, span) = *kinds
-                .entry(name.text.clone())
-                .or_insert((import.kind, name.span));
-            if kind != import.kind {
+            if let Some(span) = import_spans.insert(name.text.clone(), name.span) {
                 return Err(self.files[id.0].render(
                     &Diagnostic::new(
                         name.span,
-                        format!(
-                            "標準モジュールとローカルモジュールを同じ名前で読み込めません: {}",
-                            name.text
-                        ),
+                        format!("import する名前が重複しています: {}", name.text),
                     )
-                    .with_related(Some(span)),
+                    .with_related(Some(span))
+                    .with_hint("同じ名前の import はファイル内で1回だけにしてください"),
                 ));
             }
             let imported = match import.kind {

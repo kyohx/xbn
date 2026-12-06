@@ -38,4 +38,18 @@ for source in 'import' 'import .' 'import ..sample' 'import ...sample' 'import.s
     printf '%s\nfunc main()\nendfunc\n' "$source" > "$imports_dir/src/invalid.xbn"
     check_compile_failure "$imports_dir/src/invalid.xbn" "$imports_dir/src/invalid.xbn:1:" 'エラー:'
 done
+
+cp "$fixtures/imports/string.xbn" "$imports_dir/src"
+for first in 'import string' 'import .string'; do
+    for second in 'import string' 'import .string'; do
+        printf '%s\n%s\nfunc main()\nendfunc\n' "$first" "$second" > "$imports_dir/src/invalid.xbn"
+        case "$second" in
+            'import string') column=8 ;;
+            'import .string') column=9 ;;
+        esac
+        check_compile_failure "$imports_dir/src/invalid.xbn" "$imports_dir/src/invalid.xbn:2:$column:" \
+            'import する名前が重複しています: string'
+        grep -Fq "開始位置: $imports_dir/src/invalid.xbn:1:" "$workdir/stderr"
+    done
+done
 printf 'Explicit local import smoke tests passed\n'

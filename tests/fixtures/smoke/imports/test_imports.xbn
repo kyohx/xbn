@@ -3,7 +3,6 @@ import test
 import .sample
 import .other
 import .counter
-import .counter
 
 func test_imports()
     test.assert_equal(string.len("hello"), 5)
