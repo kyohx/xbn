@@ -34,7 +34,7 @@ endfunc
 XBN
 check_compile_failure "$imports_dir/src/invalid.xbn" "$imports_dir/src/invalid.xbn:1:9:" 'math.xbn'
 
-for source in 'import' 'import .' 'import ..sample' 'import ...sample'; do
+for source in 'import' 'import .' 'import ..sample' 'import ...sample' 'import.sample' 'import. sample' 'import . sample'; do
     printf '%s\nfunc main()\nendfunc\n' "$source" > "$imports_dir/src/invalid.xbn"
     check_compile_failure "$imports_dir/src/invalid.xbn" "$imports_dir/src/invalid.xbn:1:" 'エラー:'
 done

@@ -24,9 +24,12 @@ function! s:Group(line, needle, expected, ...) abort
 endfunction
 
 try
-  call s:Open(['import .sample', 'import string'])
+  call s:Open(['import .sample', 'import string', 'import.sample', 'import. sample', 'import . sample'])
   call s:Group(1, 'import', 'xbnDeclaration')
   call s:Group(2, 'import', 'xbnDeclaration')
+  for line in [3, 4, 5]
+    call s:Group(line, 'import', 'xbnDeclaration')
+  endfor
   enew!
   " BufRead and BufNewFile, including names containing spaces.
   execute 'edit ' . fnameescape(s:plugin . '/test/fixtures/highlights.xbn')

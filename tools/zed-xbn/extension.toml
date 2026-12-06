@@ -8,5 +8,5 @@ repository = "https://github.com/kyohx/xbn"
 
 [grammars.xbn]
 repository = "https://github.com/kyohx/xbn"
-rev = "86c8109c8383c271ccc5af61167e36dd1afaa116"
+rev = "a041fd8ba7a5e61f8148a30f56017fc196073b36"
 path = "tools/zed-xbn/tree-sitter-xbn"

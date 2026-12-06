@@ -76,6 +76,18 @@ let items: dict[str, bytes] = {}`);
   }
 });
 
+test('local import highlighting requires a gap before the dot and none after it', () => {
+  for (const source of ['import .sample', 'import   .sample', 'import\t.sample',
+    'import /* module */ .sample']) {
+    highlight(source).has('sample', 'type');
+  }
+  for (const source of ['import.sample', 'import. sample', 'import . sample', 'import .\tsample']) {
+    const tree = parser.parse(source);
+    const captures = highlights.captures(tree.rootNode);
+    assert.ok(!captures.some(({ node, name }) => node.text === 'sample' && name === 'type'), source);
+  }
+});
+
 test('function calls, explicit generic arguments and qualified calls', () => {
   for (const [source, name] of [
     ['custom(value)', 'custom'], ['identity[str](text)', 'identity'],

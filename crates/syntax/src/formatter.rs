@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn formats_local_imports_without_changing_member_access() {
         assert_format(
-            "import   string\r\nimport. sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\nprint(sample . value())\r\nendfunc\r\n",
+            "import   string\r\nimport   .sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\nprint(sample . value())\r\nendfunc\r\n",
             "import string\r\nimport .sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\n    print(sample.value())\r\nendfunc\r\n",
         );
     }

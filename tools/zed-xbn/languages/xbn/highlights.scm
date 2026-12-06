@@ -1,7 +1,9 @@
 (identifier) @variable
 (function_name) @function
 (type_name) @type
-(module_name) @type
+; Anchor the name so an intervening recovery ERROR cannot make it a valid import.
+(import_header . (module_name) @type)
+(import_header . (block_comment)+ . (module_name) @type)
 (constant_name) @constant
 
 (keyword) @keyword

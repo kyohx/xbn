@@ -213,13 +213,7 @@ fn formatting_preserves_import_kind_and_checks_the_formatted_program() {
         "helper.xbn",
         "pub func value() -> int\nreturn 42\nendfunc\n",
     );
-    for import in [
-        "import .helper",
-        "import.helper",
-        "import. helper",
-        "import . helper",
-        "import\t.\thelper",
-    ] {
+    for import in ["import .helper", "import   .helper", "import\t.helper"] {
         let entry = directory.write("main.xbn", &format!("import   string\n{import}\nfunc main()\nprint(string.len(\"hi\"),helper.value())\nendfunc\n"));
         accepted(&entry, &directory.0);
         let output = Command::new(env!("CARGO_BIN_EXE_xbn"))
@@ -238,5 +232,29 @@ fn formatting_preserves_import_kind_and_checks_the_formatted_program() {
                 .starts_with("import string\nimport .helper\n")
         );
         accepted(&entry, &directory.0);
+    }
+}
+
+#[test]
+fn invalid_import_spacing_is_rejected_and_fmt_preserves_the_source() {
+    let directory = Directory::new();
+    directory.write("helper.xbn", "");
+    for (import, column, message) in [
+        ("import.helper", 7, "`import` と `.` の間には空白が必要"),
+        ("import. helper", 7, "`import` と `.` の間には空白が必要"),
+        ("import . helper", 10, "モジュール名の間に空白やコメント"),
+        ("import .\thelper", 10, "モジュール名の間に空白やコメント"),
+    ] {
+        let source = format!("{import}\nfunc main()\nendfunc\n");
+        let entry = directory.write("main.xbn", &source);
+        rejected(&entry, &directory.0, &format!("1:{column}"), message);
+        let output = Command::new(env!("CARGO_BIN_EXE_xbn"))
+            .arg("fmt")
+            .arg(&entry)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        assert_eq!(fs::read_to_string(&entry).unwrap(), source);
     }
 }

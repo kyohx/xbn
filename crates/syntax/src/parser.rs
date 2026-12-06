@@ -85,14 +85,37 @@ impl Parser<'_> {
         while self.current().kind != Kind::Eof {
             let item = match self.current().kind {
                 Kind::Import => {
+                    let keyword_end = self.current().span.end;
                     self.cursor += 1;
                     let kind = if self.take(Kind::Dot) {
+                        let dot = self.tokens[self.cursor - 1].span;
+                        if !self
+                            .source
+                            .as_bytes()
+                            .get(keyword_end)
+                            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+                        {
+                            return Err(Diagnostic::new(
+                                dot,
+                                "`import` と `.` の間には空白が必要です".into(),
+                            )
+                            .with_hint("`import .名前` と書いてください"));
+                        }
                         if self.current().kind == Kind::Dot {
                             return Err(Diagnostic::new(
                                 self.current().span,
                                 "複数のドットによる import の階層指定は未対応です".into(),
                             )
                             .with_hint("ローカルモジュールは `import .名前` と書いてください"));
+                        }
+                        if self.current().kind == Kind::Ident
+                            && self.current().span.start != dot.end
+                        {
+                            return Err(Diagnostic::new(
+                                self.current().span,
+                                "`.` とモジュール名の間に空白やコメントは書けません".into(),
+                            )
+                            .with_hint("`import .名前` と書いてください"));
                         }
                         crate::ImportKind::Local
                     } else {
@@ -1179,7 +1202,7 @@ mod tests {
 
     #[test]
     fn import_kinds_preserve_module_names_and_positions() {
-        let source = "import string\nimport .sample\nimport /* local */ . /* name */ other\n";
+        let source = "import string\nimport .sample\nimport /* local */ .other\n";
         let program = parse(source).unwrap();
         for (item, (text, kind)) in program.items.iter().zip([
             ("string", crate::ImportKind::Standard),
@@ -1192,6 +1215,49 @@ mod tests {
             assert_eq!(import.name.text, text);
             assert_eq!(import.kind, kind);
             assert_eq!(&source[import.name.span.start..import.name.span.end], text);
+        }
+    }
+
+    #[test]
+    fn local_import_spacing_requires_a_gap_before_the_dot_and_none_after_it() {
+        for (source, token, message) in [
+            ("import.sample\n", ".", "`import` と `.` の間には空白が必要"),
+            (
+                "import. sample\n",
+                ".",
+                "`import` と `.` の間には空白が必要",
+            ),
+            (
+                "import . sample\n",
+                "sample",
+                "モジュール名の間に空白やコメント",
+            ),
+            (
+                "import .\tsample\n",
+                "sample",
+                "モジュール名の間に空白やコメント",
+            ),
+            (
+                "import ./* name */sample\n",
+                "sample",
+                "モジュール名の間に空白やコメント",
+            ),
+            (
+                "import/* module */ .sample\n",
+                ".sample",
+                "`import` と `.` の間には空白が必要",
+            ),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert!(error.message.contains(message), "{error:?}");
+            assert_eq!(error.span.start, source.find(token).unwrap(), "{error:?}");
+        }
+        for source in [
+            "import .sample\n",
+            "import   .sample\n",
+            "import\t.sample\n",
+        ] {
+            assert!(parse(source).is_ok());
         }
     }
 
