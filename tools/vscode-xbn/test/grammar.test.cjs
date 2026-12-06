@@ -80,10 +80,22 @@ test('function, generic function, type and import declarations', () => {
 });
 
 test('local imports highlight the module name after the dot', () => {
-  const { lines } = highlight('import .sample\nimport string');
-  assert.equal(lines[0].scope('import'), 'keyword.control.import.xbn');
-  assert.equal(lines[0].scope('sample'), 'entity.name.namespace.xbn');
-  assert.equal(lines[1].scope('string'), 'entity.name.namespace.xbn');
+  for (const source of ['import .sample', 'import.sample', 'import. sample',
+    'import . sample', 'import\t.\tsample']) {
+    const { lines } = highlight(source);
+    assert.equal(lines[0].scope('import'), 'keyword.control.import.xbn', source);
+    assert.equal(lines[0].scope('sample'), 'entity.name.namespace.xbn', source);
+  }
+  for (const source of ['import string', 'import\tstring']) {
+    assert.equal(highlight(source).lines[0].scope('string'), 'entity.name.namespace.xbn', source);
+  }
+});
+
+test('import highlighting requires a separator and at most one dot', () => {
+  for (const source of ['importsample', 'ximport.sample', 'import ..sample', 'import ...sample']) {
+    assert.equal(highlight(source).lines[0].scope('sample'), 'variable.other.xbn', source);
+  }
+  assert.equal(highlight('"import.sample"').lines[0].scope('sample'), 'string.quoted.double.xbn');
 });
 
 test('integer division is an operator, comments do not nest', () => {

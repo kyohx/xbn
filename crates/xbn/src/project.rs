@@ -124,9 +124,10 @@ impl Project {
         let mut kinds = HashMap::new();
         for import in imports {
             let name = import.name;
-            if let Some((kind, span)) = kinds.insert(name.text.clone(), (import.kind, name.span))
-                && kind != import.kind
-            {
+            let (kind, span) = *kinds
+                .entry(name.text.clone())
+                .or_insert((import.kind, name.span));
+            if kind != import.kind {
                 return Err(self.files[id.0].render(
                     &Diagnostic::new(
                         name.span,

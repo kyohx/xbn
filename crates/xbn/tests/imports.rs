@@ -135,6 +135,37 @@ fn standard_and_local_imports_cannot_share_a_qualifier_in_either_order() {
 }
 
 #[test]
+fn duplicate_imports_preserve_the_first_binding_in_conflict_diagnostics() {
+    let directory = Directory::new();
+    directory.write("string.xbn", "");
+    for (first, conflicting, column, first_column) in [
+        ("import string", "import .string", 9, 8),
+        ("import .string", "import string", 8, 9),
+    ] {
+        for count in [2, 5] {
+            let imports = format!("{first}\n").repeat(count);
+            let entry = directory.write("main.xbn", &format!("{imports}func main()\nendfunc\n"));
+            accepted(&entry, &directory.0);
+            fs::write(
+                &entry,
+                format!("{imports}{conflicting}\nfunc main()\nendfunc\n"),
+            )
+            .unwrap();
+            let error = rejected(
+                &entry,
+                &directory.0,
+                &format!("{}:{column}", count + 1),
+                "同じ名前で読み込めません: string",
+            );
+            assert!(
+                error.contains(&format!("開始位置: {}:1:{first_column}", entry.display())),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn imports_use_the_entry_directory_from_a_different_working_directory() {
     let directory = Directory::new();
     directory.write("helper.xbn", "@ wrong working directory\n");
@@ -182,21 +213,30 @@ fn formatting_preserves_import_kind_and_checks_the_formatted_program() {
         "helper.xbn",
         "pub func value() -> int\nreturn 42\nendfunc\n",
     );
-    let entry = directory.write("main.xbn", "import   string\nimport. helper\nfunc main()\nprint(string.len(\"hi\"),helper.value())\nendfunc\n");
-    let output = Command::new(env!("CARGO_BIN_EXE_xbn"))
-        .arg("fmt")
-        .arg(&entry)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        fs::read_to_string(&entry)
-            .unwrap()
-            .starts_with("import string\nimport .helper\n")
-    );
-    accepted(&entry, &directory.0);
+    for import in [
+        "import .helper",
+        "import.helper",
+        "import. helper",
+        "import . helper",
+        "import\t.\thelper",
+    ] {
+        let entry = directory.write("main.xbn", &format!("import   string\n{import}\nfunc main()\nprint(string.len(\"hi\"),helper.value())\nendfunc\n"));
+        accepted(&entry, &directory.0);
+        let output = Command::new(env!("CARGO_BIN_EXE_xbn"))
+            .arg("fmt")
+            .arg(&entry)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            fs::read_to_string(&entry)
+                .unwrap()
+                .starts_with("import string\nimport .helper\n")
+        );
+        accepted(&entry, &directory.0);
+    }
 }
