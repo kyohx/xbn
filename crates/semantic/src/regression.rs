@@ -18,6 +18,142 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn struct_defaults_accept_all_arities_and_formatted_source() {
+    let source = "struct Point\nx: float = 0.0\ny: float = x * 2\nendstruct\nstruct Mixed\nname: str\npoint: Point = Point()\nendstruct\nstruct Pair[T]\nfirst: T\nsecond: T = first\nvalues: T[] = [first, second]\nendstruct\nfunc make[T](value: T) -> Pair[T]\nreturn Pair[T](value)\nendfunc\nfunc main()\nlet a = Point()\nlet b = Point(30)\nlet c = Point(10, 20)\nlet d = Mixed(\"label\")\nlet e = Mixed(\"label\", c)\nlet f = Pair[int](42)\nlet g = Pair[str](\"text\", \"other\")\nlet h = make(true)\nendfunc\n";
+    check(source).unwrap();
+    check(&xb_syntax::format_source(source).unwrap()).unwrap();
+}
+
+#[test]
+fn struct_defaults_diagnose_invalid_declarations_and_calls_at_the_source() {
+    for (definition, body, message, location) in [
+        (
+            "first: int\nlast: int = 2",
+            "let p = Point()",
+            "必要な個数は 1〜2",
+            "Point()",
+        ),
+        (
+            "first: int = 1",
+            "let p = Point(1, 2)",
+            "実際の個数は 2",
+            "Point(1, 2)",
+        ),
+        (
+            "first: int = 1",
+            "let p = Point(true)",
+            "必要な型は `int`",
+            "true",
+        ),
+        (
+            "first: int = true",
+            "",
+            "フィールド `first` の初期値",
+            "true",
+        ),
+        (
+            "first: int = 1\nlast: int",
+            "",
+            "初期値を持つフィールドは末尾",
+            "last",
+        ),
+        (
+            "first: int = missing",
+            "",
+            "未定義の名前です: missing",
+            "missing",
+        ),
+        (
+            "first: int = first",
+            "",
+            "自身や後続のフィールド",
+            "first\nendstruct",
+        ),
+        (
+            "first: int = last\nlast: int = 1",
+            "",
+            "自身や後続のフィールド",
+            "last\nlast:",
+        ),
+    ] {
+        let source =
+            format!("struct Point\n{definition}\nendstruct\nfunc main()\n{body}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains(message), "{error:?}");
+        assert_eq!(
+            error.span.start,
+            source.find(location).unwrap(),
+            "{error:?}"
+        );
+        assert!(error.span.end > error.span.start);
+    }
+}
+
+#[test]
+fn struct_defaults_cannot_resolve_self_or_later_fields_as_globals() {
+    for definition in ["value: int = value", "value: int = later\nlater: int = 1"] {
+        let source = format!(
+            "const value = 10\nconst later = 20\nstruct Item\n{definition}\nendstruct\nfunc main()\nendfunc\n"
+        );
+        assert!(
+            check(&source)
+                .unwrap_err()
+                .message
+                .contains("自身や後続のフィールド")
+        );
+    }
+}
+
+#[test]
+fn generic_struct_defaults_are_checked_even_when_all_fields_are_supplied() {
+    let source =
+        "struct Box[T]\nvalue: T = true\nendstruct\nfunc main()\nlet b = Box[int](1)\nendfunc\n";
+    let error = check(source).unwrap_err();
+    assert!(error.message.contains("フィールド `value` の初期値"));
+    assert!(error.message.contains("必要な型は `int`"));
+    assert_eq!(error.span.start, source.find("true").unwrap());
+}
+
+#[test]
+fn foreign_struct_default_diagnostics_use_the_declaring_module() {
+    for generic in [false, true] {
+        let (params, ty, arguments) = if generic {
+            ("[T]", "T", "[int]")
+        } else {
+            ("", "int", "")
+        };
+        let entry = xb_syntax::parse(&format!(
+            "import values\nfunc main()\nlet p = values.Point{arguments}(1)\nendfunc\n"
+        ))
+        .unwrap();
+        let source = format!("pub struct Point{params}\nvalue: {ty} = true\nendstruct\n");
+        let library = xb_syntax::parse(&source).unwrap();
+        let error = analyze_project(
+            &[
+                Module {
+                    program: &entry,
+                    imports: HashMap::from([("values".into(), ModuleId(1))]),
+                },
+                Module {
+                    program: &library,
+                    imports: HashMap::new(),
+                },
+            ],
+            &[ModuleId(1), ModuleId(0)],
+        )
+        .unwrap_err();
+        assert_eq!(error.module, ModuleId(1));
+        assert_eq!(error.diagnostic.span.start, source.find("true").unwrap());
+        assert!(
+            error
+                .diagnostic
+                .message
+                .contains("フィールド `value` の初期値")
+        );
+    }
+}
+
+#[test]
 fn type_errors_explain_the_context_and_both_types() {
     for (definitions, body, context, expected, actual) in [
         (

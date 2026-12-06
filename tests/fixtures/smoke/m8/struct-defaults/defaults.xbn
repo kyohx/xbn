@@ -1,0 +1,22 @@
+const BASE = 7
+let current = 11
+
+func initial() -> int
+    return current
+endfunc
+
+pub struct Remote
+    first: int = initial()
+    second: int = first + BASE
+endstruct
+
+pub struct Pair[T]
+    first: T
+    second: T = first
+    values: T[] = [first, second]
+    empty: T[] = []
+endstruct
+
+pub func change(value: int)
+    current = value
+endfunc

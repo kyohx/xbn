@@ -223,6 +223,7 @@ struct Analyzer<'world, 'source> {
     loop_exits: Vec<Vec<optional::Facts>>,
     finally_loops: Vec<usize>,
     type_arguments: HashMap<String, Type>,
+    unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     yield_type: Option<Type>,
 }
@@ -243,6 +244,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             loop_exits: Vec::new(),
             finally_loops: Vec::new(),
             type_arguments: HashMap::new(),
+            unavailable_fields: std::collections::HashSet::new(),
         }
     }
 
@@ -860,6 +862,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     }
 
     fn resolve(&self, name: &Name) -> Result<Option<Binding>, Diagnostic> {
+        if self.unavailable_fields.contains(&name.text) {
+            return Err(Diagnostic::new(
+                name.span,
+                format!(
+                    "初期化式から自身や後続のフィールドは参照できません: {}",
+                    name.text
+                ),
+            ));
+        }
         if let Some(binding) = self
             .scopes
             .iter()
@@ -1240,10 +1251,43 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 id.arguments = supplied.to_vec();
                 let fields = self.world.fields(&id);
-                if fields.len() != args.len() {
-                    return Err(Diagnostic::new(
+                if let Some(constructor) = self.world.constructor(&id) {
+                    if !(constructor.required..=fields.len()).contains(&args.len()) {
+                        return Err(argument_count(
+                            span,
+                            &name.text,
+                            args.len(),
+                            [(constructor.required, fields.len())],
+                        ));
+                    }
+                    let arguments = self
+                        .check_arguments(args, fields.iter().map(|(_, ty)| ty.clone()))?
+                        .values;
+                    let function = if id.arguments.is_empty() {
+                        constructor.call_id(args.len())
+                    } else {
+                        self.world.instantiate(
+                            constructor,
+                            id.arguments.clone(),
+                            args.len(),
+                            span,
+                        )?
+                    };
+                    return Ok(HirExpr {
                         span,
-                        "構造体のすべてのフィールドを指定してください".into(),
+                        ty: Type::Struct(id),
+                        kind: HirExprKind::Call {
+                            callee: Callee::Direct(function),
+                            args: arguments,
+                        },
+                    });
+                }
+                if fields.len() != args.len() {
+                    return Err(argument_count(
+                        span,
+                        &name.text,
+                        args.len(),
+                        [(fields.len(), fields.len())],
                     ));
                 }
                 let mut resolved = Vec::with_capacity(fields.len() * 2);

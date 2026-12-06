@@ -138,7 +138,12 @@ impl Parser<'_> {
             }
             let name = self.name()?;
             self.expect(Kind::Colon, "`:`")?;
-            fields.push((name, self.ty()?));
+            let ty = self.ty()?;
+            let default = self
+                .take(Kind::Equal)
+                .then(|| self.expression(0))
+                .transpose()?;
+            fields.push(Parameter { name, ty, default });
             self.line_end()?;
         }
         Ok(Item::Struct {
@@ -1156,6 +1161,25 @@ fn infix(kind: Kind) -> Option<(BinaryOp, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn struct_fields_require_types_and_nonempty_initializers() {
+        for (field, message) in [("value = 1", "`:`"), ("value: int =", "式")] {
+            let source = format!("struct Item\n{field}\nendstruct\n");
+            let error = parse(&source).unwrap_err();
+            assert!(error.message.contains(message), "{error:?}");
+            assert!(error.span.start >= source.find("value").unwrap());
+        }
+        let program = parse("struct Item\nfirst: int\nlast: int = 1\nendstruct\n").unwrap();
+        let Item::Struct { fields, .. } = &program.items[0] else {
+            panic!("expected struct")
+        };
+        assert!(fields[0].default.is_none());
+        assert!(matches!(
+            fields[1].default.as_ref().unwrap().kind,
+            ExprKind::Int(1)
+        ));
+    }
 
     fn main_body(program: &Program) -> &[Stmt] {
         match &program.items[0] {

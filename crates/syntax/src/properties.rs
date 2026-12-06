@@ -72,6 +72,7 @@ const SEEDS: &[&str] = &[
     "",
     "let x = 1\r\n",
     "let x = (",
+    "struct Pair[T]\nfirst: T\nsecond: T = first\nitems: T[] = [first, second]\nendstruct\n",
     "'日本語\r\n",
     "let x = b\"\\xff\"\n",
     include_str!("../../../tests/fixtures/fuzz/literals.xbn"),
