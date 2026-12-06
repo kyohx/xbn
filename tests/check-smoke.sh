@@ -4,7 +4,7 @@ check_dir="$workdir/check"
 mkdir "$check_dir"
 cp "$fixtures/m6/modules/left.xbn" "$fixtures/m6/modules/shared.xbn" "$check_dir"
 cat > "$check_dir/main.xbn" <<'XBN'
-import left
+import .left
 
 func main()
     print(left.value())

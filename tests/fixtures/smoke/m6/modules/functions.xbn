@@ -1,7 +1,7 @@
 ' 公開関数、初期化順、値渡し、相互再帰、オーバーロード、デフォルト引数、関数値を確認する。
-import left
-import right
-import shared
+import .left
+import .right
+import .shared
 let entry_value = shared.next_number()
 
 func main()

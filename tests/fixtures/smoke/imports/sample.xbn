@@ -1,0 +1,11 @@
+import .counter
+
+pub alias Count = int
+
+pub struct Box
+    value: Count
+endstruct
+
+pub func value() -> Count
+    return counter.current()
+endfunc

@@ -2,7 +2,7 @@
   "name": "xbn",
   "displayName": "XBN",
   "description": "Syntax highlighting and basic editing support for XBN source files.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "kyohx",
   "private": true,
   "license": "UNLICENSED",

@@ -69,6 +69,8 @@ fn check(source: &str) {
 }
 
 const SEEDS: &[&str] = &[
+    "import string\nimport .sample\nimport /* module */ .other\n",
+    "import ..sample\nimport .\nimport\n",
     "",
     "let x = 1\r\n",
     "let x = (",

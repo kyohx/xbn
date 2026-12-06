@@ -1,5 +1,5 @@
 ' 複数モジュールで指定した型引数が同じ構造体の具体型に解決されることを検証する。
-import values
+import .values
 import test
 func test_generic_modules()
     let a: values.Box[int] = values.wrap(20)

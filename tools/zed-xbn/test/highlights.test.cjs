@@ -66,12 +66,25 @@ enum Color
 endenum
 alias Callback = func(int) -> int
 import files
+import .sample
 const LIMIT = 10
 let items: dict[str, bytes] = {}`);
   for (const [text, name] of [['identity', 'function'], ['Box', 'type'], ['Color', 'type'],
-    ['Callback', 'type'], ['files', 'type'], ['LIMIT', 'constant'],
+    ['Callback', 'type'], ['files', 'type'], ['sample', 'type'], ['LIMIT', 'constant'],
     ['stream', 'type.builtin'], ['dict', 'type.builtin'], ['?', 'operator']]) {
     result.has(text, name);
+  }
+});
+
+test('local import highlighting requires a gap before the dot and none after it', () => {
+  for (const source of ['import .sample', 'import   .sample', 'import\t.sample',
+    'import /* module */ .sample']) {
+    highlight(source).has('sample', 'type');
+  }
+  for (const source of ['import.sample', 'import. sample', 'import . sample', 'import .\tsample']) {
+    const tree = parser.parse(source);
+    const captures = highlights.captures(tree.rootNode);
+    assert.ok(!captures.some(({ node, name }) => node.text === 'sample' && name === 'type'), source);
   }
 });
 

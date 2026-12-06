@@ -217,6 +217,8 @@ printf 'Continue smoke tests passed\n'
 
 . ./tests/linux-functions.sh
 
+. ./tests/imports-smoke.sh
+
 . ./tests/linux-collections.sh
 
 . ./tests/linux-language.sh

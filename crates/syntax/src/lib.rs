@@ -69,7 +69,7 @@ pub struct Program {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    Import(Name),
+    Import(Import),
     Function(Function),
     Declaration(Declaration),
     Alias {
@@ -87,6 +87,18 @@ pub enum Item {
         name: Name,
         members: Vec<(Name, Option<Expr>)>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub name: Name,
+    pub kind: ImportKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    Standard,
+    Local,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

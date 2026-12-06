@@ -175,6 +175,7 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
     use Kind::*;
 
     match (previous, next) {
+        (Import, Dot) => true,
         (Question, Question) => true,
         (_, RightParen | RightBracket | RightBrace | Comma | Colon | Dot | Question)
         | (LeftParen | LeftBracket | LeftBrace | Dot, _) => false,
@@ -189,6 +190,14 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
 mod tests {
     use super::*;
     use crate::lexer::lex;
+
+    #[test]
+    fn formats_local_imports_without_changing_member_access() {
+        assert_format(
+            "import   string\r\nimport   .sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\nprint(sample . value())\r\nendfunc\r\n",
+            "import string\r\nimport .sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\n    print(sample.value())\r\nendfunc\r\n",
+        );
+    }
 
     #[test]
     fn preserves_struct_field_defaults_and_their_expressions() {

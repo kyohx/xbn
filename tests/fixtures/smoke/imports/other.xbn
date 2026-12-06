@@ -1,0 +1,5 @@
+import .counter
+
+pub func value() -> int
+    return counter.current()
+endfunc

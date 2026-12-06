@@ -1,5 +1,5 @@
-' 同名のローカル test モジュールを優先して読み込むことを検証する。
-import test
+' ドット付きの import でローカル test モジュールを読み込むことを検証する。
+import .test
 
 func main()
     print(test.assert(41))

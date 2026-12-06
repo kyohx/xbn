@@ -123,7 +123,7 @@ fn foreign_struct_default_diagnostics_use_the_declaring_module() {
             ("", "int", "")
         };
         let entry = xb_syntax::parse(&format!(
-            "import values\nfunc main()\nlet p = values.Point{arguments}(1)\nendfunc\n"
+            "import .values\nfunc main()\nlet p = values.Point{arguments}(1)\nendfunc\n"
         ))
         .unwrap();
         let source = format!("pub struct Point{params}\nvalue: {ty} = true\nendstruct\n");

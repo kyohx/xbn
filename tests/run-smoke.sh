@@ -7,7 +7,7 @@ mkdir -p "$run_dir/source" "$run_temp"
 cat > "$run_dir/source/run program.xbn" <<'XBN'
 import env
 import files
-import support
+import .support
 import system
 
 func main()

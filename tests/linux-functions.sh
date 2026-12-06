@@ -63,8 +63,8 @@ check_compile_failure "$fixtures/m6/invalid-import/main.xbn" "$fixtures/m6/inval
 cycle_dir="$workdir/cyclic-import"
 cp -R "$fixtures/m6/cyclic-import" "$cycle_dir"
 ln -s main.xbn "$cycle_dir/bad_import.xbn"
-check_compile_failure "$cycle_dir/main.xbn" "$cycle_dir/broken.xbn:2:8:" '循環する import'
-check_compile_failure "$fixtures/m6/missing.xbn" "$fixtures/m6/missing.xbn:2:8:" 'unknown.xbn'
+check_compile_failure "$cycle_dir/main.xbn" "$cycle_dir/broken.xbn:2:9:" '循環する import'
+check_compile_failure "$fixtures/m6/missing.xbn" "$fixtures/m6/missing.xbn:2:9:" 'unknown.xbn'
 
 # Exercise both the import path and another filename for the same file.
 protected_dir="$workdir/protected-sources"
