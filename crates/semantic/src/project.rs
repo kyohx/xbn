@@ -1,9 +1,10 @@
 use std::{
+    borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
 };
 
-use xb_syntax::{Function, Item, Nominal};
+use xb_syntax::{Function, Item, Nominal, Parameter};
 
 use super::*;
 
@@ -111,13 +112,14 @@ struct Constant<'a> {
 }
 
 pub(super) struct DeclaredFunction<'a> {
-    pub(super) ast: &'a Function,
+    pub(super) ast: Cow<'a, Function>,
     pub(super) id: FunctionId,
     pub(super) required: usize,
     module: ModuleId,
     first_default: usize,
     applied: Vec<Type>,
     yields: bool,
+    constructor: bool,
 }
 
 impl DeclaredFunction<'_> {
@@ -141,12 +143,18 @@ impl DeclaredFunction<'_> {
     }
 }
 
+struct DeclaredStruct<'a> {
+    fields: &'a [Parameter],
+    type_arity: usize,
+    constructor: Option<usize>,
+}
+
 pub(super) struct World<'a> {
     modules: Vec<Namespace<'a>>,
     functions: Vec<DeclaredFunction<'a>>,
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
-    structs: HashMap<(usize, usize), (&'a [(Name, Type)], usize)>,
+    structs: HashMap<(usize, usize), DeclaredStruct<'a>>,
     instances: RefCell<generics::Instances>,
     enums: HashMap<(usize, usize), HashMap<String, i64>>,
 }
@@ -198,10 +206,50 @@ impl<'a> World<'a> {
                             arguments: Vec::new(),
                             name: name.text.clone(),
                         };
-                        namespace.types.insert(&name.text, Type::Struct(id));
-                        world
-                            .structs
-                            .insert((index, item_index), (fields, type_params.len()));
+                        namespace.types.insert(&name.text, Type::Struct(id.clone()));
+                        let required = fields.iter().take_while(|f| f.default.is_none()).count();
+                        let constructor = if required < fields.len() {
+                            let constructor = world.functions.len();
+                            let function_id = if type_params.is_empty() {
+                                let id = FunctionId(concrete_count);
+                                concrete_count += 1;
+                                id
+                            } else {
+                                FunctionId(usize::MAX)
+                            };
+                            let mut result = id;
+                            result.arguments = (0..type_params.len()).map(Type::Param).collect();
+                            // Keep constructors out of the function namespace, but reuse
+                            // default-argument wrappers and generic specialization.
+                            world.functions.push(DeclaredFunction {
+                                ast: Cow::Owned(Function {
+                                    name: name.clone(),
+                                    type_params: type_params.clone(),
+                                    public: *public,
+                                    params: fields.clone(),
+                                    result: Some(Type::Struct(result)),
+                                    statements: Vec::new(),
+                                }),
+                                id: function_id,
+                                required,
+                                module,
+                                first_default: 0,
+                                applied: Vec::new(),
+                                yields: false,
+                                constructor: true,
+                            });
+                            Some(constructor)
+                        } else {
+                            None
+                        };
+                        world.structs.insert(
+                            (index, item_index),
+                            DeclaredStruct {
+                                fields,
+                                type_arity: type_params.len(),
+                                constructor,
+                            },
+                        );
                     }
                     Item::Enum { name, members } => {
                         let id = Nominal {
@@ -318,13 +366,14 @@ impl<'a> World<'a> {
                         }
                         group.push(world.functions.len());
                         world.functions.push(DeclaredFunction {
-                            ast,
+                            ast: Cow::Borrowed(ast),
                             id,
                             required,
                             module,
                             first_default: 0,
                             applied: Vec::new(),
                             yields: yields.is_some(),
+                            constructor: false,
                         });
                     }
                 }
@@ -446,11 +495,12 @@ impl<'a> World<'a> {
             let concrete = DeclaredFunction {
                 id: instance.id,
                 module: instance.module,
-                ast: &instance.ast,
+                ast: Cow::Borrowed(&instance.ast),
                 required: instance.required,
                 first_default: instance.id.0 + 1,
                 applied: instance.args,
                 yields: flow::first_yield(&instance.ast.statements).is_some(),
+                constructor: instance.constructor,
             };
             assert_eq!(functions.len(), concrete.id.0);
             functions.push(self.function(&concrete).map_err(diagnostic)?);
@@ -509,6 +559,25 @@ impl<'a> World<'a> {
         for parameter in &function.ast.params {
             analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
         }
+        if function.constructor {
+            let span = function.ast.name.span;
+            let mut args = Vec::with_capacity(function.ast.params.len() * 2);
+            for (index, parameter) in function.ast.params.iter().enumerate() {
+                generics::validate(&parameter.ty, parameter.name.span)?;
+                args.push(collections::integer(parameter.ty.storage_kind(), span));
+                args.push(HirExpr {
+                    span: parameter.name.span,
+                    ty: parameter.ty.clone(),
+                    kind: HirExprKind::Local(LocalId(index as u32)),
+                });
+            }
+            let value =
+                collections::builtin(Operation::StructLiteral, args, function.result(), span);
+            return Ok(analyzer.function(
+                vec![HirStmt::Return(Some(value))],
+                function.ast.params.len(),
+            ));
+        }
         let statements = analyzer.statements(&function.ast.statements)?;
         if function.ast.result.is_some() && !function.yields && flow::can_fall_through(&statements)
         {
@@ -535,14 +604,36 @@ impl<'a> World<'a> {
             .collect();
         let mut statements = Vec::new();
         let mut args = Vec::new();
+        if function.constructor {
+            analyzer.unavailable_fields = function
+                .ast
+                .params
+                .iter()
+                .map(|field| field.name.text.clone())
+                .collect();
+        }
         for (index, parameter) in function.ast.params.iter().enumerate() {
             let ty = parameter.ty.clone();
             let value = if index >= arity {
-                Some(analyzer.typed(parameter.default.as_ref().unwrap(), ty.clone())?)
+                Some(
+                    analyzer
+                        .typed(parameter.default.as_ref().unwrap(), ty.clone())
+                        .map_err(|error| {
+                            if function.constructor {
+                                error.in_context(format!(
+                                    "フィールド `{}` の初期値",
+                                    parameter.name.text
+                                ))
+                            } else {
+                                error
+                            }
+                        })?,
+                )
             } else {
                 None
             };
             let local = analyzer.declare_local(&parameter.name, ty.clone(), true)?;
+            analyzer.unavailable_fields.remove(&parameter.name.text);
             if let Some(value) = value {
                 statements.push(HirStmt::Store {
                     local,
@@ -649,14 +740,20 @@ impl<'a> World<'a> {
     }
 
     pub(super) fn struct_arity(&self, id: &Nominal) -> usize {
-        self.structs[&(id.module, id.item)].1
+        self.structs[&(id.module, id.item)].type_arity
+    }
+
+    pub(super) fn constructor(&self, id: &Nominal) -> Option<&DeclaredFunction<'a>> {
+        self.structs[&(id.module, id.item)]
+            .constructor
+            .map(|index| &self.functions[index])
     }
 
     pub(super) fn fields(&self, id: &Nominal) -> Vec<(&'a Name, Type)> {
         self.structs[&(id.module, id.item)]
-            .0
+            .fields
             .iter()
-            .map(|(name, ty)| (name, generics::substitute(ty, &id.arguments)))
+            .map(|field| (&field.name, generics::substitute(&field.ty, &id.arguments)))
             .collect()
     }
 
@@ -749,7 +846,7 @@ impl<'a> World<'a> {
             lineage.push(key);
             let id = FunctionId(instances.next);
             instances.next += 1 + template.ast.params.len() - template.required;
-            let mut ast = template.ast.clone();
+            let mut ast = template.ast.as_ref().clone();
             for param in &mut ast.params {
                 param.ty = generics::substitute(&param.ty, &args);
             }
@@ -764,6 +861,7 @@ impl<'a> World<'a> {
                 ast,
                 args,
                 required: template.required,
+                constructor: template.constructor,
                 lineage,
             });
             id

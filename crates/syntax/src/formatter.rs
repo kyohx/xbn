@@ -190,6 +190,14 @@ mod tests {
     use super::*;
     use crate::lexer::lex;
 
+    #[test]
+    fn preserves_struct_field_defaults_and_their_expressions() {
+        assert_format(
+            "pub struct Pair[T]\r\nfirst:T\r\nsecond:T=first ' copy\r\nitems:T[]=[first,second]\r\nendstruct\r\n",
+            "pub struct Pair[T]\r\n    first: T\r\n    second: T = first ' copy\r\n    items: T[] = [first, second]\r\nendstruct\r\n",
+        );
+    }
+
     fn assert_format(source: &str, expected: &str) {
         let formatted = format_source(source).unwrap();
         assert_eq!(formatted, expected);

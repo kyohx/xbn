@@ -44,15 +44,25 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                 } => {
                     check_params(type_params).map_err(check)?;
                     let mut seen = HashSet::new();
-                    for (name, ty) in fields {
+                    let mut has_default = false;
+                    for field in fields {
+                        let name = &field.name;
                         if !seen.insert(name.text.as_str()) {
                             return Err(check(Diagnostic::new(
                                 name.span,
                                 format!("フィールドが重複しています: {}", name.text),
                             )));
                         }
+                        if field.default.is_some() {
+                            has_default = true;
+                        } else if has_default {
+                            return Err(check(Diagnostic::new(
+                                name.span,
+                                "初期値を持つフィールドは末尾に並べてください".into(),
+                            )));
+                        }
                         resolver
-                            .ty(index, ty, type_params, &mut Vec::new())
+                            .ty(index, &mut field.ty, type_params, &mut Vec::new())
                             .map_err(check)?;
                     }
                 }
@@ -121,8 +131,8 @@ fn check_layout(
     let Item::Struct { fields, .. } = &programs[id.0].items[id.1] else {
         unreachable!()
     };
-    for (_, ty) in fields {
-        if let Type::Struct(id) = ty {
+    for field in fields {
+        if let Type::Struct(id) = &field.ty {
             check_layout(programs, (id.module, id.item), seen, complete)?;
         }
     }

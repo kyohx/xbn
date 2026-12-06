@@ -81,7 +81,7 @@ pub enum Item {
         name: Name,
         type_params: Vec<Name>,
         public: bool,
-        fields: Vec<(Name, Type)>,
+        fields: Vec<Parameter>,
     },
     Enum {
         name: Name,

@@ -9,6 +9,7 @@ pub(super) struct Instance {
     pub args: Vec<Type>,
     pub id: FunctionId,
     pub required: usize,
+    pub constructor: bool,
     pub lineage: Vec<(ModuleId, usize)>,
 }
 

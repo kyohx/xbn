@@ -1,0 +1,154 @@
+import test
+import defaults
+
+let trace = 0
+let ready = Point()
+
+struct Point
+    x: float = 0.0
+    y: float = x * 2
+endstruct
+
+struct Ordered
+    first: int = mark(1)
+    second: int = mark(2)
+    third: int = mark(3)
+endstruct
+
+struct Items
+    values: int[] = []
+    other: int[] = values
+endstruct
+
+struct Value
+    number: int = 1
+endstruct
+
+struct Nested
+    value: Value = Value()
+    copy: Value = value
+endstruct
+
+struct Failing
+    explicit: str[]
+    before: str[] = ["allocated"]
+    failure: int = fail()
+    after: str[] = [str(mark(9))]
+endstruct
+
+struct OptionalValue[T]
+    value: T? = null
+endstruct
+
+struct RecursiveDefault
+    value: int = recursive_default(2)
+endstruct
+
+func recursive_default(depth: int) -> int
+    if depth == 0 then
+        return 5
+    endif
+    return RecursiveDefault(recursive_default(depth - 1)).value
+endfunc
+
+func mark(value: int) -> int
+    trace = trace * 10 + value
+    return value
+endfunc
+
+func fail() -> int
+    mark(8)
+    throw ValueError("field default")
+endfunc
+
+func construct_failure()
+    Failing(["explicit"])
+endfunc
+
+func wrap[T](value: T) -> defaults.Pair[T]
+    return defaults.Pair[T](value)
+endfunc
+
+func test_struct_defaults()
+    test.assert_equal(ready.x, 0.0)
+    test.assert_equal(ready.y, 0.0)
+    let origin = Point()
+    let horizontal = Point(30.0)
+    let explicit = Point(10.0, 20.0)
+    test.assert_equal(origin.y, 0.0)
+    test.assert_equal(horizontal.y, 60.0)
+    test.assert_equal(explicit.y, 20.0)
+
+    trace = 0
+    let ordered = Ordered()
+    test.assert_equal(trace, 123)
+    test.assert_equal(ordered.third, 3)
+    trace = 0
+    let partial = Ordered(mark(4))
+    test.assert_equal(trace, 423)
+    test.assert_equal(partial.first, 4)
+    trace = 0
+    let full = Ordered(mark(5), mark(6), mark(7))
+    test.assert_equal(trace, 567)
+    test.assert_equal(full.third, 7)
+
+    let a = Items()
+    let b = Items()
+    append(a.values, 42)
+    test.assert_equal(len(b.values), 0)
+    test.assert_equal(a.other[0], 42)
+    let provided = [7]
+    let c = Items(provided)
+    append(c.other, 8)
+    test.assert_equal(provided[1], 8)
+
+    let nested = Nested()
+    nested.value.number = 9
+    test.assert_equal(nested.copy.number, 1)
+    let changed = Value(3)
+    let copies = Nested(changed)
+    changed.number = 7
+    test.assert_equal(copies.value.number, 3)
+    test.assert_equal(copies.copy.number, 3)
+
+    const BASE = 1000
+    let current = 1000
+    let initial = 1000
+    let first = 1000
+    let remote = defaults.Remote()
+    test.assert_equal(remote.first, 11)
+    test.assert_equal(remote.second, 18)
+    defaults.change(21)
+    let later = defaults.Remote()
+    test.assert_equal(later.first, 21)
+    test.assert_equal(later.second, 28)
+    let overridden = defaults.Remote(30)
+    test.assert_equal(overridden.second, 37)
+
+    let ints = defaults.Pair[int](42)
+    test.assert_equal(ints.second, 42)
+    test.assert_equal(ints.values[1], 42)
+    let texts = wrap("first")
+    test.assert_equal(texts.values[0], "first")
+    test.assert_equal(texts.second, "first")
+    let replaced = defaults.Pair[str]("first", "second", ["third"], ["fourth"])
+    test.assert_equal(replaced.values[0], "third")
+    test.assert_equal(replaced.empty[0], "fourth")
+    let absent = OptionalValue[int]()
+    test.assert(absent.value == null)
+    let present = OptionalValue[int](5)
+    test.assert_equal(present.value ?? 0, 5)
+    test.assert_equal(RecursiveDefault().value, 5)
+
+    trace = 0
+    try
+        construct_failure()
+        test.assert(false)
+    catch error: ValueError
+        test.assert_equal(trace, 8)
+    endtry
+    test.assert_equal(trace, 8)
+    let no_failure = Failing(["explicit"], ["before"], 42, ["after"])
+    test.assert_equal(no_failure.failure, 42)
+    test.assert_equal(trace, 8)
+endfunc
