@@ -6,7 +6,7 @@ mod streams;
 use runtime::{RuntimeIds, language_signature, status_signature};
 
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, TrapCode, Value,
+    AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, TrapCode, Value,
     condcodes::IntCC, types,
 };
 use cranelift_codegen::settings::Configurable;
@@ -108,7 +108,7 @@ impl Storage {
         if let Some(frame) = self.frame {
             builder.ins().load(
                 types::I64,
-                MemFlags::new(),
+                MemFlagsData::new(),
                 frame.words,
                 ((slot.0 + 1) * 8) as i32,
             )
@@ -120,7 +120,7 @@ impl Storage {
     fn write_slot(&self, builder: &mut FunctionBuilder, slot: Slot, value: Value) {
         if let Some(frame) = self.frame {
             builder.ins().store(
-                MemFlags::new(),
+                MemFlagsData::new(),
                 value,
                 frame.words,
                 ((slot.0 + 1) * 8) as i32,
@@ -136,7 +136,7 @@ impl Storage {
             let ty = builder.func.dfg.value_type(value);
             builder.ins().load(
                 ty,
-                MemFlags::new(),
+                MemFlagsData::new(),
                 frame.words,
                 ((frame.slot_count + id.0 + 1) * 8) as i32,
             )
@@ -148,7 +148,7 @@ impl Storage {
     fn write_value(&mut self, builder: &mut FunctionBuilder, id: ValueId, value: Value) {
         if let Some(frame) = self.frame {
             builder.ins().store(
-                MemFlags::new(),
+                MemFlagsData::new(),
                 value,
                 frame.words,
                 ((frame.slot_count + id.0 + 1) * 8) as i32,
@@ -176,6 +176,7 @@ fn define_body(
     let pending_kind = module.declare_func_in_func(runtime_ids.pending_kind, func);
     let take_pending = module.declare_func_in_func(runtime_ids.take_pending, func);
     let restore_pending = module.declare_func_in_func(runtime_ids.restore_pending, func);
+    let target_config = module.target_config();
     let mut builder = FunctionBuilder::new(func, builder_context);
     let blocks: Vec<_> = program
         .blocks
@@ -276,7 +277,7 @@ fn define_body(
                     );
                     module.define_data(id, &data)?;
                     let symbol = module.declare_data_in_func(id, builder.func);
-                    (dst, builder.ins().global_value(types::I64, symbol))
+                    (dst, builder.ins().symbol_value(types::I64, symbol))
                 }
                 Instruction::ConstInt { dst, value } => {
                     (dst, builder.ins().iconst(types::I64, value))
@@ -330,10 +331,12 @@ fn define_body(
                 }
                 Instruction::LoadGlobal { dst, global } => {
                     let symbol = module.declare_data_in_func(globals[global.0], builder.func);
-                    let address = builder.ins().global_value(types::I64, symbol);
+                    let address = builder.ins().symbol_value(types::I64, symbol);
                     (
                         dst,
-                        builder.ins().load(types::I64, MemFlags::new(), address, 0),
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), address, 0),
                     )
                 }
                 Instruction::StoreGlobal {
@@ -342,13 +345,13 @@ fn define_body(
                     initialize,
                 } => {
                     let symbol = module.declare_data_in_func(globals[global.0], builder.func);
-                    let address = builder.ins().global_value(types::I64, symbol);
+                    let address = builder.ins().symbol_value(types::I64, symbol);
                     let value = storage.read_value(&mut builder, value);
-                    builder.ins().store(MemFlags::new(), value, address, 0);
+                    builder.ins().store(MemFlagsData::new(), value, address, 0);
                     if initialize {
                         let initialized = builder.ins().iconst(types::I8, 1);
                         builder.ins().store(
-                            MemFlags::new(),
+                            MemFlagsData::new(),
                             initialized,
                             address,
                             GLOBAL_INITIALIZED,
@@ -370,11 +373,13 @@ fn define_body(
                 }
                 Instruction::ReleaseGlobal { global } => {
                     let symbol = module.declare_data_in_func(globals[global.0], builder.func);
-                    let address = builder.ins().global_value(types::I64, symbol);
-                    let value = builder.ins().load(types::I64, MemFlags::new(), address, 0);
+                    let address = builder.ins().symbol_value(types::I64, symbol);
+                    let value = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), address, 0);
                     builder.ins().call(release, &[value]);
                     let zero = builder.ins().iconst(types::I64, 0);
-                    builder.ins().store(MemFlags::new(), zero, address, 0);
+                    builder.ins().store(MemFlagsData::new(), zero, address, 0);
                     continue;
                 }
                 Instruction::PrintInt { value } => {
@@ -435,7 +440,7 @@ fn define_body(
                 overflow,
             } => {
                 let operand = storage.read_value(&mut builder, operand);
-                let failed = builder.ins().icmp_imm(IntCC::Equal, operand, i64::MIN);
+                let failed = builder.ins().icmp_imm_s(IntCC::Equal, operand, i64::MIN);
                 let result = builder.ins().ineg(operand);
                 storage.write_value(&mut builder, dst, result);
                 builder
@@ -448,11 +453,11 @@ fn define_body(
                 failure,
             } => {
                 let symbol = module.declare_data_in_func(globals[global.0], builder.func);
-                let address = builder.ins().global_value(types::I64, symbol);
+                let address = builder.ins().symbol_value(types::I64, symbol);
                 let initialized =
                     builder
                         .ins()
-                        .load(types::I8, MemFlags::new(), address, GLOBAL_INITIALIZED);
+                        .load(types::I8, MemFlagsData::new(), address, GLOBAL_INITIALIZED);
                 builder
                     .ins()
                     .brif(initialized, blocks[next.0], &[], blocks[failure.0], &[]);
@@ -489,7 +494,12 @@ fn define_body(
                             3,
                         ));
                         for (i, &arg) in arguments[1..].iter().enumerate() {
-                            builder.ins().stack_store(arg, slot, (i * 8) as i32);
+                            builder.ins().stack_store(
+                                target_config.pointer_type(),
+                                arg,
+                                slot,
+                                (i * 8) as i32,
+                            );
                         }
                         let argv = builder.ins().stack_addr(types::I64, slot, 0);
                         let argc = builder.ins().iconst(types::I64, args.len() as i64);
@@ -523,7 +533,12 @@ fn define_body(
                         .ins()
                         .brif(code, blocks[failure.0], &[], success, &[]);
                     builder.switch_to_block(success);
-                    let value = builder.ins().stack_load(types::I64, result_slot, 0);
+                    let value = builder.ins().stack_load(
+                        target_config.pointer_type(),
+                        types::I64,
+                        result_slot,
+                        0,
+                    );
                     storage.write_value(&mut builder, result, value);
                     builder.ins().jump(blocks[next.0], &[]);
                 } else {
@@ -540,8 +555,12 @@ fn define_body(
                 let frame = storage.frame.expect("yield requires a stream function");
                 let value = storage.read_value(&mut builder, value);
                 let state = builder.ins().iconst(types::I64, resume.0 as i64);
-                builder.ins().store(MemFlags::new(), state, frame.words, 0);
-                builder.ins().store(MemFlags::new(), value, frame.result, 0);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), state, frame.words, 0);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), value, frame.result, 0);
                 let status = builder.ins().iconst(types::I32, i64::from(STREAM_YIELDED));
                 builder.ins().return_(&[status]);
             }
@@ -566,7 +585,7 @@ fn define_body(
         }
     }
     builder.seal_all_blocks();
-    builder.finalize();
+    builder.finalize(target_config);
     Ok(())
 }
 
@@ -586,7 +605,7 @@ fn emit_location(
         data.define(bytes.into_boxed_slice());
         module.define_data(id, &data)?;
         let symbol = module.declare_data_in_func(id, builder.func);
-        Ok((builder.ins().global_value(types::I64, symbol), length))
+        Ok((builder.ins().symbol_value(types::I64, symbol), length))
     } else {
         let zero = builder.ins().iconst(types::I64, 0);
         Ok((zero, zero))

@@ -7,6 +7,7 @@ pub(super) fn define(
     user_main: FuncId,
     runtime: &RuntimeIds,
 ) -> BackendResult<()> {
+    let target_config = module.target_config();
     let entry_sig = status_signature(module, 0);
     let main = module.declare_function(symbol, Linkage::Export, &entry_sig)?;
     let mut context = module.make_context();
@@ -26,7 +27,9 @@ pub(super) fn define(
         let transfer =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let zero = builder.ins().iconst(types::I64, 0);
-        builder.ins().stack_store(zero, transfer, 0);
+        builder
+            .ins()
+            .stack_store(target_config.pointer_type(), zero, transfer, 0);
         let address = builder.ins().stack_addr(types::I64, transfer, 0);
         if let Some(start_clock) = start_clock {
             builder.ins().call(start_clock, &[]);
@@ -44,7 +47,7 @@ pub(super) fn define(
         };
         builder.ins().return_(&[status]);
         builder.seal_all_blocks();
-        builder.finalize();
+        builder.finalize(target_config);
     }
     module.define_function(main, &mut context)?;
     Ok(())
