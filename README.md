@@ -6,6 +6,8 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 
 ## ドキュメント
 
+- [XBN 0.1 初心者ガイド](docs/XBN-BEGINNER-GUIDE.md)
+
 #### 仕様
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md)
 - [組み込み関数・標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md)
