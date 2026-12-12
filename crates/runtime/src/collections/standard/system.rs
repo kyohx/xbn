@@ -60,7 +60,9 @@ pub(super) fn environment(op: Operation, args: Arguments<'_>) -> Result<Word, i3
                     .map(|value| value.into_string().map_err(|_| VALUE_ERROR))
                     .transpose()?
             };
-            Ok(optional(value.map(|value| managed(Object::Text(value)))))
+            Ok(optional(
+                value.map(|value| managed(Object::Text(value.into()))),
+            ))
         }
         Operation::EnvSet | Operation::EnvUnset => {
             let value = if op == Operation::EnvSet {
@@ -108,7 +110,7 @@ fn run(args: Arguments<'_>) -> Result<Word, i32> {
         let Object::Text(text) = &*value else {
             unreachable!()
         };
-        command.arg(text);
+        command.arg(text.as_str());
     }
     let data = (args.0.len() == 3).then(|| args.bytes(2));
     let mut child = command

@@ -109,6 +109,7 @@ impl Arguments<'_> {
 }
 
 fn text(value: impl Into<String>) -> Word {
+    let value: String = value.into();
     object(Object::Text(value.into()))
 }
 
@@ -126,7 +127,9 @@ fn optional(value: Option<Value>) -> Word {
 
 fn strings(values: Vec<String>) -> Word {
     let len = values.len();
-    let values = values.into_iter().map(|value| managed(Object::Text(value)));
+    let values = values
+        .into_iter()
+        .map(|value| managed(Object::Text(value.into())));
     Array::from_elements(values.collect(), vec![len], 1)
 }
 
@@ -161,7 +164,7 @@ fn path(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
             path.extension()
                 .and_then(|ext| ext.to_str())
                 .filter(|ext| !ext.is_empty())
-                .map(|ext| managed(Object::Text(ext.to_owned()))),
+                .map(|ext| managed(Object::Text(ext.into()))),
         ),
         Operation::PathIsAbsolute => Word::from(path.is_absolute()),
         _ => return Err(VALUE_ERROR),
@@ -199,6 +202,6 @@ fn console(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     Ok(if op == Operation::Input {
         text(line)
     } else {
-        optional(Some(managed(Object::Text(line))))
+        optional(Some(managed(Object::Text(line.into()))))
     })
 }

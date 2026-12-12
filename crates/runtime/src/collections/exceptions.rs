@@ -25,7 +25,7 @@ pub(super) unsafe fn construct(args: &[Word]) -> Result<Word, i32> {
     let Object::Text(message) = &*message else {
         return Err(VALUE_ERROR);
     };
-    Ok(exception_value(kind, message.clone()))
+    Ok(exception_value(kind, message.as_str().to_owned()))
 }
 
 pub(super) fn exception_value(kind: ExceptionKind, message: String) -> Word {

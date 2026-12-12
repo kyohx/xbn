@@ -143,7 +143,7 @@ impl<'a> Layout<'a> {
                 let Object::Text(text) = &*data else {
                     return Err(VALUE_ERROR);
                 };
-                write!(out, "{text:?}").map_err(|_| VALUE_ERROR)?;
+                write!(out, "{:?}", text.as_str()).map_err(|_| VALUE_ERROR)?;
             }
             Self::Scalar(tag) => unsafe { print_value(out, *tag, word)? },
             Self::Optional(_) if word == 0 => out.extend_from_slice(b"null"),

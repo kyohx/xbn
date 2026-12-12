@@ -142,7 +142,9 @@ fn into_record(response: http::Response<ureq::Body>) -> Result<Word, i32> {
                 .iter()
                 .map(|value| {
                     managed(Object::Text(
-                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                        String::from_utf8_lossy(value.as_bytes())
+                            .into_owned()
+                            .into(),
                     ))
                 })
                 .collect::<Vec<_>>();

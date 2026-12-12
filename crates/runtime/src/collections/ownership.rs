@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn owned_words_transfer_shares_and_borrowed_words_acquire_them() {
-        let handle = Handle::new(Object::Text(String::from("owned")));
+        let handle = Handle::new(Object::Text("owned".into()));
         let raw = handle.borrowed_word() as Raw;
         let observer = ManuallyDrop::new(unsafe { Rc::from_raw(raw) });
         let weak = Rc::downgrade(&observer);
