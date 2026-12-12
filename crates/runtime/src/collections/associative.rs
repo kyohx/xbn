@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, RandomState};
 use xb_abi::KEY_ERROR;
 
 // Keep small containers allocation-free apart from their ordered storage.
-const LINEAR_LIMIT: usize = 16;
+const LINEAR_LIMIT: usize = 128;
 
 #[derive(Clone)]
 struct Index {
@@ -149,6 +149,7 @@ impl Index {
 
 // Reserve before publishing the position so an allocation error leaves the
 // ordered storage and the index consistent.
+#[inline]
 fn push<T: Entry>(
     entries: &mut Vec<T>,
     index: &mut Option<Box<Index>>,
@@ -402,7 +403,7 @@ mod tests {
         let mut seed = 42_u32;
         for step in 0..4096 {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let k = Word::from((seed >> 16) % 97);
+            let k = Word::from((seed >> 16) % 397);
             if seed & 1 == 0 {
                 unsafe { dict.remove(k) };
                 model.retain(|&(n, _)| n != k);
