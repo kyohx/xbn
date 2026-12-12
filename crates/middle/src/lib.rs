@@ -523,7 +523,7 @@ impl Builder {
                     let replacement = if let Some(operator) = operator {
                         self.compound_value(Operation::Get, args.clone(), value, *operator)
                     } else if bytes && let Some(value) = byte_literal(value) {
-                        // A range-checked literal cannot change the buffer or raise an error.
+                        // Evaluating the literal RHS cannot change the buffer or raise an error.
                         // BytesSet still checks the index before it writes.
                         self.integer(value)
                     } else {
