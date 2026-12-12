@@ -26,6 +26,9 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 - [処理系実装設計書 v0.1](docs/XBN-DESIGN-0-1.md)
 - [v0.2 の設計案](docs/XBN-DESIGN-0-2.md)
 
+#### その他
+- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
+
 ## CLI の使い方
 
 コマンド例とオプションは [CLI ガイド](docs/CLI.md)、コンパイラの用意と PATH の設定は [ビルド手順](docs/BUILD.md)を参照してください。

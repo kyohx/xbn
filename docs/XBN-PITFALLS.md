@@ -1,0 +1,125 @@
+# XBNでつまずきやすい点
+
+Python や JavaScript などでコードを書いたことがある人向けに、XBN で間違えやすい点を紹介します。各コード例は単独で試せます。
+
+## 例を実行する
+
+コンパイラの準備は [ビルド手順](BUILD.md)を参照してください。試したいコードを `example.xbn` に保存して実行します。
+
+```sh
+xbn run example.xbn
+```
+
+型エラーの例は `xbn check example.xbn` で診断を確認できます。
+
+## `if` の条件は真偽値にする
+
+Python の `if n:` は整数の `0` を偽、それ以外を真とみなします。XBN は整数を真偽値に変換しません。
+
+```basic
+func main()
+    let n = 3
+    if n then
+        print(n)
+    endif
+endfunc
+```
+
+診断は、条件に必要な型が `bool` で、実際の型が `int` だと示します。ゼロ以外を選ぶなら `n != 0` と書きます。
+
+```basic
+func main()
+    let n = 3
+    if n != 0 then
+        print(n)
+    endif
+endfunc
+```
+
+```text
+3
+```
+
+## `/` と `//` を使い分ける
+
+XBN の `/` は整数同士でも浮動小数点数を返します。`//` は整数の商をゼロ方向に丸めます。Python の `-7 // 3` は `-3` ですが、XBN では `-2` です。
+
+```basic
+func main()
+    print(5 / 2)
+    print(-7 // 3)
+endfunc
+```
+
+```text
+2.5
+-2
+```
+
+## 行コメントは `'` で始める
+
+JavaScript の `//` は行コメントですが、XBN では整数除算です。コメントを書きたいときは `'` を使います。
+
+```basic
+func main()
+    print(7 // 3) ' 整数の商を表示する
+endfunc
+```
+
+```text
+2
+```
+
+## `for ... to` は終端を含む
+
+Python の `range(1, 3)` は `3` を含みません。XBN の `for i = 1 to 3` は `3` まで反復します。
+
+```basic
+func main()
+    for i = 1 to 3
+        print(i)
+    next
+endfunc
+```
+
+```text
+1
+2
+3
+```
+
+## 構造体をコピーしても配列は共有する
+
+Python の `b = a` は同じオブジェクトに別の名前を付けます。XBN の構造体は代入でフィールドをコピーします。ただし、配列フィールドが指す配列は共有したままです。
+
+次の例では、`b.count` を変更しても `a.count` は変わりません。一方、`b.items[0]` の変更は `a.items[0]` にも反映されます。
+
+```basic
+struct Box
+    count: int
+    items: int[]
+endstruct
+
+func main()
+    let a = Box(1, [10, 20])
+    let b = a
+    b.count = 2
+    b.items[0] = 99
+    print(a.count, b.count)
+    print(a.items[0], b.items[0])
+
+    b.items = copy(a.items)
+    b.items[0] = 42
+    print(a.items[0], b.items[0])
+endfunc
+```
+
+```text
+1 2
+99 99
+99 42
+```
+
+この例のように一次元の数値配列を別々に更新したいときは `copy()` で複製します。`copy()` は浅いコピーです。入れ子の配列では外側だけを複製し、内側は共有します。
+
+構文や型の詳細は [言語仕様](XBN-LANGUAGE-SPEC.md)を参照してください。

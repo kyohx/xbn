@@ -19,6 +19,7 @@ CLI の処理は [`crates/xbn/src/main.rs`](crates/xbn/src/main.rs) からたど
 
 ## 仕様の参照先
 
+- XBN のコードを書く前に、[XBNでつまずきやすい点](docs/XBN-PITFALLS.md)を読んでください。
 - 構文、型、評価順序は [言語仕様](docs/XBN-LANGUAGE-SPEC.md)を参照してください。
 - 標準関数は [標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md)、例外型と発生条件は [例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)を参照してください。
 - CLI の引数と動作は [CLI ガイド](docs/CLI.md)を参照してください。
