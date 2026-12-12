@@ -205,6 +205,54 @@ pub unsafe extern "C" fn xb_release(value: Word) {
     unsafe { ownership::release(value) };
 }
 
+fn read_byte(bytes: &[u8], index: Word) -> Result<Word, i32> {
+    let index = checked_index(index, bytes.len())?;
+    Ok(Word::from(bytes[index]))
+}
+
+fn write_byte(bytes: &mut [u8], index: Word, value: Word) -> Result<(), i32> {
+    let index = checked_index(index, bytes.len())?;
+    bytes[index] = byte(value)?;
+    Ok(())
+}
+
+/// The receiver must be an owned live reference. The result slot must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_bytes_get(receiver: Word, index: Word, result: *mut Word) -> i32 {
+    if receiver == 0 {
+        return VALUE_ERROR;
+    }
+    let receiver = unsafe { object_at(&receiver) }.borrow();
+    let Object::Bytes(bytes) = &*receiver else {
+        return VALUE_ERROR;
+    };
+    match read_byte(bytes, index) {
+        Ok(value) => {
+            unsafe { result.write(value) };
+            0
+        }
+        Err(status) => status,
+    }
+}
+
+/// The receiver must be an owned live reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_bytes_set(receiver: Word, value: Word, index: Word) -> i32 {
+    if receiver == 0 {
+        return VALUE_ERROR;
+    }
+    let receiver = unsafe { object_at(&receiver) };
+    match Object::edit_container(receiver, |object| {
+        let Object::Bytes(bytes) = object else {
+            return Err(VALUE_ERROR);
+        };
+        write_byte(bytes, index, value)
+    }) {
+        Ok(_) => 0,
+        Err(status) => status,
+    }
+}
+
 /// Called only by compiled code with type-checked argument words and a result slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xb_collection_op(
@@ -371,7 +419,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
                     }
                     .into_word())
                 }
-                Object::Bytes(bytes) => Ok(Word::from(bytes[checked_index(args[1], bytes.len())?])),
+                Object::Bytes(bytes) => read_byte(bytes, args[1]),
                 _ => Err(VALUE_ERROR),
             }
         }
@@ -412,10 +460,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
                     array.elements[index] =
                         unsafe { Value::copy_from(args[1], array.managed_elements) };
                 }
-                Object::Bytes(bytes) => {
-                    let index = checked_index(args[2], bytes.len())?;
-                    bytes[index] = byte(args[1])?;
-                }
+                Object::Bytes(bytes) => write_byte(bytes, args[2], args[1])?,
                 _ => return Err(VALUE_ERROR),
             }
             Ok(())

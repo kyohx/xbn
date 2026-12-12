@@ -175,6 +175,8 @@ operations! {
     StreamClose,
     IsClosed,
     Copy,
+    BytesGet,
+    BytesSet,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -284,6 +286,8 @@ impl Operation {
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
             StreamBegin | StreamNext | StreamClose => "xb_stream_op",
+            BytesGet => "xb_bytes_get",
+            BytesSet => "xb_bytes_set",
             _ => "xb_collection_op",
         }
     }
