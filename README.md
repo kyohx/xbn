@@ -16,7 +16,6 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 
 #### XBNサンプルソースコード
 - [サンプル一覧と実行方法](examples/README.md)
-- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
 
 #### 構文ハイライト
 - [VS Code 向けの構文ハイライト](tools/vscode-xbn/README.md)
@@ -26,6 +25,9 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 #### 設計書
 - [処理系実装設計書 v0.1](docs/XBN-DESIGN-0-1.md)
 - [v0.2 の設計案](docs/XBN-DESIGN-0-2.md)
+
+#### その他
+- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
 
 ## CLI の使い方
 
