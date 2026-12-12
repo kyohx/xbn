@@ -1,9 +1,21 @@
 use super::*;
+use hashbrown::HashTable;
+use std::hash::{BuildHasher, RandomState};
 use xb_abi::KEY_ERROR;
+
+// Keep small containers allocation-free apart from their ordered storage.
+const LINEAR_LIMIT: usize = 128;
+
+#[derive(Clone)]
+struct Index {
+    hashes: RandomState,
+    positions: HashTable<usize>,
+}
 
 #[derive(Clone)]
 pub(super) struct Dict {
-    pub(super) entries: Vec<(Value, Value)>,
+    entries: Vec<(Value, Value)>,
+    index: Option<Box<Index>>,
     key_ref: Word,
     value_ref: Word,
 }
@@ -11,39 +23,234 @@ pub(super) struct Dict {
 #[derive(Clone)]
 pub(super) struct Set {
     pub(super) items: Vec<Value>,
+    index: Option<Box<Index>>,
     key_ref: Word,
 }
 
-pub(super) fn equal(lhs: &Value, rhs: &Value) -> bool {
-    match (lhs, rhs) {
-        (Value::Word(a), Value::Word(b)) => a == b,
-        (Value::Ref(a), Value::Ref(b)) => {
-            let a = a.borrow();
-            let b = b.borrow();
-            matches!((&*a, &*b), (Object::Text(a), Object::Text(b)) if a == b)
+// Keys are either immediate words or immutable text. Borrow the caller's
+// reference for the duration of the operation, including collision checks.
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    Word(Word),
+    Text(&'a RefCell<Object>),
+}
+
+// Only immediate words and text can be inserted as keys.
+unsafe fn own_key(word: Word, kind: Word) -> Value {
+    if kind == 0 {
+        Value::Word(word)
+    } else {
+        Value::Ref(unsafe { Handle::acquire(word) }.expect("a key is nonnull"))
+    }
+}
+
+impl<'a> Key<'a> {
+    unsafe fn from_arg(word: &'a Word, kind: Word) -> Self {
+        if kind == 0 {
+            Self::Word(*word)
+        } else {
+            Self::Text(unsafe { object_at(word) })
         }
+    }
+
+    fn hash(self, hashes: &RandomState) -> u64 {
+        match self {
+            Self::Word(word) => hashes.hash_one(word),
+            Self::Text(text) => {
+                let text = text.borrow();
+                let Object::Text(text) = &*text else {
+                    unreachable!()
+                };
+                hashes.hash_one(text)
+            }
+        }
+    }
+
+    fn matches(self, other: &Value) -> bool {
+        match (self, other) {
+            (Self::Word(a), Value::Word(b)) => a == *b,
+            (Self::Text(a), Value::Ref(b)) => {
+                matches!((&*a.borrow(), &*b.borrow()), (Object::Text(a), Object::Text(b)) if a == b)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn key(value: &Value) -> Key<'_> {
+    match value {
+        Value::Word(word) => Key::Word(*word),
+        Value::Ref(text) => Key::Text(text),
+        _ => unreachable!("only words and strings can be keys"),
+    }
+}
+
+pub(super) fn equal(lhs: &Value, rhs: &Value) -> bool {
+    match lhs {
+        Value::Word(_) | Value::Ref(_) => key(lhs).matches(rhs),
         _ => false,
     }
 }
 
+trait Entry {
+    fn stored_key(&self) -> &Value;
+    fn key(&self) -> Key<'_> {
+        key(self.stored_key())
+    }
+}
+impl Entry for Value {
+    fn stored_key(&self) -> &Value {
+        self
+    }
+}
+impl Entry for (Value, Value) {
+    fn stored_key(&self) -> &Value {
+        &self.0
+    }
+}
+
+#[inline]
+fn find(entries: &[impl Entry], index: Option<&Index>, needle: Key<'_>) -> Option<usize> {
+    let matches = |i: usize| needle.matches(entries[i].stored_key());
+    if let Some(index) = index {
+        // A hit at the front needs neither hashing nor a table probe.
+        if !entries.is_empty() && matches(0) {
+            return Some(0);
+        }
+        return index
+            .positions
+            .find(needle.hash(&index.hashes), |&i| matches(i))
+            .copied();
+    }
+    match needle {
+        Key::Word(n) => entries
+            .iter()
+            .position(|e| matches!(e.stored_key(), Value::Word(v) if *v == n)),
+        Key::Text(_) => entries.iter().position(|e| needle.matches(e.stored_key())),
+    }
+}
+
+impl Index {
+    // The slice is dense both at promotion and after compaction.
+    fn rebuild(&mut self, entries: &[impl Entry]) {
+        self.positions.clear();
+        for (i, entry) in entries.iter().enumerate() {
+            self.positions
+                .insert_unique(entry.key().hash(&self.hashes), i, |&j| {
+                    entries[j].key().hash(&self.hashes)
+                });
+        }
+    }
+
+    fn build(entries: &[impl Entry]) -> Result<Box<Self>, i32> {
+        let mut index = Box::new(Self {
+            hashes: RandomState::new(),
+            positions: HashTable::new(),
+        });
+        index
+            .positions
+            .try_reserve(entries.len(), |_| unreachable!())
+            .map_err(|_| SIZE_OVERFLOW)?;
+        index.rebuild(entries);
+        Ok(index)
+    }
+}
+
+// Reserve before publishing the position so an allocation error leaves the
+// ordered storage and the index consistent.
+#[inline]
+fn push<T: Entry>(
+    entries: &mut Vec<T>,
+    index: &mut Option<Box<Index>>,
+    item: T,
+) -> Result<(), i32> {
+    entries.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+    if entries.len() >= LINEAR_LIMIT || index.is_some() {
+        index_item(entries, index, &item)?;
+    }
+    entries.push(item);
+    Ok(())
+}
+
+// Keep hashing and rehashing off the small-container insertion path.
+#[inline(never)]
+fn index_item<T: Entry>(
+    entries: &[T],
+    index: &mut Option<Box<Index>>,
+    item: &T,
+) -> Result<(), i32> {
+    if index.is_none() {
+        *index = Some(Index::build(entries)?);
+    }
+    if let Some(index) = index {
+        let rehash = |&i: &usize| entries[i].key().hash(&index.hashes);
+        index
+            .positions
+            .try_reserve(1, rehash)
+            .map_err(|_| SIZE_OVERFLOW)?;
+        index
+            .positions
+            .insert_unique(item.key().hash(&index.hashes), entries.len(), rehash);
+    }
+    Ok(())
+}
+
+// Limit speculative capacity when a literal repeats the same key.
+fn literal<T>(count: usize) -> Result<Vec<T>, i32> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    items
+        .try_reserve_exact(count.min(64))
+        .map_err(|_| SIZE_OVERFLOW)?;
+    Ok(items)
+}
+
 impl Dict {
     pub(super) fn strings(entries: Vec<(Value, Value)>) -> Self {
+        let index = if entries.len() > LINEAR_LIMIT {
+            Index::build(&entries).ok()
+        } else {
+            None
+        };
         Self {
             entries,
+            index,
             key_ref: 1,
             value_ref: 1,
         }
     }
 
-    fn find(&self, key: &Value) -> Option<usize> {
+    pub(super) fn len(&self) -> usize {
+        self.index
+            .as_ref()
+            .map_or(self.entries.len(), |index| index.positions.len())
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
         self.entries
             .iter()
-            .position(|(candidate, _)| equal(candidate, key))
+            .filter(|(k, _)| !matches!(k, Value::Nullable(None)))
+    }
+
+    pub(super) fn slot(&self, index: usize) -> Option<&Value> {
+        self.entries
+            .get(index / 2)
+            .map(|(key, value)| if index % 2 == 0 { key } else { value })
+    }
+
+    #[inline]
+    unsafe fn find(&self, word: Word) -> Option<usize> {
+        find(&self.entries, self.index.as_deref(), unsafe {
+            Key::from_arg(&word, self.key_ref)
+        })
     }
 
     pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut dict = Self {
-            entries: Vec::new(),
+            entries: literal((args.len() - 2) / 2)?,
+            index: None,
             key_ref: args[0],
             value_ref: args[1],
         };
@@ -54,15 +261,13 @@ impl Dict {
     }
 
     pub(super) unsafe fn get(&self, key: Word, alias: bool) -> Result<Word, i32> {
-        let key = unsafe { Value::copy_from(key, self.key_ref) };
-        let index = self.find(&key).ok_or(KEY_ERROR)?;
+        let index = unsafe { self.find(key) }.ok_or(KEY_ERROR)?;
         let value = &self.entries[index].1;
         Ok(if alias { value.alias() } else { value.clone() }.into_word())
     }
 
     pub(super) unsafe fn get_optional(&self, key: Word) -> Word {
-        let key = unsafe { Value::copy_from(key, self.key_ref) };
-        let Some(index) = self.find(&key) else {
+        let Some(index) = (unsafe { self.find(key) }) else {
             return 0;
         };
         let value = self.entries[index].1.clone();
@@ -73,57 +278,73 @@ impl Dict {
         }
     }
 
+    #[inline]
     pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<(), i32> {
-        let key = unsafe { Value::copy_from(key, self.key_ref) };
         let value = unsafe { Value::copy_from(value, self.value_ref) };
-        if let Some(index) = self.find(&key) {
+        if let Some(index) = unsafe { self.find(key) } {
             self.entries[index].1 = value;
+            Ok(())
         } else {
-            self.entries.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
-            self.entries.push((key, value));
+            let key = unsafe { own_key(key, self.key_ref) };
+            push(&mut self.entries, &mut self.index, (key, value))
         }
-        Ok(())
     }
 
     pub(super) unsafe fn contains(&self, key: Word) -> Word {
-        let key = unsafe { Value::copy_from(key, self.key_ref) };
-        Word::from(self.find(&key).is_some())
+        Word::from(unsafe { self.find(key) }.is_some())
     }
 
-    pub(super) unsafe fn remove(&mut self, key: Word) {
-        let key = unsafe { Value::copy_from(key, self.key_ref) };
-        if let Some(index) = self.find(&key) {
-            self.entries.remove(index);
+    pub(super) unsafe fn remove(&mut self, word: Word) {
+        let needle = unsafe { Key::from_arg(&word, self.key_ref) };
+        let Some(index) = &mut self.index else {
+            if let Some(i) = find(&self.entries, None, needle) {
+                self.entries.remove(i);
+            }
+            return;
+        };
+        let Ok(entry) = index
+            .positions
+            .find_entry(needle.hash(&index.hashes), |&i| {
+                needle.matches(self.entries[i].stored_key())
+            })
+        else {
+            return;
+        };
+        let (i, _) = entry.remove();
+        // Nullable keys are impossible. Clear both slots immediately to release
+        // their owners and keep physical slot traversal valid across holes.
+        self.entries[i] = (Value::Nullable(None), Value::Word(0));
+        if index.positions.len() <= self.entries.len() / 2 {
+            self.entries
+                .retain(|(k, _)| !matches!(k, Value::Nullable(None)));
+            if self.entries.len() <= LINEAR_LIMIT {
+                self.index = None;
+            } else {
+                index.rebuild(&self.entries);
+            }
         }
     }
 
     pub(super) fn snapshot(&self, keys: bool) -> Word {
-        let selected = self
-            .entries
-            .iter()
-            .map(|(key, value)| if keys { key } else { value })
-            .cloned()
-            .collect();
+        let mut selected = Vec::with_capacity(self.len());
+        selected.extend(
+            self.iter()
+                .map(|(key, value)| if keys { key } else { value })
+                .cloned(),
+        );
         Array::from_elements(
             selected,
-            vec![self.entries.len()],
+            vec![self.len()],
             if keys { self.key_ref } else { self.value_ref },
         )
     }
 }
 
 impl Set {
-    fn insert(&mut self, value: Value) -> Result<(), i32> {
-        if !self.items.iter().any(|item| equal(item, &value)) {
-            self.items.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
-            self.items.push(value);
-        }
-        Ok(())
-    }
-
     pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut set = Self {
-            items: Vec::new(),
+            items: literal(args.len() - 1)?,
+            index: None,
             key_ref: args[0],
         };
         for &value in &args[1..] {
@@ -132,32 +353,45 @@ impl Set {
         Ok(object(Object::Set(set)))
     }
 
+    #[inline]
+    fn has(&self, needle: Key<'_>) -> bool {
+        find(&self.items, self.index.as_deref(), needle).is_some()
+    }
+
+    #[inline]
     pub(super) unsafe fn add(&mut self, value: Word) -> Result<(), i32> {
-        self.insert(unsafe { Value::copy_from(value, self.key_ref) })
+        if !self.has(unsafe { Key::from_arg(&value, self.key_ref) }) {
+            let item = unsafe { own_key(value, self.key_ref) };
+            push(&mut self.items, &mut self.index, item)?;
+        }
+        Ok(())
     }
 
     pub(super) unsafe fn contains(&self, value: Word) -> Word {
-        let value = unsafe { Value::copy_from(value, self.key_ref) };
-        Word::from(self.items.iter().any(|item| equal(item, &value)))
+        Word::from(self.has(unsafe { Key::from_arg(&value, self.key_ref) }))
     }
 
     pub(super) fn combine(&self, other: &Self, union: bool) -> Result<Word, i32> {
-        let items = if union {
-            self.items.clone()
+        let mut result = if union {
+            self.clone()
         } else {
-            self.items
-                .iter()
-                .filter(|value| other.items.iter().any(|item| equal(item, value)))
-                .cloned()
-                .collect()
-        };
-        let mut result = Self {
-            items,
-            key_ref: self.key_ref,
+            Self {
+                items: Vec::new(),
+                index: None,
+                key_ref: self.key_ref,
+            }
         };
         if union {
-            for other in &other.items {
-                result.insert(other.clone())?;
+            for item in &other.items {
+                if !result.has(item.key()) {
+                    push(&mut result.items, &mut result.index, item.clone())?;
+                }
+            }
+        } else {
+            for item in &self.items {
+                if other.has(item.key()) {
+                    push(&mut result.items, &mut result.index, item.clone())?;
+                }
             }
         }
         Ok(object(Object::Set(result)))
@@ -165,5 +399,58 @@ impl Set {
 
     pub(super) fn snapshot(&self) -> Word {
         Array::from_elements(self.items.clone(), vec![self.items.len()], self.key_ref)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_hash_still_requires_an_equal_key() {
+        let items = [Value::Word(1), Value::Word(2), Value::Word(3)];
+        let mut index = Index::build(&items).unwrap();
+        let hash = Key::Word(4).hash(&index.hashes);
+        index.positions.clear();
+        for i in 0..items.len() {
+            index.positions.insert_unique(hash, i, |_| hash);
+        }
+        assert_eq!(find(&items, Some(&index), Key::Word(4)), None);
+    }
+
+    #[test]
+    fn repeated_removal_and_reinsertion_match_ordered_linear_storage() {
+        let mut dict = Dict {
+            entries: Vec::new(),
+            index: None,
+            key_ref: 0,
+            value_ref: 0,
+        };
+        let mut model = Vec::new();
+        let mut seed = 42_u32;
+        for step in 0..4096 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let k = Word::from((seed >> 16) % 397);
+            if seed & 1 == 0 {
+                unsafe { dict.remove(k) };
+                model.retain(|&(n, _)| n != k);
+            } else {
+                unsafe { dict.set(k, step) }.unwrap();
+                if let Some((_, v)) = model.iter_mut().find(|(n, _)| *n == k) {
+                    *v = step;
+                } else {
+                    model.push((k, step));
+                }
+            }
+            assert_eq!(dict.len(), model.len());
+            assert!(
+                dict.iter()
+                    .map(|(k, v)| (k.borrowed_word(), v.borrowed_word()))
+                    .eq(model.iter().copied())
+            );
+            for &(key, value) in &model {
+                assert_eq!(unsafe { dict.get(key, false) }, Ok(value));
+            }
+        }
     }
 }

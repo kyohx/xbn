@@ -268,7 +268,10 @@ fn external_linker(
     executable: &Path,
 ) -> Result<(&'static str, Command), String> {
     let native_libraries = match env::consts::OS {
+        // Match the bundled Linux linker: a static archive member can
+        // contain many runtime entry points that the program never calls.
         "linux" => &[
+            "-Wl,--gc-sections",
             "-lgcc_s",
             "-lutil",
             "-lrt",
@@ -342,4 +345,16 @@ pub(super) fn check_link_result(output: std::process::Output) -> Result<(), Stri
         ));
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_external_link_discards_unused_runtime_sections() {
+    let (_, command) = external_linker(
+        Path::new("program.o"),
+        Path::new("libxb_runtime.a"),
+        Path::new("program"),
+    )
+    .unwrap();
+    assert!(command.get_args().any(|arg| arg == "-Wl,--gc-sections"));
 }

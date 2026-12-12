@@ -1431,6 +1431,7 @@ name = "xb-runtime"
 version = "0.1.37"
 dependencies = [
  "chrono",
+ "hashbrown 0.17.2",
  "regex",
  "serde_json",
  "ureq",

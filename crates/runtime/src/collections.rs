@@ -61,10 +61,7 @@ impl Object {
     fn value_at(&self, index: usize) -> Option<&Value> {
         match self {
             Self::Array(array) => array.elements.get(index),
-            Self::Dict(dict) => dict
-                .entries
-                .get(index / 2)
-                .map(|(key, value)| if index % 2 == 0 { key } else { value }),
+            Self::Dict(dict) => dict.slot(index),
             Self::Set(set) => set.items.get(index),
             Self::Record(fields) => fields.get(index),
             Self::Optional(value) if index == 0 => Some(value),
@@ -545,7 +542,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             Object::Array(array) => array.elements.len(),
             Object::Bytes(bytes) => bytes.len(),
             Object::Text(text) => text.len(),
-            Object::Dict(dict) => dict.entries.len(),
+            Object::Dict(dict) => dict.len(),
             Object::Set(set) => set.items.len(),
             _ => {
                 return Err(VALUE_ERROR);
