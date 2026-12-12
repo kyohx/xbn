@@ -1,0 +1,8 @@
+' 左右の添字が範囲外の場合は、左辺の発生位置を報告する。
+func main()
+    let dst = [10]
+    let src = [20]
+    let i = len(dst)
+    let j = len(src)
+    dst[i] = src[j]
+endfunc

@@ -44,6 +44,9 @@ first
 OUTPUT
 
 check_runtime_failure "$fixtures/m7/shrunk-index.xbn" '実行時エラー: IndexError: 添字が範囲外です'
+index_order_fixture="$fixtures/m7/array-index-error-order.xbn"
+check_runtime_failure "$index_order_fixture" '実行時エラー: IndexError: 添字が範囲外です'
+grep -Fqx "  発生位置: $index_order_fixture:7:5" "$workdir/stderr"
 check_runtime_failure "$fixtures/m7/bounds.xbn" '実行時エラー: IndexError: 添字が範囲外です'
 check_runtime_failure "$fixtures/m7/array-overflow.xbn" '実行時エラー: OverflowError: 格納サイズが範囲外です'
 check_runtime_failure "$fixtures/m7/byte-range.xbn" '実行時エラー: ValueError: 値が範囲外です'

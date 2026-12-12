@@ -794,9 +794,8 @@ endfunc
     #[test]
     fn emits_fixed_argument_calls_for_rank_one_arrays() {
         let source = r#"
-func access(values: str[], index: int, next_index: int, replacement: str)
+func access(values: str[], index: int, next_index: int)
     values[index] = values[next_index]
-    values[next_index] = replacement
 endfunc
 
 func main()
@@ -818,6 +817,34 @@ endfunc
             !file.symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
         );
+    }
+
+    #[test]
+    fn writes_rank_one_array_from_local_without_precheck() {
+        let source = r#"
+func replace(values: str[], index: int, replacement: str)
+    values[index] = replacement
+endfunc
+
+func main()
+endfunc
+"#;
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+
+        assert!(file.symbols().any(|symbol| {
+            symbol.is_undefined() && symbol_name(symbol.name().ok(), "xb_array_set")
+        }));
+        for name in ["xb_array_check_index", "xb_collection_op"] {
+            assert!(
+                !file
+                    .symbols()
+                    .any(|symbol| symbol_name(symbol.name().ok(), name)),
+                "unexpected call to {name}"
+            );
+        }
     }
 
     fn test_program(source: &str) -> MirProgram {
