@@ -177,6 +177,9 @@ operations! {
     Copy,
     BytesGet,
     BytesSet,
+    ArrayGet,
+    ArrayCheckIndex,
+    ArraySet,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -288,6 +291,9 @@ impl Operation {
             StreamBegin | StreamNext | StreamClose => "xb_stream_op",
             BytesGet => "xb_bytes_get",
             BytesSet => "xb_bytes_set",
+            ArrayGet => "xb_array_get",
+            ArrayCheckIndex => "xb_array_check_index",
+            ArraySet => "xb_array_set",
             _ => "xb_collection_op",
         }
     }
