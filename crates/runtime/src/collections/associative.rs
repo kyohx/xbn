@@ -35,6 +35,15 @@ enum Key<'a> {
     Text(&'a RefCell<Object>),
 }
 
+// Only immediate words and text can be inserted as keys.
+unsafe fn own_key(word: Word, kind: Word) -> Value {
+    if kind == 0 {
+        Value::Word(word)
+    } else {
+        Value::Ref(unsafe { Handle::acquire(word) }.expect("a key is nonnull"))
+    }
+}
+
 impl<'a> Key<'a> {
     unsafe fn from_arg(word: &'a Word, kind: Word) -> Self {
         if kind == 0 {
@@ -155,13 +164,22 @@ fn push<T: Entry>(
     index: &mut Option<Box<Index>>,
     item: T,
 ) -> Result<(), i32> {
-    // Grow from an empty literal in one allocation for small batches.
-    // Nonempty literals already reserved space for their arguments.
-    if entries.len() == entries.capacity() {
-        let additional = if entries.is_empty() { 8 } else { 1 };
-        entries.try_reserve(additional).map_err(|_| SIZE_OVERFLOW)?;
+    entries.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+    if entries.len() >= LINEAR_LIMIT || index.is_some() {
+        index_item(entries, index, &item)?;
     }
-    if index.is_none() && entries.len() >= LINEAR_LIMIT {
+    entries.push(item);
+    Ok(())
+}
+
+// Keep hashing and rehashing off the small-container insertion path.
+#[inline(never)]
+fn index_item<T: Entry>(
+    entries: &[T],
+    index: &mut Option<Box<Index>>,
+    item: &T,
+) -> Result<(), i32> {
+    if index.is_none() {
         *index = Some(Index::build(entries)?);
     }
     if let Some(index) = index {
@@ -174,12 +192,14 @@ fn push<T: Entry>(
             .positions
             .insert_unique(item.key().hash(&index.hashes), entries.len(), rehash);
     }
-    entries.push(item);
     Ok(())
 }
 
 // Limit speculative capacity when a literal repeats the same key.
 fn literal<T>(count: usize) -> Result<Vec<T>, i32> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
     let mut items = Vec::new();
     items
         .try_reserve_exact(count.min(64))
@@ -258,13 +278,14 @@ impl Dict {
         }
     }
 
+    #[inline]
     pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<(), i32> {
         let value = unsafe { Value::copy_from(value, self.value_ref) };
         if let Some(index) = unsafe { self.find(key) } {
             self.entries[index].1 = value;
             Ok(())
         } else {
-            let key = unsafe { Value::copy_from(key, self.key_ref) };
+            let key = unsafe { own_key(key, self.key_ref) };
             push(&mut self.entries, &mut self.index, (key, value))
         }
     }
@@ -337,9 +358,10 @@ impl Set {
         find(&self.items, self.index.as_deref(), needle).is_some()
     }
 
+    #[inline]
     pub(super) unsafe fn add(&mut self, value: Word) -> Result<(), i32> {
         if !self.has(unsafe { Key::from_arg(&value, self.key_ref) }) {
-            let item = unsafe { Value::copy_from(value, self.key_ref) };
+            let item = unsafe { own_key(value, self.key_ref) };
             push(&mut self.items, &mut self.index, item)?;
         }
         Ok(())
