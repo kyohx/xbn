@@ -1,0 +1,87 @@
+import test
+
+let evaluations = 0
+let original = [10]
+
+func receiver(data: int[]) -> int[]
+    evaluations = evaluations * 10 + 1
+    return data
+endfunc
+
+func index(value: int) -> int
+    evaluations = evaluations * 10 + 2
+    return value
+endfunc
+
+func rhs() -> int
+    evaluations = evaluations * 10 + 3
+    return 17
+endfunc
+
+func shrink(data: int[]) -> int
+    remove_at(data, 0)
+    return 99
+endfunc
+
+func rebind() -> int
+    original = [100]
+    return 110
+endfunc
+
+func test_array_index()
+    let data = [1, 2]
+    let shared = data
+    let zero = 0
+    data[zero] = shared[1]
+    test.assert_equal(shared[0], 2)
+
+    let rows = [[1], [2]]
+    let row = rows[0]
+    let row_alias = rows
+    row_alias[1] = row
+    rows[1][0] = 7
+    test.assert_equal(rows[0][0], 7)
+    let texts = ["first", "second"]
+    let text = texts[0]
+    let text_alias = texts
+    text_alias[1] = text
+    test.assert_equal(texts[1], "first")
+
+    for bad in [-1, len(data)]
+        try
+            let unused = data[bad]
+            test.assert(false, "読み取りの境界検査")
+        catch error: IndexError
+        endtry
+        try
+            data[bad] = 3
+            test.assert(false, "書き込みの境界検査")
+        catch error: IndexError
+        endtry
+        evaluations = 0
+        try
+            receiver(data)[index(bad)] = rhs()
+            test.assert(false, "右辺より先に境界を検査する")
+        catch error: IndexError
+            test.assert_equal(evaluations, 12)
+        endtry
+    next
+
+    evaluations = 0
+    receiver(data)[index(zero)] = rhs()
+    test.assert_equal(evaluations, 123)
+    test.assert_equal(shared[0], 17)
+
+    try
+        data[1] = shrink(shared)
+        test.assert(false, "右辺の評価後に書き込み先を検査する")
+    catch error: IndexError
+        test.assert_equal(len(shared), 1)
+        test.assert_equal(shared[0], 2)
+    endtry
+
+    let previous = original
+    original[zero] = rebind()
+    test.assert_equal(previous[0], 110)
+    test.assert_equal(original[0], 100)
+endfunc

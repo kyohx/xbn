@@ -168,6 +168,11 @@ impl Array {
         }))
     }
 
+    // The value must have the storage kind of this array's elements.
+    unsafe fn set(&mut self, index: usize, value: Word) {
+        self.elements[index] = unsafe { Value::copy_from(value, self.managed_elements) };
+    }
+
     fn index(&self, indices: &[Word]) -> Result<usize, i32> {
         if self.shape.len() == 1 {
             let [index] = indices else {
@@ -247,6 +252,53 @@ pub unsafe extern "C" fn xb_bytes_set(receiver: Word, value: Word, index: Word) 
             return Err(VALUE_ERROR);
         };
         write_byte(bytes, index, value)
+    }) {
+        Ok(_) => 0,
+        Err(status) => status,
+    }
+}
+
+/// The compiler supplies a live one-dimensional array and a writable result slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_array_get(receiver: Word, index: Word, result: *mut Word) -> i32 {
+    let receiver = unsafe { object_at(&receiver) }.borrow();
+    let Object::Array(array) = &*receiver else {
+        return VALUE_ERROR;
+    };
+    let Ok(index) = usize::try_from(index) else {
+        return INDEX_ERROR;
+    };
+    let Some(element) = array.elements.get(index) else {
+        return INDEX_ERROR;
+    };
+    unsafe { result.write(element.clone().into_word()) };
+    0
+}
+
+/// The compiler supplies a live one-dimensional array.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_array_check_index(receiver: Word, index: Word) -> i32 {
+    let receiver = unsafe { object_at(&receiver) }.borrow();
+    let Object::Array(array) = &*receiver else {
+        return VALUE_ERROR;
+    };
+    match checked_index(index, array.elements.len()) {
+        Ok(_) => 0,
+        Err(status) => status,
+    }
+}
+
+/// The compiler supplies a live one-dimensional array and a value of its element type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_array_set(receiver: Word, value: Word, index: Word) -> i32 {
+    let receiver = unsafe { object_at(&receiver) };
+    match Object::edit_container(receiver, |object| {
+        let Object::Array(array) = object else {
+            return Err(VALUE_ERROR);
+        };
+        let index = checked_index(index, array.elements.len())?;
+        unsafe { array.set(index, value) };
+        Ok(())
     }) {
         Ok(_) => 0,
         Err(status) => status,
@@ -457,8 +509,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
                 Object::Dict(dict) => unsafe { dict.set(args[2], args[1]) }?,
                 Object::Array(array) => {
                     let index = array.index(&args[2..])?;
-                    array.elements[index] =
-                        unsafe { Value::copy_from(args[1], array.managed_elements) };
+                    unsafe { array.set(index, args[1]) };
                 }
                 Object::Bytes(bytes) => write_byte(bytes, args[2], args[1])?,
                 _ => return Err(VALUE_ERROR),

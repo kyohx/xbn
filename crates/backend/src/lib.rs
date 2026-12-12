@@ -475,28 +475,30 @@ fn define_body(
                 arguments.push(transfer);
                 arguments.extend(args.iter().map(|&id| storage.read_value(&mut builder, id)));
                 let (call, result_slot) = match target {
-                    CallTarget::Runtime(op @ (Operation::BytesGet | Operation::BytesSet)) => {
+                    CallTarget::Runtime(
+                        op @ (Operation::BytesGet
+                        | Operation::BytesSet
+                        | Operation::ArrayGet
+                        | Operation::ArrayCheckIndex
+                        | Operation::ArraySet),
+                    ) => {
                         let runtime = module.declare_function(
                             op.runtime_symbol(),
                             Linkage::Import,
-                            &status_signature(module, 3),
+                            &status_signature(module, args.len() + usize::from(returns_value)),
                         )?;
                         let runtime = module.declare_func_in_func(runtime, builder.func);
-                        if op == Operation::BytesGet {
+                        let result_slot = returns_value.then(|| {
                             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                                 StackSlotKind::ExplicitSlot,
                                 8,
                                 3,
                             ));
-                            let address = builder.ins().stack_addr(types::I64, slot, 0);
-                            let call = builder
-                                .ins()
-                                .call(runtime, &[arguments[1], arguments[2], address]);
-                            (call, Some(slot))
-                        } else {
-                            let call = builder.ins().call(runtime, &arguments[1..]);
-                            (call, None)
-                        }
+                            arguments.push(builder.ins().stack_addr(types::I64, slot, 0));
+                            slot
+                        });
+                        let call = builder.ins().call(runtime, &arguments[1..]);
+                        (call, result_slot)
                     }
                     CallTarget::Runtime(op) => {
                         let runtime = module.declare_function(
@@ -785,6 +787,35 @@ endfunc
         assert!(
             !file
                 .symbols()
+                .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
+        );
+    }
+
+    #[test]
+    fn emits_fixed_argument_calls_for_rank_one_arrays() {
+        let source = r#"
+func access(values: str[], index: int, next_index: int, replacement: str)
+    values[index] = values[next_index]
+    values[next_index] = replacement
+endfunc
+
+func main()
+endfunc
+"#;
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+
+        for name in ["xb_array_get", "xb_array_check_index", "xb_array_set"] {
+            assert!(
+                file.symbols()
+                    .any(|symbol| symbol.is_undefined() && symbol_name(symbol.name().ok(), name)),
+                "missing call to {name}"
+            );
+        }
+        assert!(
+            !file.symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
         );
     }

@@ -29,6 +29,24 @@ fn byte_literal(value: &HirExpr) -> Option<i64> {
     }
 }
 
+// These expressions can be evaluated before or after a bounds check without side effects.
+fn is_infallible_value(expr: &HirExpr) -> bool {
+    matches!(
+        expr.kind,
+        HirExprKind::Int(_) | HirExprKind::Bool(_) | HirExprKind::Local(_) | HirExprKind::Function(_)
+    )
+}
+
+fn is_array_read_with_infallible_arguments(expr: &HirExpr) -> bool {
+    matches!(
+        &expr.kind,
+        HirExprKind::Call {
+            callee: Callee::Builtin(Operation::Get),
+            args,
+        } if matches!(&args[0].ty, Type::Array(_, 1)) && args.iter().all(is_infallible_value)
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValueId(pub usize);
 
@@ -517,17 +535,31 @@ impl Builder {
                 } => {
                     let dictionary = matches!(target.ty, Type::Dict(..));
                     let bytes = target.ty == Type::Bytes;
-                    let target = self.expression(target);
+                    let array = matches!(target.ty, Type::Array(_, 1));
+                    let target = if array
+                        && indices.iter().all(is_infallible_value)
+                        && (is_infallible_value(value) || is_array_read_with_infallible_arguments(value))
+                    {
+                        self.array_receiver(target)
+                    } else {
+                        self.expression(target)
+                    };
                     let mut args = vec![target];
                     args.extend(indices.iter().map(|index| self.expression(index)));
                     let replacement = if let Some(operator) = operator {
-                        self.compound_value(Operation::Get, args.clone(), value, *operator)
+                        let get = if array { Operation::ArrayGet } else { Operation::Get };
+                        self.compound_value(get, args.clone(), value, *operator)
                     } else if bytes && let Some(value) = byte_literal(value) {
                         // Evaluating the literal RHS cannot change the buffer or raise an error.
                         // BytesSet still checks the index before it writes.
                         self.integer(value)
                     } else {
-                        if !dictionary {
+                        if array {
+                            // Loading an evaluated local or a literal cannot fail or resize the array.
+                            if !is_infallible_value(value) {
+                                self.runtime(Operation::ArrayCheckIndex, args.clone(), false);
+                            }
+                        } else if !dictionary {
                             self.runtime(Operation::CheckIndex, args.clone(), false);
                         }
                         self.expression(value)
@@ -535,6 +567,8 @@ impl Builder {
                     args.insert(1, replacement);
                     let operation = if bytes {
                         Operation::BytesSet
+                    } else if array {
+                        Operation::ArraySet
                     } else {
                         Operation::Set
                     };
@@ -951,6 +985,16 @@ impl Builder {
         }
     }
 
+    // The caller evaluates only expressions that cannot replace the local's owner
+    // before using the receiver. The runtime call never consumes the reference.
+    fn array_receiver(&mut self, expr: &HirExpr) -> ValueId {
+        if let HirExprKind::Local(id) = expr.kind {
+            self.load(local_slot(id))
+        } else {
+            self.expression(expr)
+        }
+    }
+
     fn expression(&mut self, expr: &HirExpr) -> ValueId {
         let previous_span = self.span;
         self.span = expr.span;
@@ -1047,12 +1091,18 @@ impl Builder {
             Callee::Builtin(Operation::Get) if args[0].ty == Type::Bytes => {
                 CallTarget::Runtime(Operation::BytesGet)
             }
+            Callee::Builtin(Operation::Get) if matches!(args[0].ty, Type::Array(_, 1)) => {
+                CallTarget::Runtime(Operation::ArrayGet)
+            }
             Callee::Builtin(op) => CallTarget::Runtime(*op),
             Callee::Indirect(expr) => CallTarget::Indirect(self.expression(expr)),
         };
+        let borrow_receiver = matches!(target, CallTarget::Runtime(Operation::ArrayGet))
+            && args[1..].iter().all(is_infallible_value);
         let args = args
             .iter()
-            .map(|arg| match target {
+            .enumerate()
+            .map(|(index, arg)| match target {
                 CallTarget::Runtime(
                     Operation::ArrayLiteral
                     | Operation::ArrayFill
@@ -1061,6 +1111,7 @@ impl Builder {
                 )
                 | CallTarget::Direct(_)
                 | CallTarget::Indirect(_) => self.assignment_value(arg),
+                _ if borrow_receiver && index == 0 => self.array_receiver(arg),
                 _ => self.expression(arg),
             })
             .collect();
