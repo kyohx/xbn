@@ -6,7 +6,7 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 
 ## ドキュメント
 
-- [XBN 0.1 初心者ガイド](docs/XBN-BEGINNER-GUIDE.md)
+- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
 
 #### 仕様
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md)
