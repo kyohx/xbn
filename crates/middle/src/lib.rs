@@ -12,6 +12,23 @@ pub use xb_semantic::{
 };
 use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
 
+fn byte_literal(value: &HirExpr) -> Option<i64> {
+    let HirExprKind::Call {
+        callee: Callee::Builtin(Operation::ByteCast),
+        args,
+    } = &value.kind
+    else {
+        return None;
+    };
+    match args.as_slice() {
+        [HirExpr {
+            kind: HirExprKind::Int(value @ 0..=255),
+            ..
+        }] => Some(*value),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValueId(pub usize);
 
@@ -499,11 +516,16 @@ impl Builder {
                     operator,
                 } => {
                     let dictionary = matches!(target.ty, Type::Dict(..));
+                    let bytes = target.ty == Type::Bytes;
                     let target = self.expression(target);
                     let mut args = vec![target];
                     args.extend(indices.iter().map(|index| self.expression(index)));
                     let replacement = if let Some(operator) = operator {
                         self.compound_value(Operation::Get, args.clone(), value, *operator)
+                    } else if bytes && let Some(value) = byte_literal(value) {
+                        // Evaluating the literal RHS cannot change the buffer or raise an error.
+                        // BytesSet still checks the index before it writes.
+                        self.integer(value)
                     } else {
                         if !dictionary {
                             self.runtime(Operation::CheckIndex, args.clone(), false);
@@ -511,7 +533,12 @@ impl Builder {
                         self.expression(value)
                     };
                     args.insert(1, replacement);
-                    self.runtime(Operation::Set, args, false);
+                    let operation = if bytes {
+                        Operation::BytesSet
+                    } else {
+                        Operation::Set
+                    };
+                    self.runtime(operation, args, false);
                 }
                 HirStmt::ForIn {
                     local,
@@ -1017,6 +1044,9 @@ impl Builder {
                 return None;
             }
             Callee::Direct(id) => CallTarget::Direct(*id),
+            Callee::Builtin(Operation::Get) if args[0].ty == Type::Bytes => {
+                CallTarget::Runtime(Operation::BytesGet)
+            }
             Callee::Builtin(op) => CallTarget::Runtime(*op),
             Callee::Indirect(expr) => CallTarget::Indirect(self.expression(expr)),
         };

@@ -8,6 +8,7 @@ check_collections_output() {
 }
 
 check_xbn_test "$fixtures/m7/test_arrays.xbn"
+check_xbn_test "$fixtures/m7/test_bytes_index.xbn"
 check_xbn_test "$fixtures/m7/test_copy.xbn"
 
 check_collections_output text-bytes.xbn <<'OUTPUT'

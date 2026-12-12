@@ -1,0 +1,53 @@
+import test
+
+let calls = 0
+
+func rhs(value: int) -> int
+    calls += 1
+    return value
+endfunc
+
+func test_bytes_index()
+    let data = b"AB"
+    let shared = data
+    let first = 0
+    data[first] = 0
+    shared[1] = 255
+    test.assert_equal(shared[first], 0)
+    test.assert_equal(data[1], 255)
+
+    for index in [-1, len(data)]
+        try
+            let unused = data[index]
+            test.assert(false, "読み取りの境界検査")
+        catch error: IndexError
+        endtry
+        try
+            data[index] = 1
+            test.assert(false, "リテラル代入の境界検査")
+        catch error: IndexError
+        endtry
+        try
+            data[index] = rhs(1)
+            test.assert(false, "右辺の評価前の境界検査")
+        catch error: IndexError
+            test.assert_equal(calls, 0)
+        endtry
+    next
+    test.assert_equal(shared[first], 0)
+    test.assert_equal(shared[1], 255)
+
+    data[first] = rhs(17)
+    test.assert_equal(shared[first], 17)
+    test.assert_equal(calls, 1)
+
+    for value in [-1, 256]
+        try
+            data[first] = rhs(value)
+            test.assert(false, "バイトの値域")
+        catch error: ValueError
+            test.assert_equal(shared[first], 17)
+        endtry
+    next
+    test.assert_equal(calls, 3)
+endfunc
