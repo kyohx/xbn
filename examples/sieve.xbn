@@ -1,0 +1,33 @@
+import env
+import files
+import system
+
+func sieve(flags: bytes, limit: int) -> int
+    let p = 2
+    while p * p <= limit
+        if flags[p] == 0 then
+            for multiple = p * p to limit step p
+                flags[multiple] = 1
+            next
+        endif
+        p += 1
+    endwhile
+
+    let count = 0
+    for i = 2 to limit
+        if flags[i] == 0 then
+            count += 1
+        endif
+    next
+    return count
+endfunc
+
+func main()
+    let arguments = env.args()
+    let flags = files.read_bytes(arguments[0])
+    let limit = len(flags) - 1
+    let started = system.monotonic_ns()
+    let count = sieve(flags, limit)
+    let elapsed = system.monotonic_ns() - started
+    print(count, elapsed)
+endfunc
