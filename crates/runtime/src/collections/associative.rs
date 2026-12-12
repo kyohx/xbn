@@ -155,7 +155,12 @@ fn push<T: Entry>(
     index: &mut Option<Box<Index>>,
     item: T,
 ) -> Result<(), i32> {
-    entries.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+    // Grow from an empty literal in one allocation for small batches.
+    // Nonempty literals already reserved space for their arguments.
+    if entries.len() == entries.capacity() {
+        let additional = if entries.is_empty() { 8 } else { 1 };
+        entries.try_reserve(additional).map_err(|_| SIZE_OVERFLOW)?;
+    }
     if index.is_none() && entries.len() >= LINEAR_LIMIT {
         *index = Some(Index::build(entries)?);
     }
