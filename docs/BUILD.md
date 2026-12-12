@@ -249,6 +249,8 @@ export PATH="$PWD/target/debug:$PATH"
 
 Linux または macOS で開発用ビルドと PATH の設定を済ませたら、ソースからオブジェクトを生成し、ランタイムとともに `cc` に渡します。
 
+Linux では、開発版の `xbn run` と `xbn test` が外部リンカを使う際に `-Wl,--gc-sections` を指定します。手動でリンクする場合も次の例のように指定すると、使用しないランタイムのセクションを実行ファイルから除去できます。
+
 ```sh
 xbn build --emit=obj examples/hello.xbn -o target/hello.o
 
@@ -257,8 +259,10 @@ runtime_build=$(cargo rustc --locked -p xb-runtime -- --print native-static-libs
     exit 1
 }
 native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p')
-# macOS の cc は libSystem を自動でリンクします。
-if [ "$(uname -s)" = Darwin ]; then
+if [ "$(uname -s)" = Linux ]; then
+    native_libs="-Wl,--gc-sections $native_libs"
+elif [ "$(uname -s)" = Darwin ]; then
+    # macOS の cc は libSystem を自動でリンクします。
     native_libs=$(printf '%s\n' "$native_libs" | sed -E 's/(^| )-lSystem( |$)/ /')
 fi
 cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello

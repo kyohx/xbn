@@ -50,8 +50,10 @@ runtime_build=$(cargo rustc --locked --target-dir "$smoke_target" -p xb-runtime 
 xbn_record_timing "$smoke_phase" "$smoke_started" 0
 smoke_phase=
 native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p')
-# Apple cc links libSystem automatically.
-if [ "$(uname -s)" = Darwin ]; then
+# Match the development CLI on each platform.
+if [ "$(uname -s)" = Linux ]; then
+    native_libs="-Wl,--gc-sections $native_libs"
+elif [ "$(uname -s)" = Darwin ]; then
     native_libs=$(printf '%s\n' "$native_libs" | sed -E 's/(^| )-lSystem( |$)/ /')
 fi
 
