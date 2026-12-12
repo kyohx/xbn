@@ -114,7 +114,7 @@ fn options(args: &Arguments<'_>, index: usize) -> Result<(Duration, HeaderMap), 
         unreachable!()
     };
     let mut result = HeaderMap::new();
-    for (key, value) in &headers.entries {
+    for (key, value) in headers.iter() {
         let (Value::Ref(key), Value::Ref(value)) = (key, value) else {
             unreachable!()
         };

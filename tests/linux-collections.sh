@@ -11,6 +11,7 @@ check_xbn_test "$fixtures/m7/test_arrays.xbn"
 check_xbn_test "$fixtures/m7/test_array_index.xbn"
 check_xbn_test "$fixtures/m7/test_bytes_index.xbn"
 check_xbn_test "$fixtures/m7/test_copy.xbn"
+check_xbn_test "$fixtures/m7/test_associative_index.xbn"
 
 check_collections_output text-bytes.xbn <<'OUTPUT'
 3 6 😀

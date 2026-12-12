@@ -1,0 +1,61 @@
+import test
+
+func test_associative_index()
+    let d: dict[str, int[]] = {}
+    let shared = d
+    let a: set[str] = {}
+    let b: set[str] = {}
+    for i = 0 to 127
+        d["鍵" + str(i)] = [i]
+        add(a, str(i))
+        add(a, str(i))
+        add(b, str(i + 64))
+    next
+    shared["鍵7"] = [700]
+    test.assert_equal(keys(d)[7], "鍵7")
+    test.assert_equal(d["鍵7"][0], 700)
+    remove(shared, "鍵0")
+    remove(shared, "鍵0")
+    let saved = copy(d)
+    test.assert_equal(len(saved), 127)
+    let snapshot = keys(d)
+    for i = 1 to 120
+        remove(shared, "鍵" + str(i))
+    next
+    for name in keys(d)
+        test.assert_equal(name, "鍵121")
+        break
+    next
+    test.assert_equal(snapshot[0], "鍵1")
+    test.assert_equal(values(saved)[6][0], 700)
+    d["鍵127"][0] = 42
+    test.assert_equal(saved["鍵127"][0], 42)
+    for i = 0 to 120
+        d["鍵" + str(i)] = [i]
+    next
+    test.assert_equal(len(d), 128)
+    test.assert_equal(keys(d)[127], "鍵120")
+    test.assert_equal(contains(saved, "鍵0"), false)
+    test.assert(get(saved, "鍵0") == null)
+    try
+        print(saved["鍵0"][0])
+        test.assert(false, "削除済みのキーは KeyError")
+    catch e: KeyError
+        test.assert_equal(len(saved), 127)
+    endtry
+
+    let u = union(a, b)
+    let c = intersection(a, b)
+    let other = copy(a)
+    add(other, "new")
+    test.assert_equal(len(a), 128)
+    test.assert_equal(len(other), 129)
+    test.assert_equal(len(u), 192)
+    test.assert_equal(len(c), 64)
+    test.assert_equal(len(intersection(a, {"x"})), 0)
+    test.assert_equal(len(union(a, a)), 128)
+    for i = 0 to 191
+        test.assert_equal(contains(u, str(i)), true)
+        test.assert_equal(contains(c, str(i)), i >= 64 and i < 128)
+    next
+endfunc
