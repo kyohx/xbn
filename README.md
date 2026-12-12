@@ -6,8 +6,6 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 
 ## ドキュメント
 
-- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
-
 #### 仕様
 - [言語仕様](docs/XBN-LANGUAGE-SPEC.md)
 - [組み込み関数・標準ライブラリ仕様](docs/XBN-STANDARD-LIBRARY.md)
@@ -18,6 +16,7 @@ XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) の文法をモチー
 
 #### XBNサンプルソースコード
 - [サンプル一覧と実行方法](examples/README.md)
+- [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
 
 #### 構文ハイライト
 - [VS Code 向けの構文ハイライト](tools/vscode-xbn/README.md)
