@@ -97,23 +97,14 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
             match operation {
                 Operation::TextLen => Ok(text.character_count() as Word),
                 Operation::CharAt | Operation::Substr => {
-                    let start = args[1];
                     let count = if operation == Operation::CharAt {
                         1
                     } else {
                         args[2]
                     };
-                    let characters = text.chars().count();
-                    let range = range(start, count, characters)?;
-                    let start = text
-                        .char_indices()
-                        .nth(range.start)
-                        .map_or(text.len(), |(at, _)| at);
-                    let end = text
-                        .char_indices()
-                        .nth(range.end)
-                        .map_or(text.len(), |(at, _)| at);
-                    Ok(object(Object::Text(text[start..end].into())))
+                    Ok(object(Object::Text(
+                        text_range(text, args[1], count)?.into(),
+                    )))
                 }
                 Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
                 _ => unreachable!(),
@@ -134,6 +125,22 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
         }
         _ => Err(VALUE_ERROR),
     }
+}
+
+fn text_range(text: &str, start: Word, count: Word) -> Result<&str, i32> {
+    // The byte length is an upper bound on the number of code points.
+    let indices = range(start, count, text.len())?;
+    let mut chars = text.chars();
+    // Consume exactly the requested number of code points at each step.
+    // Exhaustion just after consuming the last code point is a valid boundary.
+    if indices.start > 0 {
+        chars.nth(indices.start - 1).ok_or(INDEX_ERROR)?;
+    }
+    let suffix = chars.as_str();
+    if !indices.is_empty() {
+        chars.nth(indices.len() - 1).ok_or(INDEX_ERROR)?;
+    }
+    Ok(&suffix[..suffix.len() - chars.as_str().len()])
 }
 
 fn range(start: Word, count: Word, len: usize) -> Result<std::ops::Range<usize>, i32> {
@@ -237,19 +244,31 @@ mod tests {
         let word = text.borrowed_word();
         assert_eq!(call(Operation::TextLen, &[word]), Ok(4));
         assert_eq!(call(Operation::Len, &[word]), Ok(8));
+        assert_eq!(text_value(&owned(Operation::CharAt, &[word, 0])), "A");
         assert_eq!(text_value(&owned(Operation::CharAt, &[word, 1])), "😀");
+        assert_eq!(text_value(&owned(Operation::CharAt, &[word, 3])), "B");
         assert_eq!(text_value(&owned(Operation::Substr, &[word, 1, 2])), "😀é");
+        assert_eq!(text_value(&owned(Operation::Substr, &[word, 1, 3])), "😀éB");
         assert_eq!(text_value(&owned(Operation::Substr, &[word, 4, 0])), "");
         for args in [
             [word, -1, 0],
             [word, 0, -1],
             [word, 3, 2],
+            [word, 5, 0],
             [word, 1, i64::MAX],
         ] {
             assert_eq!(call(Operation::Substr, &args), Err(INDEX_ERROR));
         }
         assert_eq!(call(Operation::CharAt, &[word, 4]), Err(INDEX_ERROR));
+        assert_eq!(call(Operation::CharAt, &[word, -1]), Err(INDEX_ERROR));
         assert_eq!(call(Operation::TextLen, &[0]), Err(VALUE_ERROR));
+
+        let empty = Handle::new(Object::Text("".into()));
+        let word = empty.borrowed_word();
+        assert_eq!(text_value(&owned(Operation::Substr, &[word, 0, 0])), "");
+        assert_eq!(call(Operation::Substr, &[word, 1, 0]), Err(INDEX_ERROR));
+        assert_eq!(call(Operation::Substr, &[word, 0, 1]), Err(INDEX_ERROR));
+        assert_eq!(call(Operation::CharAt, &[word, 0]), Err(INDEX_ERROR));
     }
 
     #[test]
