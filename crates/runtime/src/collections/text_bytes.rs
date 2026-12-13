@@ -29,24 +29,26 @@ impl Text {
     fn range(&self, start: Word, count: Word) -> Result<&str, i32> {
         // The byte length is an upper bound on the number of code points.
         let indices = range(start, count, self.len())?;
-        let block_start = indices.start / Self::CHECKPOINT_INTERVAL * Self::CHECKPOINT_INTERVAL;
         let mut chars = self.chars();
-        if block_start != 0 {
+        let start = indices.start;
+        if start < Self::CHECKPOINT_INTERVAL {
+            skip_chars(&mut chars, start)?;
+        } else {
             let (index, byte) = self.checkpoint.get();
             // A backward lookup can always restart from the beginning.
-            let index = if index <= block_start {
+            let mut distance = start;
+            if index != 0 && index <= start {
                 chars = self.value[byte..].chars();
-                index
-            } else {
-                0
-            };
-            if index != block_start {
-                skip_chars(&mut chars, block_start - index)?;
+                distance -= index;
+            }
+            skip_chars(&mut chars, distance)?;
+            // Use only boundaries reached by the requested lookup. A lone
+            // lookup need not split its traversal to populate the checkpoint.
+            if distance != 0 && start.is_multiple_of(Self::CHECKPOINT_INTERVAL) {
                 self.checkpoint
-                    .set((block_start, self.len() - chars.as_str().len()));
+                    .set((start, self.len() - chars.as_str().len()));
             }
         }
-        skip_chars(&mut chars, indices.start - block_start)?;
         // Exhaustion just after consuming the last code point is a valid boundary.
         let suffix = chars.as_str();
         skip_chars(&mut chars, indices.len())?;
@@ -335,6 +337,10 @@ mod tests {
                 expected
             );
         }
+        assert_eq!(
+            text_value(&owned(Operation::Substr, &[alias, 65, 66])),
+            chars[65..131].iter().collect::<String>()
+        );
         assert_eq!(
             text_value(&owned(Operation::Substr, &[alias, len - 1, 1])),
             "\0"
