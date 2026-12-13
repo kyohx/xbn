@@ -130,17 +130,17 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
 fn text_range(text: &str, start: Word, count: Word) -> Result<&str, i32> {
     // The byte length is an upper bound on the number of code points.
     let indices = range(start, count, text.len())?;
-    let mut chars = text.chars();
+    let mut chars = text.char_indices();
     // Consume exactly the requested number of code points at each step.
     // Exhaustion just after consuming the last code point is a valid boundary.
     if indices.start > 0 {
         chars.nth(indices.start - 1).ok_or(INDEX_ERROR)?;
     }
-    let suffix = chars.as_str();
+    let start = chars.offset();
     if !indices.is_empty() {
         chars.nth(indices.len() - 1).ok_or(INDEX_ERROR)?;
     }
-    Ok(&suffix[..suffix.len() - chars.as_str().len()])
+    Ok(&text[start..chars.offset()])
 }
 
 fn range(start: Word, count: Word, len: usize) -> Result<std::ops::Range<usize>, i32> {
