@@ -31,6 +31,18 @@ OK!
 match
 OUTPUT
 
+check_collections_output concat-chain.xbn <<'OUTPUT'
+left
+middle
+right
+日😀日😀終 日😀 日😀 5
+日😀xy 日😀
+before
+failed
+caught 日😀
+cleanup
+OUTPUT
+
 check_xbn_test "$fixtures/m7/records/test_records.xbn"
 
 check_collections_output associative.xbn <<'OUTPUT'

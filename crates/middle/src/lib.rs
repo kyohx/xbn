@@ -998,6 +998,26 @@ impl Builder {
     fn expression(&mut self, expr: &HirExpr) -> ValueId {
         let previous_span = self.span;
         self.span = expr.span;
+        if let HirExprKind::Call {
+            callee: Callee::Builtin(Operation::Concat),
+            args,
+        } = &expr.kind
+            && matches!(
+                args[0].kind,
+                HirExprKind::Call {
+                    callee: Callee::Builtin(Operation::Concat),
+                    ..
+                }
+            )
+        {
+            // The left result is private to this chain. Its existing temporary
+            // owns it across right evaluation, append, and exception cleanup.
+            let left = self.expression(&args[0]);
+            let right = self.expression(&args[1]);
+            self.runtime(Operation::ConcatAppend, vec![left, right], false);
+            self.span = previous_span;
+            return left;
+        }
         let value = self.expression_value(expr);
         if expr.ty.is_managed() {
             if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {

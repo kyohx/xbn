@@ -1,0 +1,27 @@
+import string
+
+func part(label: str, value: str) -> str
+    print(label)
+    return value
+endfunc
+
+func fail() -> str
+    print("failed")
+    throw ValueError("concat")
+endfunc
+
+func main()
+    let shared = "日😀"
+    let shared_copy = shared
+    let text = part("left", shared) + part("middle", "") + part("right", shared_copy) + "終"
+    print(text, shared, shared_copy, string.len(text))
+    print(shared + ("" + "x" + "y"), shared_copy)
+    try
+        let result = part("before", shared) + "!" + fail() + part("skipped", "")
+        print(result)
+    catch e: ValueError
+        print("caught", shared_copy)
+    finally
+        print("cleanup")
+    endtry
+endfunc

@@ -180,6 +180,7 @@ operations! {
     ArrayGet,
     ArrayCheckIndex,
     ArraySet,
+    ConcatAppend,
 }
 
 pub const PRINT_INT: i64 = 0;

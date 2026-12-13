@@ -371,6 +371,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
         | Operation::Encode
         | Operation::Decode
         | Operation::Slice => return unsafe { text_bytes::execute(operation, args) },
+        Operation::ConcatAppend => return unsafe { text_bytes::append_concat(args) },
         Operation::DictLiteral => return unsafe { Dict::create(args) },
         Operation::SetLiteral => return unsafe { Set::create(args) },
         Operation::StructLiteral => {

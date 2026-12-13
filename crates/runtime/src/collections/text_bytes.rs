@@ -48,6 +48,31 @@ impl Deref for Text {
     }
 }
 
+// The compiler supplies a private left-hand concatenation temporary and keeps
+// its ownership share alive on both success and failure.
+pub(super) unsafe fn append_concat(args: &[Word]) -> Result<Word, i32> {
+    if args[0] == 0 || args[1] == 0 {
+        return Err(VALUE_ERROR);
+    }
+    let right = unsafe { object_at(&args[1]) }.borrow();
+    let mut left = unsafe { object_at(&args[0]) }
+        .try_borrow_mut()
+        .map_err(|_| VALUE_ERROR)?;
+    let (Object::Text(left), Object::Text(right)) = (&mut *left, &*right) else {
+        return Err(VALUE_ERROR);
+    };
+    let additional = right.len();
+    // Grow geometrically to amortize copies in a chain. If that fails, allow
+    // the same exact required capacity as the ordinary concatenation.
+    left.value
+        .try_reserve(additional)
+        .or_else(|_| left.value.try_reserve_exact(additional))
+        .map_err(|_| SIZE_OVERFLOW)?;
+    left.value.push_str(right);
+    left.character_count.set(Text::UNCOUNTED);
+    Ok(0)
+}
+
 // Argument handles and literal pointers come from type-checked generated code.
 pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word, i32> {
     match operation {
@@ -314,6 +339,24 @@ mod tests {
         let empty = [invalid.as_ptr() as Word, 0];
         assert_eq!(text_value(&owned(Operation::TextLiteral, &empty)), "");
         assert!(byte_value(&owned(Operation::BytesLiteral, &empty)).is_empty());
+    }
+
+    #[test]
+    fn concat_append_updates_only_the_left_temporary() {
+        let lhs = Handle::new(Object::Text("日😀".into()));
+        let rhs = Handle::new(Object::Text("é".into()));
+        let left = lhs.borrowed_word();
+        let right = rhs.borrowed_word();
+        assert_eq!(call(Operation::TextLen, &[left]), Ok(2));
+        assert_eq!(call(Operation::ConcatAppend, &[left, right]), Ok(0));
+        assert_eq!(text_value(&lhs), "日😀é");
+        assert_eq!(text_value(&rhs), "é");
+        assert_eq!(call(Operation::TextLen, &[left]), Ok(3));
+        assert_eq!(
+            call(Operation::ConcatAppend, &[left, left]),
+            Err(VALUE_ERROR)
+        );
+        assert_eq!(text_value(&lhs), "日😀é");
     }
 
     #[test]
