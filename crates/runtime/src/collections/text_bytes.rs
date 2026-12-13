@@ -4,11 +4,13 @@ use std::{cell::Cell, ops::Deref};
 pub(super) struct Text {
     value: String,
     character_count: Cell<usize>,
+    checkpoint: Cell<(usize, usize)>,
 }
 
 impl Text {
     // A string's length is bounded by isize::MAX bytes.
     const UNCOUNTED: usize = usize::MAX;
+    const CHECKPOINT_INTERVAL: usize = 32;
 
     pub(super) fn as_str(&self) -> &str {
         self.value.as_str()
@@ -23,6 +25,33 @@ impl Text {
         self.character_count.set(count);
         count
     }
+
+    fn range(&self, start: Word, count: Word) -> Result<&str, i32> {
+        // The byte length is an upper bound on the number of code points.
+        let indices = range(start, count, self.len())?;
+        let block_start = indices.start / Self::CHECKPOINT_INTERVAL * Self::CHECKPOINT_INTERVAL;
+        let mut chars = self.chars();
+        if block_start != 0 {
+            let (index, byte) = self.checkpoint.get();
+            // A backward lookup can always restart from the beginning.
+            let index = if index <= block_start {
+                chars = self.value[byte..].chars();
+                index
+            } else {
+                0
+            };
+            if index != block_start {
+                skip_chars(&mut chars, block_start - index)?;
+                self.checkpoint
+                    .set((block_start, self.len() - chars.as_str().len()));
+            }
+        }
+        skip_chars(&mut chars, indices.start - block_start)?;
+        // Exhaustion just after consuming the last code point is a valid boundary.
+        let suffix = chars.as_str();
+        skip_chars(&mut chars, indices.len())?;
+        Ok(&suffix[..suffix.len() - chars.as_str().len()])
+    }
 }
 
 impl From<String> for Text {
@@ -30,6 +59,7 @@ impl From<String> for Text {
         Self {
             value,
             character_count: Cell::new(Self::UNCOUNTED),
+            checkpoint: Cell::new((0, 0)),
         }
     }
 }
@@ -102,9 +132,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
                     } else {
                         args[2]
                     };
-                    Ok(object(Object::Text(
-                        text_range(text, args[1], count)?.into(),
-                    )))
+                    Ok(object(Object::Text(text.range(args[1], count)?.into())))
                 }
                 Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
                 _ => unreachable!(),
@@ -125,18 +153,6 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
         }
         _ => Err(VALUE_ERROR),
     }
-}
-
-fn text_range(text: &str, start: Word, count: Word) -> Result<&str, i32> {
-    // The byte length is an upper bound on the number of code points.
-    let indices = range(start, count, text.len())?;
-    let mut chars = text.chars();
-    // Consume exactly the requested number of code points at each step.
-    // Exhaustion just after consuming the last code point is a valid boundary.
-    skip_chars(&mut chars, indices.start)?;
-    let suffix = chars.as_str();
-    skip_chars(&mut chars, indices.len())?;
-    Ok(&suffix[..suffix.len() - chars.as_str().len()])
 }
 
 fn skip_chars(chars: &mut std::str::Chars<'_>, count: usize) -> Result<(), i32> {
@@ -296,6 +312,41 @@ mod tests {
                 Err(INDEX_ERROR)
             );
         }
+    }
+
+    #[test]
+    fn text_ranges_reuse_checkpoints_across_aliases_and_rewinds() {
+        let input = "日😀e\u{301}\0".repeat(40);
+        let text = Handle::new(Object::Text(input.as_str().into()));
+        let alias = text.clone();
+        let chars: Vec<_> = input.chars().collect();
+        let len = chars.len() as Word;
+        let word = text.borrowed_word();
+        let alias = alias.borrowed_word();
+
+        for index in (0..len).chain((0..len).rev()) {
+            let expected = chars[index as usize].to_string();
+            assert_eq!(
+                text_value(&owned(Operation::CharAt, &[word, index])),
+                expected
+            );
+            assert_eq!(
+                text_value(&owned(Operation::Substr, &[alias, index, 1])),
+                expected
+            );
+        }
+        assert_eq!(
+            text_value(&owned(Operation::Substr, &[alias, len - 1, 1])),
+            "\0"
+        );
+        assert_eq!(call(Operation::CharAt, &[word, len]), Err(INDEX_ERROR));
+        assert_eq!(text_value(&owned(Operation::Substr, &[alias, len, 0])), "");
+        assert_eq!(
+            call(Operation::Substr, &[word, len + 1, 0]),
+            Err(INDEX_ERROR)
+        );
+        assert_eq!(text_value(&owned(Operation::CharAt, &[alias, 1])), "😀");
+        assert_eq!(call(Operation::TextLen, &[word]), Ok(len));
     }
 
     #[test]
