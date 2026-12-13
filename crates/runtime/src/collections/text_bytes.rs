@@ -1,4 +1,52 @@
 use super::*;
+use std::{cell::Cell, ops::Deref};
+
+pub(super) struct Text {
+    value: String,
+    character_count: Cell<usize>,
+}
+
+impl Text {
+    // A string's length is bounded by isize::MAX bytes.
+    const UNCOUNTED: usize = usize::MAX;
+
+    pub(super) fn as_str(&self) -> &str {
+        self.value.as_str()
+    }
+
+    fn character_count(&self) -> usize {
+        let cached = self.character_count.get();
+        if cached != Self::UNCOUNTED {
+            return cached;
+        }
+        let count = self.value.chars().count();
+        self.character_count.set(count);
+        count
+    }
+}
+
+impl From<String> for Text {
+    fn from(value: String) -> Self {
+        Self {
+            value,
+            character_count: Cell::new(Self::UNCOUNTED),
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(value: &str) -> Self {
+        value.to_owned().into()
+    }
+}
+
+impl Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
 
 // Argument handles and literal pointers come from type-checked generated code.
 pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word, i32> {
@@ -11,7 +59,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
                 Ok(object(Object::Bytes(bytes)))
             } else {
                 let text = String::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
-                Ok(object(Object::Text(text)))
+                Ok(object(Object::Text(text.into())))
             };
         }
         _ => {}
@@ -34,10 +82,10 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
                     text.try_reserve_exact(size).map_err(|_| SIZE_OVERFLOW)?;
                     text.push_str(left);
                     text.push_str(right);
-                    Ok(object(Object::Text(text)))
+                    Ok(object(Object::Text(text.into())))
                 }
-                Operation::TextEqual => Ok(Word::from(left == right)),
-                Operation::TextNotEqual => Ok(Word::from(left != right)),
+                Operation::TextEqual => Ok(Word::from(left.as_str() == right.as_str())),
+                Operation::TextNotEqual => Ok(Word::from(left.as_str() != right.as_str())),
                 _ => unreachable!(),
             }
         }
@@ -47,7 +95,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
                 return Err(VALUE_ERROR);
             };
             match operation {
-                Operation::TextLen => Ok(text.chars().count() as Word),
+                Operation::TextLen => Ok(text.character_count() as Word),
                 Operation::CharAt | Operation::Substr => {
                     let start = args[1];
                     let count = if operation == Operation::CharAt {
@@ -65,7 +113,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
                         .char_indices()
                         .nth(range.end)
                         .map_or(text.len(), |(at, _)| at);
-                    Ok(object(Object::Text(text[start..end].to_owned())))
+                    Ok(object(Object::Text(text[start..end].into())))
                 }
                 Operation::Encode => Ok(object(Object::Bytes(text.as_bytes().to_vec()))),
                 _ => unreachable!(),
@@ -78,7 +126,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
             };
             if operation == Operation::Decode {
                 let text = std::str::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
-                Ok(object(Object::Text(text.to_owned())))
+                Ok(object(Object::Text(text.into())))
             } else {
                 let range = range(args[1], args[2], bytes.len())?;
                 Ok(object(Object::Bytes(bytes[range].to_vec())))
@@ -138,7 +186,7 @@ mod tests {
         let Object::Text(text) = &*value else {
             panic!("expected text")
         };
-        text.clone()
+        text.as_str().to_owned()
     }
 
     fn byte_value(handle: &Handle) -> Vec<u8> {
@@ -147,6 +195,40 @@ mod tests {
             panic!("expected bytes")
         };
         bytes.clone()
+    }
+
+    #[test]
+    fn text_len_is_lazy_and_shared_by_aliases() {
+        for (input, characters) in [("", 0), ("日本😀e\u{301}", 5)] {
+            let handle = Handle::new(Object::Text(input.into()));
+            let alias = handle.clone();
+            let equal = Handle::new(Object::Text(input.into()));
+            let value = handle.borrow();
+            let Object::Text(text) = &*value else {
+                panic!("expected text")
+            };
+            assert_eq!(
+                call(Operation::Len, &[handle.borrowed_word()]),
+                Ok(input.len() as Word)
+            );
+            assert_eq!(text.character_count.get(), Text::UNCOUNTED);
+            assert_eq!(
+                call(Operation::TextLen, &[alias.borrowed_word()]),
+                Ok(characters)
+            );
+            assert_eq!(text.character_count.get(), characters as usize);
+            assert_eq!(
+                call(Operation::TextLen, &[handle.borrowed_word()]),
+                Ok(characters)
+            );
+            assert_eq!(
+                call(
+                    Operation::TextEqual,
+                    &[handle.borrowed_word(), equal.borrowed_word()]
+                ),
+                Ok(1)
+            );
+        }
     }
 
     #[test]

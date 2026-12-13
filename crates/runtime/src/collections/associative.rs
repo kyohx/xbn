@@ -61,7 +61,7 @@ impl<'a> Key<'a> {
                 let Object::Text(text) = &*text else {
                     unreachable!()
                 };
-                hashes.hash_one(text)
+                hashes.hash_one(text.as_str())
             }
         }
     }
@@ -70,7 +70,7 @@ impl<'a> Key<'a> {
         match (self, other) {
             (Self::Word(a), Value::Word(b)) => a == *b,
             (Self::Text(a), Value::Ref(b)) => {
-                matches!((&*a.borrow(), &*b.borrow()), (Object::Text(a), Object::Text(b)) if a == b)
+                matches!((&*a.borrow(), &*b.borrow()), (Object::Text(a), Object::Text(b)) if a.as_str() == b.as_str())
             }
             _ => false,
         }

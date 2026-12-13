@@ -115,7 +115,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                     data.truncate(size);
                     Ok(record(vec![
                         managed(Object::Bytes(data)),
-                        managed(Object::Text(peer.ip().to_string())),
+                        managed(Object::Text(peer.ip().to_string().into())),
                         Value::Word(peer.port().into()),
                     ]))
                 }

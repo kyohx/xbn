@@ -37,7 +37,7 @@ pub(super) fn failure(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
         let Object::Text(message) = &*value else {
             return Err(VALUE_ERROR);
         };
-        message.clone()
+        message.as_str().to_owned()
     };
     if let Some(detail) = detail {
         if !message.is_empty() {
@@ -68,7 +68,7 @@ fn describe(tag: Word, word: Word) -> Result<String, i32> {
         let Object::Text(text) = &*payload else {
             return Err(VALUE_ERROR);
         };
-        return Ok(format!("{text:?}"));
+        return Ok(format!("{:?}", text.as_str()));
     }
     if tag == PRINT_OPTIONAL + PRINT_TEXT && word != 0 {
         let payload = unsafe { object_at(&word) }.borrow();

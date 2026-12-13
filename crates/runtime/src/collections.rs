@@ -5,7 +5,7 @@ mod standard;
 mod streams;
 mod text_bytes;
 
-use text_bytes::byte;
+use text_bytes::{Text, byte};
 
 use associative::{Dict, Set};
 use ownership::{Handle, object_at};
@@ -23,7 +23,7 @@ type Word = i64;
 
 enum Object {
     Array(Array),
-    Text(String),
+    Text(Text),
     Bytes(Vec<u8>),
     Dict(Dict),
     Set(Set),
