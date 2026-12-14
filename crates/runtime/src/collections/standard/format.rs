@@ -1,5 +1,9 @@
 use super::*;
+use std::{cell::RefCell, ops::Range};
 use xb_abi::format::Style;
+
+#[cfg(test)]
+mod parse_tests;
 
 pub(super) fn dispatch(_op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     let mut out = Vec::new();
@@ -7,15 +11,11 @@ pub(super) fn dispatch(_op: Operation, args: Arguments<'_>) -> Result<Word, i32>
         let format = args.text(index);
         let tag = args.word(index + 1);
         let value = args.word(index + 2);
-        let style = Style::parse(&format).ok_or(VALUE_ERROR)?;
+        let style = parsed_style(&format, index / 4).ok_or(VALUE_ERROR)?;
         let render = |out: &mut Vec<u8>| -> Result<(), i32> {
             if tag == xb_abi::PRINT_DEBUG {
                 let layout = args.text(index + 3);
-                let (layout, rest) = Layout::parse(&layout).ok_or(VALUE_ERROR)?;
-                if !rest.is_empty() {
-                    return Err(VALUE_ERROR);
-                }
-                layout.render(out, value)
+                render_debug(&layout, out, value)
             } else {
                 // The compiler supplies tags for live scalar values.
                 unsafe { print_value(out, tag, value) }
@@ -94,16 +94,82 @@ fn group(number: &str) -> String {
     grouped
 }
 
-enum Layout<'a> {
+// Fields keep the same position in repeated calls. Check the full spelling
+// before reusing a style; more fields and wider specs still use the grammar.
+struct CachedStyle {
+    key: [u8; 7],
+    len: usize,
+    style: Style,
+}
+
+thread_local! {
+    static STYLES: RefCell<[Option<CachedStyle>; 8]> = const { RefCell::new([const { None }; 8]) };
+    static DEBUG_LAYOUT: RefCell<Option<(String, Layout)>> = const { RefCell::new(None) };
+}
+
+fn parsed_style(spec: &str, field: usize) -> Option<Style> {
+    // Empty and single-character formats are already a direct match.
+    if !(2..=7).contains(&spec.len()) || field >= 8 {
+        return Style::parse(spec);
+    }
+    STYLES.with_borrow_mut(|slots| {
+        let slot = &mut slots[field];
+        if let Some(entry) = slot
+            && spec.as_bytes() == &entry.key[..entry.len]
+        {
+            return Some(entry.style);
+        }
+        let style = Style::parse(spec)?;
+        let mut key = [0; 7];
+        key[..spec.len()].copy_from_slice(spec.as_bytes());
+        *slot = Some(CachedStyle {
+            key,
+            len: spec.len(),
+            style,
+        });
+        Some(style)
+    })
+}
+
+fn render_debug(source: &str, out: &mut Vec<u8>, word: Word) -> Result<(), i32> {
+    // Keep one bounded, successful parse per thread, never a runtime handle.
+    // A miss is parsed by the same code as a non-cached layout.
+    if source.len() > 4096 {
+        return Layout::complete(source)?.render(source, out, word);
+    }
+    DEBUG_LAYOUT.with_borrow_mut(|slot| {
+        if let Some((key, layout)) = slot
+            && key == source
+        {
+            return layout.render(source, out, word);
+        }
+        let layout = Layout::complete(source)?;
+        layout.render(source, out, word)?;
+        *slot = Some((source.to_owned(), layout));
+        Ok(())
+    })
+}
+
+// Byte ranges refer to the checked layout spelling, not the lifetime of
+// the temporary string object supplied by this invocation.
+enum Layout {
     Scalar(i64),
     Optional(Box<Self>),
     Array(Box<Self>),
-    Record(&'a str, Vec<(&'a str, Self)>),
+    Record(Range<usize>, Vec<(Range<usize>, Self)>),
     Opaque,
 }
 
-impl<'a> Layout<'a> {
-    fn parse(input: &'a str) -> Option<(Self, &'a str)> {
+impl Layout {
+    fn complete(source: &str) -> Result<Self, i32> {
+        let (layout, rest) = Self::parse(source, source.len()).ok_or(VALUE_ERROR)?;
+        if !rest.is_empty() {
+            return Err(VALUE_ERROR);
+        }
+        Ok(layout)
+    }
+
+    fn parse(input: &str, len: usize) -> Option<(Self, &str)> {
         let (kind, rest) = input.split_at_checked(1)?;
         let tag = match kind {
             "i" => xb_abi::PRINT_INT,
@@ -112,7 +178,7 @@ impl<'a> Layout<'a> {
             "b" => xb_abi::PRINT_BOOL,
             "_" => return Some((Self::Opaque, rest)),
             "?" | "[" => {
-                let (inner, rest) = Self::parse(rest)?;
+                let (inner, rest) = Self::parse(rest, len)?;
                 return if kind == "?" {
                     Some((Self::Optional(Box::new(inner)), rest))
                 } else {
@@ -120,11 +186,15 @@ impl<'a> Layout<'a> {
                 };
             }
             "{" => {
+                let start = len - rest.len();
                 let (name, mut rest) = rest.split_once(':')?;
+                let name = start..start + name.len();
                 let mut fields = Vec::new();
                 while !rest.starts_with('}') {
+                    let start = len - rest.len();
                     let (key, tail) = rest.split_once(':')?;
-                    let (layout, tail) = Self::parse(tail)?;
+                    let key = start..start + key.len();
+                    let (layout, tail) = Self::parse(tail, len)?;
                     fields.push((key, layout));
                     rest = tail.strip_prefix(',').unwrap_or(tail);
                 }
@@ -135,7 +205,7 @@ impl<'a> Layout<'a> {
         Some((Self::Scalar(tag), rest))
     }
 
-    fn render(&self, out: &mut Vec<u8>, word: Word) -> Result<(), i32> {
+    fn render(&self, source: &str, out: &mut Vec<u8>, word: Word) -> Result<(), i32> {
         match self {
             Self::Opaque => out.extend_from_slice(b"..."),
             Self::Scalar(xb_abi::PRINT_TEXT) => {
@@ -152,7 +222,7 @@ impl<'a> Layout<'a> {
                 let Object::Optional(value) = &*data else {
                     return Err(VALUE_ERROR);
                 };
-                inner.render(out, value.borrowed_word())?;
+                inner.render(source, out, value.borrowed_word())?;
             }
             Self::Array(inner) => {
                 let data = unsafe { object_at(&word) }.borrow();
@@ -164,7 +234,7 @@ impl<'a> Layout<'a> {
                     if index > 0 {
                         out.extend_from_slice(b", ");
                     }
-                    inner.render(out, item.borrowed_word())?;
+                    inner.render(source, out, item.borrowed_word())?;
                 }
                 out.push(b']');
             }
@@ -173,15 +243,15 @@ impl<'a> Layout<'a> {
                 let Object::Record(record) = &*data else {
                     return Err(VALUE_ERROR);
                 };
-                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&source.as_bytes()[name.clone()]);
                 out.extend_from_slice(b" {");
                 for (index, ((name, layout), item)) in fields.iter().zip(record).enumerate() {
                     if index > 0 {
                         out.extend_from_slice(b", ");
                     }
-                    out.extend_from_slice(name.as_bytes());
+                    out.extend_from_slice(&source.as_bytes()[name.clone()]);
                     out.extend_from_slice(b": ");
-                    layout.render(out, item.borrowed_word())?;
+                    layout.render(source, out, item.borrowed_word())?;
                 }
                 out.push(b'}');
             }
