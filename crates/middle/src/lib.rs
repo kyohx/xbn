@@ -452,17 +452,22 @@ impl Builder {
                     value,
                     initialize,
                 } => {
-                    let managed = value.ty.is_managed();
-                    let value = self.assignment_value(value);
                     let slot = local_slot(*local);
-                    if managed {
-                        if *initialize {
-                            self.program.managed_slots.push(slot);
-                            self.locals.push(slot);
-                        }
-                        self.copy_to_slot(slot, value);
-                    } else {
+                    if *initialize && value.ty.is_managed() {
+                        // A fresh local has no prior owner. Its scope clears the slot
+                        // on every exit, including continue and exception edges.
+                        let value = self.transfer_value(value);
+                        self.program.managed_slots.push(slot);
+                        self.locals.push(slot);
                         self.store(slot, value);
+                    } else {
+                        let managed = value.ty.is_managed();
+                        let value = self.assignment_value(value);
+                        if managed {
+                            self.copy_to_slot(slot, value);
+                        } else {
+                            self.store(slot, value);
+                        }
                     }
                 }
                 HirStmt::StoreGlobal {
@@ -973,15 +978,21 @@ impl Builder {
     }
 
     fn assignment_value(&mut self, expr: &HirExpr) -> ValueId {
-        let value = self.expression(expr);
-        if expr.ty.storage_kind() == 2 {
-            let value = self
-                .runtime(Operation::CopyStruct, vec![value], true)
-                .unwrap();
+        let value = self.transfer_value(expr);
+        if expr.ty.is_managed() {
             self.own_temporary(value);
-            value
+        }
+        value
+    }
+
+    // The caller must immediately take ownership, before a release, call or
+    // safepoint. Subexpressions remain protected on every failure path.
+    fn transfer_value(&mut self, expr: &HirExpr) -> ValueId {
+        if expr.ty.storage_kind() == 2 {
+            let value = self.expression(expr);
+            self.runtime(Operation::CopyStruct, vec![value], true).unwrap()
         } else {
-            value
+            self.owned_expression(expr)
         }
     }
 
@@ -996,14 +1007,21 @@ impl Builder {
     }
 
     fn expression(&mut self, expr: &HirExpr) -> ValueId {
+        let value = self.owned_expression(expr);
+        if expr.ty.is_managed() {
+            self.own_temporary(value);
+        }
+        value
+    }
+
+    fn owned_expression(&mut self, expr: &HirExpr) -> ValueId {
         let previous_span = self.span;
         self.span = expr.span;
         let value = self.expression_value(expr);
-        if expr.ty.is_managed() {
-            if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
-                self.emit(Instruction::Retain { value });
-            }
-            self.own_temporary(value);
+        if expr.ty.is_managed()
+            && matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_))
+        {
+            self.emit(Instruction::Retain { value });
         }
         self.span = previous_span;
         value
@@ -1471,9 +1489,31 @@ mod tests {
     }
 
     #[test]
+    fn new_locals_and_direct_returns_take_only_the_last_owned_share() {
+        let ast = parse(
+            "func main()\nlet a = [1]\nlet b = a\nlet c = take(b)\nendfunc\n\
+             func take(a: int[]) -> int[]\nreturn a\nendfunc",
+        )
+        .unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let retains = |function: &MirFunction| {
+            function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .filter(|op| matches!(op, Instruction::Retain { .. }))
+                .count()
+        };
+        // The copy of a and the argument to take each need one share.
+        assert_eq!(retains(&mir.functions[0]), 2);
+        assert_eq!(retains(&mir.functions[1]), 1);
+        assert_eq!(mir.functions[1].managed_slots, [Slot(0)]);
+    }
+
+    #[test]
     fn records_safepoints_after_temporaries_and_on_an_empty_loop_back_edge() {
         let ast =
-            parse("func main()\nlet values = [1]\nlet keep = false\nwhile keep\nendwhile\nendfunc")
+            parse("func main()\nlet values = [[1]]\nlet keep = false\nwhile keep\nendwhile\nendfunc")
                 .unwrap();
         let mir = lower(&analyze(&ast).unwrap());
         let blocks = &mir.functions[0].blocks;
