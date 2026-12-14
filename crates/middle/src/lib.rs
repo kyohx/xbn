@@ -29,6 +29,31 @@ fn byte_literal(value: &HirExpr) -> Option<i64> {
     }
 }
 
+// Only these producers return an unaliased value whose final use is the
+// enclosing conversion. Calls, variables and lookups may expose shared data.
+fn private_conversion_input(operation: Operation, input: &HirExpr) -> bool {
+    match operation {
+        Operation::Decode | Operation::Slice => matches!(
+            input.kind,
+            HirExprKind::Data(_)
+                | HirExprKind::Call {
+                    callee: Callee::Builtin(Operation::Encode | Operation::Slice),
+                    ..
+                }
+        ),
+        Operation::Encode => matches!(
+            input.kind,
+            HirExprKind::Call {
+                callee: Callee::Builtin(
+                    Operation::Decode | Operation::Concat | Operation::CharAt | Operation::Substr
+                ),
+                ..
+            }
+        ),
+        _ => false,
+    }
+}
+
 // These expressions can be evaluated before or after a bounds check without side effects.
 fn is_infallible_value(expr: &HirExpr) -> bool {
     matches!(
@@ -1099,7 +1124,9 @@ impl Builder {
         };
         let borrow_receiver = matches!(target, CallTarget::Runtime(Operation::ArrayGet))
             && args[1..].iter().all(is_infallible_value);
-        let args = args
+        let transfer = matches!(target, CallTarget::Runtime(op)
+            if args.first().is_some_and(|input| private_conversion_input(op, input)));
+        let mut args: Vec<_> = args
             .iter()
             .enumerate()
             .map(|(index, arg)| match target {
@@ -1115,6 +1142,11 @@ impl Builder {
                 _ => self.expression(arg),
             })
             .collect();
+        if transfer {
+            // The source object remains a normal owned temporary and the
+            // existing success/failure cleanup releases its empty shell.
+            args.push(self.integer(1));
+        }
         let returns_value = expr.ty != Type::Void;
         let previous_span = self.span;
         self.span = expr.span;

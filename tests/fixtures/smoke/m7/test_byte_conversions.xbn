@@ -1,0 +1,30 @@
+import test
+
+func identity(data: bytes) -> bytes
+    return data
+endfunc
+
+func test_byte_conversions()
+    let original = encode("日本😀")
+    let shared = original
+    let decoded = decode(identity(original))
+    let prefix = slice(identity(original), 0, 6)
+    shared[0] = 255
+    test.assert_equal(decoded, "日本😀")
+    test.assert_equal(decode(prefix), "日本")
+    test.assert_equal(original[0], 255)
+    test.assert_equal(decode(slice(encode(decoded), 3, 7)), "本😀")
+    test.assert_equal(decode(slice(encode(decoded), 0, 0)), "")
+    test.assert_equal(decode(encode(decode(b"ABC"))), "ABC")
+    test.assert_equal(decode(encode(decoded + "!")), "日本😀!")
+    try
+        decode(slice(encode(decoded), 0, 5))
+        test.assert(false)
+    catch e: ValueError
+    endtry
+    try
+        slice(encode(decoded), -1, 1)
+        test.assert(false)
+    catch e: IndexError
+    endtry
+endfunc

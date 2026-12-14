@@ -68,6 +68,43 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word
         return Err(VALUE_ERROR);
     }
     let receiver = unsafe { object_at(&args[0]) };
+    // Only a compiler-proven private temporary carries this extra flag.
+    // Ordinary calls keep their copy semantics, including aliased receivers.
+    match (operation, args) {
+        (Operation::Encode, [_, 1]) => {
+            let mut data = receiver.borrow_mut();
+            let Object::Text(text) = &mut *data else {
+                return Err(VALUE_ERROR);
+            };
+            let value: String = std::mem::take(&mut text.value).into();
+            text.character_count.set(Text::UNCOUNTED);
+            return Ok(object(Object::Bytes(value.into_bytes())));
+        }
+        (Operation::Decode, [_, 1]) => {
+            let mut data = receiver.borrow_mut();
+            let Object::Bytes(bytes) = &mut *data else {
+                return Err(VALUE_ERROR);
+            };
+            let text = String::from_utf8(std::mem::take(bytes)).map_err(|_| VALUE_ERROR)?;
+            return Ok(object(Object::Text(text.into())));
+        }
+        (Operation::Slice, [_, start, count, 1]) => {
+            let mut data = receiver.borrow_mut();
+            let Object::Bytes(bytes) = &mut *data else {
+                return Err(VALUE_ERROR);
+            };
+            let range = range(*start, *count, bytes.len())?;
+            // Do not keep an arbitrarily large allocation alive for a small slice.
+            let result = if range.start == 0 && bytes.capacity() <= range.len().saturating_mul(2) {
+                bytes.truncate(range.len());
+                std::mem::take(bytes)
+            } else {
+                bytes[range].to_vec()
+            };
+            return Ok(object(Object::Bytes(result)));
+        }
+        _ => {}
+    }
     match operation {
         Operation::Concat | Operation::TextEqual | Operation::TextNotEqual => {
             let right = unsafe { object_at(&args[1]) }.borrow();
@@ -348,6 +385,31 @@ mod tests {
                 &[joined.borrowed_word(), same.borrowed_word()]
             ),
             Ok(0)
+        );
+    }
+
+    #[test]
+    fn private_conversion_chain_reuses_storage_and_validates_inputs() {
+        let input = String::from("日本😀");
+        let pointer = input.as_ptr();
+        let source = Handle::new(Object::Text(input.into()));
+        let bytes = owned(Operation::Encode, &[source.borrowed_word(), 1]);
+        let result = owned(Operation::Slice, &[bytes.borrowed_word(), 0, 6, 1]);
+        let decoded = owned(Operation::Decode, &[result.borrowed_word(), 1]);
+        let value = decoded.borrow();
+        let Object::Text(text) = &*value else {
+            panic!()
+        };
+        assert_eq!(text.as_str(), "日本");
+        assert_eq!(text.as_ptr(), pointer);
+        let invalid = Handle::new(Object::Bytes(vec![0xff]));
+        assert_eq!(
+            call(Operation::Slice, &[invalid.borrowed_word(), -1, 1, 1]),
+            Err(INDEX_ERROR)
+        );
+        assert_eq!(
+            call(Operation::Decode, &[invalid.borrowed_word(), 1]),
+            Err(VALUE_ERROR)
         );
     }
 
