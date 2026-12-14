@@ -3391,6 +3391,45 @@ endfunc
 
 ## `regex`
 
+### `regex.compile`
+
+**関数名**　`compile`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.compile(pattern: str) -> regex.Regex
+```
+
+**引数**
+
+- `pattern` — 正規表現を表す文字列。
+
+**戻り値**　コンパイル済みの正規表現。
+
+**機能説明**　同じ正規表現を `is_match` や `find` で繰り返し使える。不正なパターンを渡すと、`compile` の呼び出し位置で `ValueError` が発生する。
+
+**サンプルコード**
+
+```basic
+import regex
+
+func main()
+    let digits: regex.Regex = regex.compile("[0-9]+")
+    print(regex.is_match(digits, "id=42"))
+    print(regex.find(digits, "id=7"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+7
+```
+
 ### `regex.is_match`
 
 **関数名**　`is_match`
@@ -3401,11 +3440,12 @@ endfunc
 
 ```text
 regex.is_match(pattern: str, text: str) -> bool
+regex.is_match(pattern: regex.Regex, text: str) -> bool
 ```
 
 **引数**
 
-- `pattern` — 検索に使う正規表現。
+- `pattern` — 文字列または `regex.compile` の戻り値。
 - `text` — 検索対象の文字列。
 
 **戻り値**　一致があれば true、なければ false。
@@ -3438,11 +3478,12 @@ true false
 
 ```text
 regex.find(pattern: str, text: str) -> str?
+regex.find(pattern: regex.Regex, text: str) -> str?
 ```
 
 **引数**
 
-- `pattern` — 検索に使う正規表現。
+- `pattern` — 文字列または `regex.compile` の戻り値。
 - `text` — 検索対象の文字列。
 
 **戻り値**　最初のマッチ部分。一致なしは null、長さゼロの一致は空文字列。
