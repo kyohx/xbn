@@ -12,6 +12,25 @@ func probe(value: int[]) -> bool
 endfunc
 
 func test_arrays()
+    let data = [1, 2, 3]
+    let shared = data
+    let i = 0
+    while i < len(data)
+        shared[i] = len(data) - i
+        i += 1
+    endwhile
+    test.assert_equal(data[2], 1)
+    i = 0
+    while i < len(data)
+        remove_at(shared, 0)
+        i += 1
+    endwhile
+    test.assert_equal(i, 2)
+    test.assert_equal(len(data), 1)
+    while len(data) > 0
+        data = []
+    endwhile
+    test.assert_equal(len(shared), 1)
     let a = saved
     let b = a
     a = a
