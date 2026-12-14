@@ -18,6 +18,21 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn regex_patterns_preserve_argument_diagnostics() {
+    for call in [
+        r#"regex.is_match(42, "abc")"#,
+        r#"regex.find("abc", 42)"#,
+        r#"regex.find(regex.compile("abc"), 42)"#,
+        r#"regex.compile(42)"#,
+    ] {
+        let source = format!("import regex\nfunc main()\n{call}\nendfunc\n");
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains("必要な型は `str`"), "{error:?}");
+        assert_eq!(error.span.start, source.find("42").unwrap());
+    }
+}
+
+#[test]
 fn struct_defaults_accept_all_arities_and_formatted_source() {
     let source = "struct Point\nx: float = 0.0\ny: float = x * 2\nendstruct\nstruct Mixed\nname: str\npoint: Point = Point()\nendstruct\nstruct Pair[T]\nfirst: T\nsecond: T = first\nvalues: T[] = [first, second]\nendstruct\nfunc make[T](value: T) -> Pair[T]\nreturn Pair[T](value)\nendfunc\nfunc main()\nlet a = Point()\nlet b = Point(30)\nlet c = Point(10, 20)\nlet d = Mixed(\"label\")\nlet e = Mixed(\"label\", c)\nlet f = Pair[int](42)\nlet g = Pair[str](\"text\", \"other\")\nlet h = make(true)\nendfunc\n";
     check(source).unwrap();
