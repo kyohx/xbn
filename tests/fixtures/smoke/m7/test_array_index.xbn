@@ -28,6 +28,14 @@ func rebind() -> int
     return 110
 endfunc
 
+func grow(data: int[]) -> int
+    data[0] = 99
+    for i = 1 to 128
+        append(data, i)
+    next
+    return 3
+endfunc
+
 func test_array_index()
     let data = [1, 2]
     let shared = data
@@ -78,6 +86,48 @@ func test_array_index()
     catch error: IndexError
         test.assert_equal(len(shared), 1)
         test.assert_equal(shared[0], 2)
+    endtry
+
+    let counters = [10]
+    let same = counters
+    evaluations = 0
+    receiver(counters)[index(zero)] += 2
+    test.assert_equal(evaluations, 12)
+    test.assert_equal(same[0], 12)
+    counters[zero] += grow(same)
+    test.assert_equal(counters[0], 15, "伸長前の値を使い、伸長後の配列に書く")
+    test.assert_equal(len(same), 129)
+    let bad_index = len(counters)
+    evaluations = 0
+    try
+        receiver(counters)[index(bad_index)] += rhs()
+        test.assert(false, "範囲外なら右辺を実行しない")
+    catch error: IndexError
+        test.assert_equal(evaluations, 12)
+    endtry
+
+    let suffix = texts[0]
+    texts[zero] += suffix
+    test.assert_equal(text_alias[0], "firstfirst")
+    test.assert_equal(suffix, "first")
+    let numbers = [3.0]
+    let divisor = 2.0
+    numbers[zero] /= divisor
+    test.assert_equal(numbers[0], 1.5)
+    let matrix = array(4, 2, 2)
+    matrix[1, 0] *= 2
+    test.assert_equal(matrix[1, 0], 8)
+    let limit = [9223372036854775807]
+    try
+        limit[zero] += 1
+        test.assert(false, "加算の失敗時に元の値を残す")
+    catch error: OverflowError
+        test.assert_equal(limit[0], 9223372036854775807)
+    endtry
+    try
+        limit[bad_index] += 1
+        test.assert(false, "更新前に範囲を検査する")
+    catch error: IndexError
     endtry
 
     let previous = original

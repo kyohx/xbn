@@ -180,6 +180,7 @@ operations! {
     ArrayGet,
     ArrayCheckIndex,
     ArraySet,
+    ArrayUpdate,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -191,6 +192,7 @@ pub const PRINT_ARRAY: i64 = 5;
 pub const PRINT_DEBUG: i64 = 6;
 pub const PRINT_OPTIONAL: i64 = 8;
 
+pub const ADD_OVERFLOW: i32 = 1;
 pub const INDEX_ERROR: i32 = 5;
 pub const VALUE_ERROR: i32 = 6;
 pub const SIZE_OVERFLOW: i32 = 7;
@@ -294,6 +296,7 @@ impl Operation {
             ArrayGet => "xb_array_get",
             ArrayCheckIndex => "xb_array_check_index",
             ArraySet => "xb_array_set",
+            ArrayUpdate => "xb_array_update",
             _ => "xb_collection_op",
         }
     }
