@@ -969,7 +969,13 @@ impl Builder {
         } else {
             Operation::BytesLiteral
         };
-        self.runtime(op, vec![addr, len], true).unwrap()
+        let mut args = vec![addr, len];
+        // LiteralAddress denotes read-only data in the executable. Only mark
+        // verified UTF-8; an unmarked value retains the runtime's ValueError.
+        if op == Operation::TextLiteral && std::str::from_utf8(data).is_ok() {
+            args.push(self.integer(1));
+        }
+        self.runtime(op, args, true).unwrap()
     }
 
     fn assignment_value(&mut self, expr: &HirExpr) -> ValueId {
@@ -1431,6 +1437,27 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    #[test]
+    fn only_immutable_string_literals_get_the_static_flag() {
+        let ast = parse("func main()\nlet s = \"日😀\"\nlet b = b\"AB\"\nendfunc").unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let mut literal_calls = Vec::new();
+        for block in &mir.functions[0].blocks {
+            if let Some(Terminator::Call {
+                target: CallTarget::Runtime(op @ (Operation::TextLiteral | Operation::BytesLiteral)),
+                args,
+                ..
+            }) = block.terminator.as_ref()
+            {
+                literal_calls.push((*op, args.len()));
+            }
+        }
+        assert_eq!(
+            literal_calls,
+            [(Operation::TextLiteral, 3), (Operation::BytesLiteral, 2)]
+        );
+    }
 
     #[test]
     fn owned_slots_are_released_when_a_call_fails() {

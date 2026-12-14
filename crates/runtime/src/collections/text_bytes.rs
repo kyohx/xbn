@@ -1,8 +1,8 @@
 use super::*;
-use std::{cell::Cell, ops::Deref};
+use std::{borrow::Cow, cell::Cell, ops::Deref};
 
 pub(super) struct Text {
-    value: String,
+    value: Cow<'static, str>,
     character_count: Cell<usize>,
 }
 
@@ -11,7 +11,7 @@ impl Text {
     const UNCOUNTED: usize = usize::MAX;
 
     pub(super) fn as_str(&self) -> &str {
-        self.value.as_str()
+        self.value.as_ref()
     }
 
     fn character_count(&self) -> usize {
@@ -28,7 +28,7 @@ impl Text {
 impl From<String> for Text {
     fn from(value: String) -> Self {
         Self {
-            value,
+            value: Cow::Owned(value),
             character_count: Cell::new(Self::UNCOUNTED),
         }
     }
@@ -49,18 +49,30 @@ impl Deref for Text {
 }
 
 // Argument handles and literal pointers come from type-checked generated code.
+// A trailing 1 on TextLiteral promises immutable, static, valid UTF-8 data.
+// Older compilers supply only pointer and length; older runtimes ignore the flag.
 pub(super) unsafe fn execute(operation: Operation, args: &[Word]) -> Result<Word, i32> {
     match operation {
         Operation::TextLiteral | Operation::BytesLiteral => {
             let bytes =
-                unsafe { std::slice::from_raw_parts(args[0] as *const u8, args[1] as usize) }
-                    .to_vec();
-            return if operation == Operation::BytesLiteral {
-                Ok(object(Object::Bytes(bytes)))
+                unsafe { std::slice::from_raw_parts(args[0] as *const u8, args[1] as usize) };
+            if operation == Operation::BytesLiteral {
+                return Ok(object(Object::Bytes(bytes.to_vec())));
+            }
+            let text = if matches!(args, [_, _, 1]) {
+                // MIR validates these bytes before marking the executable's
+                // read-only data. Nothing borrowed from a caller enters here.
+                let value = unsafe { std::str::from_utf8_unchecked(bytes) };
+                Text {
+                    value: Cow::Borrowed(value),
+                    character_count: Cell::new(Text::UNCOUNTED),
+                }
             } else {
-                let text = String::from_utf8(bytes).map_err(|_| VALUE_ERROR)?;
-                Ok(object(Object::Text(text.into())))
+                String::from_utf8(bytes.to_vec())
+                    .map_err(|_| VALUE_ERROR)?
+                    .into()
             };
+            return Ok(object(Object::Text(text)));
         }
         _ => {}
     }
@@ -295,6 +307,25 @@ mod tests {
                 call(Operation::Substr, &[word, 0, index + 2]),
                 Err(INDEX_ERROR)
             );
+        }
+    }
+
+    #[test]
+    fn marked_literals_share_static_data_but_not_mutable_bytes() {
+        for input in ["", "a\0b", "日本😀"] {
+            let args = [input.as_ptr() as Word, input.len() as Word, 1];
+            let first = owned(Operation::TextLiteral, &args);
+            let second = owned(Operation::TextLiteral, &args);
+            drop(first);
+            let data = second.borrow();
+            let Object::Text(text) = &*data else { panic!() };
+            assert!(matches!(text.value, Cow::Borrowed(_)));
+            assert_eq!(text.as_ptr(), input.as_ptr());
+            assert_eq!(text.as_str(), input);
+            assert_eq!(text.character_count(), input.chars().count());
+            let encoded = owned(Operation::Encode, &[second.borrowed_word()]);
+            call(Operation::Append, &[encoded.borrowed_word(), 42]).unwrap();
+            assert_eq!(text.as_str(), input);
         }
     }
 
