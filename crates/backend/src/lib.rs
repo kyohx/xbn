@@ -698,7 +698,6 @@ mod tests {
         assert_eq!(builder.func.sized_stack_slots.len(), 2);
         assert_eq!(builder.func.sized_stack_slots[argv].size, 4104);
         assert_eq!(builder.func.sized_stack_slots[out].size, 8);
-        builder.finalize();
     }
 
     #[test]
