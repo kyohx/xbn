@@ -303,6 +303,33 @@ pub unsafe extern "C" fn xb_array_set(receiver: Word, value: Word, index: Word) 
     }
 }
 
+fn collection_len(receiver: &Object) -> Result<Word, i32> {
+    Ok(match receiver {
+        Object::Array(array) => array.elements.len(),
+        Object::Bytes(bytes) => bytes.len(),
+        Object::Text(text) => text.len(),
+        Object::Dict(dict) => dict.len(),
+        Object::Set(set) => set.items.len(),
+        _ => return Err(VALUE_ERROR),
+    } as Word)
+}
+
+/// The compiler supplies a live collection and a writable result slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_collection_len(receiver: Word, result: *mut Word) -> i32 {
+    if receiver == 0 {
+        return VALUE_ERROR;
+    }
+    let receiver = unsafe { object_at(&receiver) }.borrow();
+    match collection_len(&receiver) {
+        Ok(len) => {
+            unsafe { result.write(len) };
+            0
+        }
+        Err(status) => status,
+    }
+}
+
 /// Called only by compiled code with type-checked argument words and a result slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xb_collection_op(
@@ -539,16 +566,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             array.elements.remove(index);
             Ok(())
         }),
-        Operation::Len => Ok(match &*receiver.borrow() {
-            Object::Array(array) => array.elements.len(),
-            Object::Bytes(bytes) => bytes.len(),
-            Object::Text(text) => text.len(),
-            Object::Dict(dict) => dict.len(),
-            Object::Set(set) => set.items.len(),
-            _ => {
-                return Err(VALUE_ERROR);
-            }
-        } as Word),
+        Operation::Len => collection_len(&receiver.borrow()),
         Operation::Dimension => {
             if let Object::Array(array) = &*receiver.borrow() {
                 let dim = checked_index(args[1], array.shape.len())?;
