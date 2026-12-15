@@ -1,3 +1,4 @@
+mod array_reads;
 mod exceptions;
 mod stable;
 mod testing;
@@ -394,6 +395,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
             module: function.module.0,
         },
         current: Some(BlockId(0)),
+        array_reads: array_reads::Reads::default(),
         loop_targets: Vec::new(),
         span: Span { start: 0, end: 0 },
         handlers: Vec::new(),
@@ -438,6 +440,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
 struct Builder {
     program: MirFunction,
     current: Option<BlockId>,
+    array_reads: array_reads::Reads,
     loop_targets: Vec<LoopTargets>,
     locals: Vec<Slot>,
     temporaries: Vec<Slot>,
@@ -455,6 +458,7 @@ struct LoopTargets {
     exit: Destination,
     advance: Destination,
     finally_depth: usize,
+    has_break: bool,
 }
 
 impl Builder {
@@ -633,13 +637,15 @@ impl Builder {
                     self.for_loop(local_slot(*local), start, end, step, body);
                 }
                 HirStmt::Break | HirStmt::Continue => {
-                    let targets = *self.loop_targets.last().unwrap();
+                    let targets = self.loop_targets.last_mut().unwrap();
                     let target = if matches!(stmt, HirStmt::Break) {
+                        targets.has_break = true;
                         targets.exit
                     } else {
                         targets.advance
                     };
-                    self.transfer(Transfer::Jump(target), targets.finally_depth);
+                    let depth = targets.finally_depth;
+                    self.transfer(Transfer::Jump(target), depth);
                 }
                 HirStmt::Switch {
                     target,
@@ -735,9 +741,11 @@ impl Builder {
             let condition = self.scalar_expression(&branch.condition);
             let body_block = self.new_block();
             let next = self.new_block();
+            let reads = self.array_reads;
             self.branch(condition, body_block, next);
 
             self.start(body_block);
+            self.array_reads = reads;
             self.statements(&branch.body);
             self.finish(Terminator::Jump(join));
             self.start(next);
@@ -761,6 +769,7 @@ impl Builder {
                 ..destination
             },
             finally_depth: self.finally_stack.len(),
+            has_break: false,
         });
     }
 
@@ -789,18 +798,23 @@ impl Builder {
 
         self.start(header);
         let condition = self.scalar_expression(condition);
+        let reads = self.array_reads;
         self.branch(condition, body_block, exit);
 
         self.start(body_block);
         self.push_loop_targets(exit, advance, self.locals.len());
         self.statements(body);
-        self.loop_targets.pop();
+        let targets = self.loop_targets.pop().unwrap();
         self.finish(Terminator::Jump(advance));
         self.start(advance);
         self.mark_safepoint();
         self.finish(Terminator::Jump(header));
 
         self.start(exit);
+        // Only a failed condition reaches this exit if no break bypasses it.
+        if !targets.has_break {
+            self.array_reads = reads;
+        }
         self.cached_length = previous;
     }
 
@@ -1165,8 +1179,22 @@ impl Builder {
             Callee::Builtin(op) => CallTarget::Runtime(*op),
             Callee::Indirect(expr) => CallTarget::Indirect(self.expression(expr)),
         };
-        let borrow_receiver = matches!(target, CallTarget::Runtime(Operation::ArrayGet))
-            && args[1..].iter().all(is_infallible_value);
+        let array_read = matches!(target, CallTarget::Runtime(Operation::ArrayGet));
+        // Record reads create independent copies, not aliases of the stored value.
+        let address = if use_result && array_read && expr.ty.storage_kind() != 2 {
+            array_reads::Address::of(args)
+        } else {
+            None
+        };
+        if let Some(address) = address
+            && let Some(value) = self.array_reads.get(address)
+        {
+            if expr.ty.is_managed() {
+                self.emit(Instruction::Retain { value });
+            }
+            return Some(value);
+        }
+        let borrow_receiver = array_read && args[1..].iter().all(is_infallible_value);
         let args = args
             .iter()
             .enumerate()
@@ -1187,6 +1215,9 @@ impl Builder {
         let previous_span = self.span;
         self.span = expr.span;
         let result = self.lower_call(target, args, returns_value, use_result);
+        if let (Some(address), Some(value)) = (address, result) {
+            self.array_reads.remember(address, value);
+        }
         self.span = previous_span;
         result
     }
@@ -1207,6 +1238,7 @@ impl Builder {
         returns_value: bool,
         use_result: bool,
     ) -> Option<ValueId> {
+        let reads = self.array_reads;
         let result = (returns_value && use_result).then(|| self.fresh_value());
         let status = self.fresh_value();
         let failure = self.new_block();
@@ -1233,6 +1265,12 @@ impl Builder {
         });
         self.forward(self.handlers.last().copied());
         self.start(next);
+        if matches!(
+            target,
+            CallTarget::Runtime(Operation::ArrayGet | Operation::ArrayCheckIndex)
+        ) {
+            self.array_reads = reads;
+        }
         result
     }
 
@@ -1457,10 +1495,19 @@ impl Builder {
 
     fn start(&mut self, block: BlockId) {
         debug_assert!(self.current.is_none());
+        // Never carry reads across a join or back edge without proof of dominance.
+        self.array_reads = array_reads::Reads::default();
         self.current = Some(block);
     }
 
     fn emit(&mut self, instruction: Instruction) {
+        match instruction {
+            Instruction::Store { slot, .. } | Instruction::ClearSlot { slot } => {
+                self.array_reads.invalidate(slot)
+            }
+            Instruction::StoreGlobal { .. } => self.array_reads = array_reads::Reads::default(),
+            _ => {}
+        }
         self.program.blocks[self.current.unwrap().0]
             .instructions
             .push(instruction);

@@ -106,6 +106,47 @@ func test_array_index()
         test.assert_equal(shared[0], 2)
     endtry
 
+    let pair = [9, 5, 7]
+    let right = 2
+    while pair[right] > 5
+        right -= 1
+    endwhile
+    if zero <= right then
+        let old = pair[zero]
+        pair[zero] = pair[right]
+        pair[right] = old
+    endif
+    test.assert_equal(pair[0], 5)
+    test.assert_equal(pair[1], 9)
+
+    let pair_alias = pair
+    let before = pair[zero]
+    pair_alias[zero] = 8
+    let after = pair[zero]
+    test.assert_equal(before + after, 13)
+    while pair[zero] == 8
+        pair_alias[zero] = 4
+        break
+    endwhile
+    test.assert_equal(pair[zero], 4)
+    try
+        let last = pair[2]
+        shrink(pair_alias)
+        let invalid = pair[2]
+        test.assert(false, "要素を削除した後の境界検査")
+    catch error: IndexError
+    endtry
+
+    let words = ["ab"]
+    let word = words[0]
+    let same = words[0]
+    words[0] = "cd"
+    test.assert_equal(word + same, "abab")
+    let first = rows[0]
+    let second = rows[0]
+    first[0] = 11
+    test.assert_equal(second[0], 11)
+
     let previous = original
     original[zero] = rebind()
     test.assert_equal(previous[0], 110)
