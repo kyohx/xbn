@@ -6,6 +6,7 @@ struct Wrapper
 endstruct
 
 func test_records()
+    check_literal_field()
     let n: records.Number = 7
     let a = records.create(n)
     let b = records.change(a)
@@ -24,4 +25,40 @@ func test_records()
     two.items = [11]
     test.assert_equal(one.items[0], 9, "置換前の参照")
     test.assert_equal(two.items[0], 11, "置換した参照")
+endfunc
+
+struct Projection
+    first: int
+    items: int[]
+    last: int
+endstruct
+
+func mark(trace: int[], n: int) -> int
+    append(trace, n)
+    if n == 0 then
+        throw ValueError("unused")
+    endif
+    return n
+endfunc
+
+func check_literal_field()
+    let trace: int[] = []
+    let items = Projection(mark(trace, 1), trace, mark(trace, 2)).items
+    test.assert_equal(len(items), 2)
+    test.assert_equal(items[0], 1)
+    test.assert_equal(items[1], 2)
+    items[0] = 7
+    test.assert_equal(trace[0], 7)
+    try
+        let value = Projection(mark(trace, 3), [4], mark(trace, 0)).first
+        test.assert(false, "unused initializer must throw")
+    catch err: ValueError
+        test.assert_equal(trace[3], 0)
+    endtry
+    try
+        let value = Projection(mark(trace, 0), [5], mark(trace, 6)).items
+        test.assert(false, "later initializers must not run")
+    catch err: ValueError
+        test.assert_equal(len(trace), 5)
+    endtry
 endfunc

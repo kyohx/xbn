@@ -330,6 +330,50 @@ pub unsafe extern "C" fn xb_collection_len(receiver: Word, result: *mut Word) ->
     }
 }
 
+/// The compiler supplies a live rank-one array and a type-checked compound assignment.
+/// No user code runs while the element is borrowed. Failed operations leave it unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_array_update(
+    receiver: Word,
+    rhs: Word,
+    index: Word,
+    operator: Word,
+    float: Word,
+) -> i32 {
+    use xb_abi::numeric::Binary;
+
+    let receiver = unsafe { object_at(&receiver) };
+    match Object::edit_container(receiver, |object| {
+        let Object::Array(array) = object else {
+            return Err(VALUE_ERROR);
+        };
+        let index = usize::try_from(index).map_err(|_| INDEX_ERROR)?;
+        let element = array.elements.get_mut(index).ok_or(INDEX_ERROR)?;
+        let op = Binary::from_word(operator).ok_or(VALUE_ERROR)?;
+        match element {
+            Value::Word(lhs) => {
+                *lhs = if op == Binary::Add && float == 0 {
+                    // Integer addition has a more specific diagnostic than other operators.
+                    lhs.checked_add(rhs).ok_or(xb_abi::ADD_OVERFLOW)?
+                } else {
+                    op.evaluate(float != 0, *lhs, rhs)?
+                };
+            }
+            Value::Ref(lhs) if op == Binary::Add => {
+                // Only strings support compound assignment on references.
+                let args = [lhs.borrowed_word(), rhs];
+                let result = unsafe { text_bytes::execute(Operation::Concat, &args) }?;
+                *lhs = unsafe { Handle::from_owned_word(result) }.expect("concat returns text");
+            }
+            _ => return Err(VALUE_ERROR),
+        }
+        Ok(())
+    }) {
+        Ok(_) => 0,
+        Err(status) => status,
+    }
+}
+
 /// Called only by compiled code with type-checked argument words and a result slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xb_collection_op(

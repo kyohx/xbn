@@ -481,7 +481,8 @@ fn define_body(
                         | Operation::BytesSet
                         | Operation::ArrayGet
                         | Operation::ArrayCheckIndex
-                        | Operation::ArraySet),
+                        | Operation::ArraySet
+                        | Operation::ArrayUpdate),
                     ) => {
                         let runtime = module.declare_function(
                             op.runtime_symbol(),
@@ -840,6 +841,30 @@ endfunc
             !file.symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
         );
+    }
+
+    #[test]
+    fn updates_rank_one_array_without_separate_read_and_write() {
+        let source = r#"
+func update(values: int[], index: int, delta: int)
+    values[index] += delta
+endfunc
+
+func main()
+endfunc
+"#;
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let calls = |name| {
+            file.symbols()
+                .any(|symbol| symbol.is_undefined() && symbol_name(symbol.name().ok(), name))
+        };
+        assert!(calls("xb_array_update"));
+        for name in ["xb_array_get", "xb_array_check_index", "xb_array_set"] {
+            assert!(!calls(name), "unexpected call to {name}");
+        }
     }
 
     #[test]
