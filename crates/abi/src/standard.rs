@@ -94,6 +94,7 @@ pub enum PublicType {
     Duration,
     Options,
     Response,
+    Regex,
 }
 
 impl PublicType {
@@ -102,6 +103,7 @@ impl PublicType {
             Self::File => Module::Files,
             Self::ProcessResult => Module::System,
             Self::Json => Module::Json,
+            Self::Regex => Module::Regex,
             Self::Options | Self::Response => Module::Http,
             Self::Date | Self::Time | Self::DateTime | Self::Duration => Module::Datetime,
             _ => Module::Net,
@@ -117,6 +119,7 @@ impl PublicType {
             Self::ProcessResult => "ProcessResult",
             Self::Datagram => "Datagram",
             Self::Json => "Json",
+            Self::Regex => "Regex",
             Self::Date => "Date",
             Self::Time => "Time",
             Self::DateTime => "DateTime",
@@ -141,6 +144,7 @@ impl PublicType {
             Self::Duration,
             Self::Options,
             Self::Response,
+            Self::Regex,
         ]
         .into_iter()
         .find(|ty| ty.module() == module && ty.name() == name)
@@ -241,8 +245,11 @@ functions! {
     Http.patch(String, Bytes) -> Public(Response) => HttpPatch;
     Http.patch(String, String, Public(Options)) -> Public(Response) => HttpPatch;
     Http.patch(String, Bytes, Public(Options)) -> Public(Response) => HttpPatch;
+    Regex.compile(String) -> Public(Regex) => RegexCompile;
     Regex.is_match(String, String) -> Bool => RegexIsMatch;
+    Regex.is_match(Public(Regex), String) -> Bool => RegexIsMatch;
     Regex.find(String, String) -> OptionalString => RegexFind;
+    Regex.find(Public(Regex), String) -> OptionalString => RegexFind;
     Json.parse(String) -> Public(Json) => JsonParse;
     Json.stringify(Public(Json)) -> String => JsonStringify;
     Json.null() -> Public(Json) => JsonNull;

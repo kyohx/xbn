@@ -14,3 +14,13 @@ missing key
 bad index
 a aaa true null true
 invalid regex
+true 42
+true 42
+false null
+false null
+true 123
+true 123
+true true
+42 a
+invalid compile
+7

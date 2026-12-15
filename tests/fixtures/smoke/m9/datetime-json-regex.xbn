@@ -67,4 +67,22 @@ func main()
     catch error: ValueError
         print("invalid regex")
     endtry
+
+    let digits: regex.Regex = regex.compile("[0-9]+")
+    let saved = digits
+    for text in ["id=42", "x", "😀123"]
+        print(regex.is_match(digits, text), regex.find(saved, text))
+        print(regex.is_match("[0-9]+", text), regex.find("[0-9]+", text))
+    next
+    print((regex.find(regex.compile("a*"), "x") ?? "absent") == "", regex.is_match(regex.compile("^.$"), "😀"))
+    try
+        let patterns = [digits, regex.compile("a|ab")]
+        let other = copy(patterns)
+        patterns[0] = regex.compile("z")
+        print(regex.find(other[0], "id=42"), regex.find(other[1], "ab"))
+        regex.compile("[")
+    catch error: ValueError
+        print("invalid compile")
+    endtry
+    print(regex.find(saved, "id=7"))
 endfunc

@@ -29,6 +29,32 @@ func rebind() -> int
 endfunc
 
 func test_array_index()
+    let empty: int[] = []
+    for i = 0 to len(empty) - 1
+        empty[i] = i + 1
+    next
+    for i = len(empty) - 1 to 0 step -1
+        empty[i] = i + 1
+    next
+    let scan = [1, 2, 3]
+    for i = len(scan) - 1 to 0 step -1
+        scan[i] = scan[i] + i
+    next
+    test.assert_equal(scan[2], 5)
+    for i = 1 to len(scan) - 1 step 9223372036854775807
+        scan[i] = i + 1
+    next
+    test.assert_equal(scan[1], 2)
+    let scan_ref = scan
+    try
+        for i = 0 to len(scan) - 1
+            remove_at(scan_ref, 0)
+            scan[i] = 1 // (1 - i)
+        next
+        test.assert(false, "削除後は右辺より先に添字を検査する")
+    catch error: IndexError
+        test.assert_equal(len(scan), 1)
+    endtry
     let data = [1, 2]
     let shared = data
     let zero = 0
