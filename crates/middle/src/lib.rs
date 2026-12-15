@@ -1,4 +1,7 @@
+mod array_reads;
 mod exceptions;
+mod iteration;
+mod stable;
 mod testing;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
@@ -27,6 +30,30 @@ fn byte_literal(value: &HirExpr) -> Option<i64> {
         }] => Some(*value),
         _ => None,
     }
+}
+
+// The for counter is read-only. Both ranges are inclusive, so an empty
+// collection (upper bound -1) executes neither body. Checked advancement
+// already exits on overflow. Do not trust arbitrary step expressions.
+fn bounded_array(start: &HirExpr, end: &HirExpr, step: &HirExpr) -> Option<LocalId> {
+    let (low, high) = match &step.kind {
+        HirExprKind::Int(1..) => (start, end),
+        HirExprKind::Int(..=-1) => (end, start),
+        HirExprKind::Int(0) => return None,
+        HirExprKind::Unary(UnaryOp::Negate, value)
+            if matches!(value.kind, HirExprKind::Int(1..)) =>
+        {
+            (end, start)
+        }
+        _ => return None,
+    };
+    if matches!(low.kind, HirExprKind::Int(0..))
+        && let HirExprKind::Binary(BinaryOp::Subtract, len, offset) = &high.kind
+        && matches!(offset.kind, HirExprKind::Int(1))
+    {
+        return stable::length_local(len);
+    }
+    None
 }
 
 // These expressions can be evaluated before or after a bounds check without side effects.
@@ -171,7 +198,7 @@ pub enum FailureCode {
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeError {
-    AddOverflow = 1,
+    AddOverflow = xb_semantic::ADD_OVERFLOW,
     NegateOverflow = 2,
     ZeroStep = 3,
     UninitializedGlobal = 4,
@@ -369,11 +396,13 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
             module: function.module.0,
         },
         current: Some(BlockId(0)),
+        array_reads: array_reads::Reads::default(),
         loop_targets: Vec::new(),
         span: Span { start: 0, end: 0 },
         handlers: Vec::new(),
         finally_stack: Vec::new(),
         finally_frames: Vec::new(),
+        cached_length: None,
         return_slot: None,
         locals: Vec::new(),
         temporaries: Vec::new(),
@@ -412,6 +441,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
 struct Builder {
     program: MirFunction,
     current: Option<BlockId>,
+    array_reads: array_reads::Reads,
     loop_targets: Vec<LoopTargets>,
     locals: Vec<Slot>,
     temporaries: Vec<Slot>,
@@ -419,14 +449,17 @@ struct Builder {
     handlers: Vec<Destination>,
     finally_stack: Vec<usize>,
     finally_frames: Vec<FinallyFrame>,
+    cached_length: Option<(LocalId, ValueId)>,
     return_slot: Option<Slot>,
 }
 
 #[derive(Clone, Copy)]
 struct LoopTargets {
+    in_bounds: Option<(LocalId, Slot)>,
     exit: Destination,
     advance: Destination,
     finally_depth: usize,
+    has_break: bool,
 }
 
 impl Builder {
@@ -452,17 +485,22 @@ impl Builder {
                     value,
                     initialize,
                 } => {
-                    let managed = value.ty.is_managed();
-                    let value = self.assignment_value(value);
                     let slot = local_slot(*local);
-                    if managed {
-                        if *initialize {
-                            self.program.managed_slots.push(slot);
-                            self.locals.push(slot);
-                        }
-                        self.copy_to_slot(slot, value);
-                    } else {
+                    if *initialize && value.ty.is_managed() {
+                        // A fresh local has no prior owner. Its scope clears the slot
+                        // on every exit, including continue and exception edges.
+                        let value = self.transfer_value(value);
+                        self.program.managed_slots.push(slot);
+                        self.locals.push(slot);
                         self.store(slot, value);
+                    } else {
+                        let managed = value.ty.is_managed();
+                        let value = self.assignment_value(value);
+                        if managed {
+                            self.copy_to_slot(slot, value);
+                        } else {
+                            self.store(slot, value);
+                        }
                     }
                 }
                 HirStmt::StoreGlobal {
@@ -533,6 +571,7 @@ impl Builder {
                     value,
                     operator,
                 } => {
+                    let proved = self.index_in_bounds(target, indices);
                     let dictionary = matches!(target.ty, Type::Dict(..));
                     let bytes = target.ty == Type::Bytes;
                     let array = matches!(target.ty, Type::Array(_, 1));
@@ -546,7 +585,24 @@ impl Builder {
                     };
                     let mut args = vec![target];
                     args.extend(indices.iter().map(|index| self.expression(index)));
-                    let replacement = if let Some(operator) = operator {
+                    let mut operation = if bytes {
+                        Operation::BytesSet
+                    } else if array {
+                        Operation::ArraySet
+                    } else {
+                        Operation::Set
+                    };
+                    let replacement = if let Some(operator) = operator
+                        && array
+                        && is_infallible_value(value)
+                    {
+                        // Only a pure, non-throwing RHS may precede the checked read.
+                        // Calls (including reads that can fail) keep the read and write separate.
+                        operation = Operation::ArrayUpdate;
+                        args.push(self.integer(*operator as i64));
+                        args.push(self.integer(i64::from(value.ty == Type::Float)));
+                        self.expression(value)
+                    } else if let Some(operator) = operator {
                         let get = if array { Operation::ArrayGet } else { Operation::Get };
                         self.compound_value(get, args.clone(), value, *operator)
                     } else if bytes && let Some(value) = byte_literal(value) {
@@ -556,22 +612,15 @@ impl Builder {
                     } else {
                         if array {
                             // Loading an evaluated local or a literal cannot fail or resize the array.
-                            if !is_infallible_value(value) {
+                            if !proved && !is_infallible_value(value) {
                                 self.runtime(Operation::ArrayCheckIndex, args.clone(), false);
                             }
-                        } else if !dictionary {
+                        } else if !dictionary && !proved {
                             self.runtime(Operation::CheckIndex, args.clone(), false);
                         }
                         self.expression(value)
                     };
                     args.insert(1, replacement);
-                    let operation = if bytes {
-                        Operation::BytesSet
-                    } else if array {
-                        Operation::ArraySet
-                    } else {
-                        Operation::Set
-                    };
                     self.runtime(operation, args, false);
                 }
                 HirStmt::ForIn {
@@ -604,13 +653,15 @@ impl Builder {
                     self.for_loop(local_slot(*local), start, end, step, body);
                 }
                 HirStmt::Break | HirStmt::Continue => {
-                    let targets = *self.loop_targets.last().unwrap();
+                    let targets = self.loop_targets.last_mut().unwrap();
                     let target = if matches!(stmt, HirStmt::Break) {
+                        targets.has_break = true;
                         targets.exit
                     } else {
                         targets.advance
                     };
-                    self.transfer(Transfer::Jump(target), targets.finally_depth);
+                    let depth = targets.finally_depth;
+                    self.transfer(Transfer::Jump(target), depth);
                 }
                 HirStmt::Switch {
                     target,
@@ -706,9 +757,11 @@ impl Builder {
             let condition = self.scalar_expression(&branch.condition);
             let body_block = self.new_block();
             let next = self.new_block();
+            let reads = self.array_reads;
             self.branch(condition, body_block, next);
 
             self.start(body_block);
+            self.array_reads = reads;
             self.statements(&branch.body);
             self.finish(Terminator::Jump(join));
             self.start(next);
@@ -725,16 +778,34 @@ impl Builder {
             temporaries: self.temporaries.len(),
         };
         self.loop_targets.push(LoopTargets {
+            in_bounds: None,
             exit: destination,
             advance: Destination {
                 block: advance,
                 ..destination
             },
             finally_depth: self.finally_stack.len(),
+            has_break: false,
         });
     }
 
     fn while_loop(&mut self, condition: &HirExpr, body: &[HirStmt]) {
+        // A direct comparison evaluates len even on the zero-iteration path.
+        // Never move it past a fallible operand or out of a short-circuit expression.
+        let previous = self.cached_length;
+        if let HirExprKind::Binary(BinaryOp::Compare(_), left, right) = &condition.kind {
+            let (other, length) = if is_infallible_value(left) {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if is_infallible_value(other)
+                && let Some(local) = stable::length_local(length)
+                && stable::stable_length(body, local)
+            {
+                self.cached_length = Some((local, self.scalar_expression(length)));
+            }
+        }
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
@@ -743,18 +814,36 @@ impl Builder {
 
         self.start(header);
         let condition = self.scalar_expression(condition);
+        let reads = self.array_reads;
         self.branch(condition, body_block, exit);
 
         self.start(body_block);
         self.push_loop_targets(exit, advance, self.locals.len());
         self.statements(body);
-        self.loop_targets.pop();
+        let targets = self.loop_targets.pop().unwrap();
         self.finish(Terminator::Jump(advance));
         self.start(advance);
         self.mark_safepoint();
         self.finish(Terminator::Jump(header));
 
         self.start(exit);
+        // Only a failed condition reaches this exit if no break bypasses it.
+        if !targets.has_break {
+            self.array_reads = reads;
+        }
+        self.cached_length = previous;
+    }
+
+    // The proof only removes the preflight before the RHS. Keep the checked
+    // runtime store, including its ownership and error-handling contract.
+    fn index_in_bounds(&self, target: &HirExpr, indices: &[HirExpr]) -> bool {
+        let Some((array, counter)) = self.loop_targets.last().and_then(|scope| scope.in_bounds)
+        else {
+            return false;
+        };
+        matches!(target.ty, Type::Array(_, 1) | Type::Bytes)
+            && matches!(target.kind, HirExprKind::Local(id) if id == array)
+            && matches!(indices, [HirExpr { kind: HirExprKind::Local(id), .. }] if local_slot(*id) == counter)
     }
 
     fn for_loop(
@@ -765,6 +854,9 @@ impl Builder {
         step: &HirExpr,
         body: &[HirStmt],
     ) {
+        let in_bounds = bounded_array(start, end, step)
+            .filter(|&array| stable::stable_length(body, array))
+            .map(|array| (array, slot));
         let start = self.expression(start);
         let end = self.expression(end);
         let step = self.expression(step);
@@ -800,6 +892,7 @@ impl Builder {
         self.start(body_block);
         self.store(slot, value);
         self.push_loop_targets(exit, advance, self.locals.len());
+        self.loop_targets.last_mut().unwrap().in_bounds = in_bounds;
         self.statements(body);
         self.loop_targets.pop();
 
@@ -817,11 +910,20 @@ impl Builder {
 
     fn for_in(&mut self, slot: Slot, element: &Type, iterable: &HirExpr, body: &[HirStmt]) {
         let source = self.expression(iterable);
-        let snapshot = self
-            .runtime(Operation::Snapshot, vec![source], true)
-            .unwrap();
-        self.own_temporary(snapshot);
-        let len = self.runtime(Operation::Len, vec![snapshot], true).unwrap();
+        // expression() keeps the source alive through every exit. Sets need
+        // materialization and multidimensional arrays need a flattened shape.
+        let sequence = if matches!(iterable.ty, Type::Array(_, 1) | Type::Bytes)
+            && iteration::read_only_body(body)
+        {
+            source
+        } else {
+            let snapshot = self
+                .runtime(Operation::Snapshot, vec![source], true)
+                .unwrap();
+            self.own_temporary(snapshot);
+            snapshot
+        };
+        let len = self.runtime(Operation::Len, vec![sequence], true).unwrap();
         let index_slot = self.new_slot();
         let zero = self.integer(0);
         let one = self.integer(1);
@@ -843,7 +945,7 @@ impl Builder {
             self.locals.push(slot);
         }
         let value = self
-            .runtime(Operation::Get, vec![snapshot, index], true)
+            .runtime(Operation::Get, vec![sequence, index], true)
             .unwrap();
         self.store(slot, value);
         self.push_loop_targets(exit, advance, scope);
@@ -973,15 +1075,28 @@ impl Builder {
     }
 
     fn assignment_value(&mut self, expr: &HirExpr) -> ValueId {
-        let value = self.expression(expr);
-        if expr.ty.storage_kind() == 2 {
-            let value = self
-                .runtime(Operation::CopyStruct, vec![value], true)
-                .unwrap();
+        let value = self.transfer_value(expr);
+        if expr.ty.is_managed() {
             self.own_temporary(value);
+        }
+        value
+    }
+
+    // The caller must immediately take ownership, before a release, call or
+    // safepoint. Subexpressions remain protected on every failure path.
+    fn transfer_value(&mut self, expr: &HirExpr) -> ValueId {
+        if expr.ty.storage_kind() == 2 {
+            let value = self.expression(expr);
+            self.runtime(Operation::CopyStruct, vec![value], true).unwrap()
+        } else if let Some(value) = self.literal_field(expr) {
+            // Field evaluation owns a temporary share, including on failure
+            // in a later initializer. Give the caller an independent share.
+            if expr.ty.is_managed() {
+                self.emit(Instruction::Retain { value });
+            }
             value
         } else {
-            value
+            self.owned_expression(expr)
         }
     }
 
@@ -995,15 +1110,61 @@ impl Builder {
         }
     }
 
+    // Only a read directly on a literal can bypass the record. Stored records,
+    // write targets (BorrowField) and constructors with defaults still use the
+    // normal path. Each field gets its usual copy and temporary lifetime.
+    fn literal_field(&mut self, expr: &HirExpr) -> Option<ValueId> {
+        let HirExprKind::Call {
+            callee: Callee::Builtin(Operation::GetField),
+            args,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let [record, index] = args.as_slice() else {
+            return None;
+        };
+        let HirExprKind::Call {
+            callee: Callee::Builtin(Operation::StructLiteral),
+            args: fields,
+        } = &record.kind
+        else {
+            return None;
+        };
+        let HirExprKind::Int(index) = index.kind else {
+            return None;
+        };
+        let mut selected = None;
+        // StructLiteral pairs each field with a constant storage tag.
+        for (i, pair) in fields.chunks_exact(2).enumerate() {
+            let value = self.assignment_value(&pair[1]);
+            if i as i64 == index {
+                selected = Some(value);
+            }
+        }
+        Some(selected.expect("validated field index"))
+    }
+
     fn expression(&mut self, expr: &HirExpr) -> ValueId {
+        if let Some(value) = self.literal_field(expr) {
+            // assignment_value already owns managed results. Do not register twice.
+            return value;
+        }
+        let value = self.owned_expression(expr);
+        if expr.ty.is_managed() {
+            self.own_temporary(value);
+        }
+        value
+    }
+
+    fn owned_expression(&mut self, expr: &HirExpr) -> ValueId {
         let previous_span = self.span;
         self.span = expr.span;
         let value = self.expression_value(expr);
-        if expr.ty.is_managed() {
-            if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
-                self.emit(Instruction::Retain { value });
-            }
-            self.own_temporary(value);
+        if expr.ty.is_managed()
+            && matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_))
+        {
+            self.emit(Instruction::Retain { value });
         }
         self.span = previous_span;
         value
@@ -1082,6 +1243,11 @@ impl Builder {
         let HirExprKind::Call { callee, args } = &expr.kind else {
             unreachable!("call statement must contain a call");
         };
+        if let Some((local, value)) = self.cached_length
+            && stable::length_local(expr) == Some(local)
+        {
+            return Some(value);
+        }
         let target = match callee {
             Callee::Assert(assertion) => {
                 self.assertion(*assertion, args, expr.span);
@@ -1097,8 +1263,22 @@ impl Builder {
             Callee::Builtin(op) => CallTarget::Runtime(*op),
             Callee::Indirect(expr) => CallTarget::Indirect(self.expression(expr)),
         };
-        let borrow_receiver = matches!(target, CallTarget::Runtime(Operation::ArrayGet))
-            && args[1..].iter().all(is_infallible_value);
+        let array_read = matches!(target, CallTarget::Runtime(Operation::ArrayGet));
+        // Record reads create independent copies, not aliases of the stored value.
+        let address = if use_result && array_read && expr.ty.storage_kind() != 2 {
+            array_reads::Address::of(args)
+        } else {
+            None
+        };
+        if let Some(address) = address
+            && let Some(value) = self.array_reads.get(address)
+        {
+            if expr.ty.is_managed() {
+                self.emit(Instruction::Retain { value });
+            }
+            return Some(value);
+        }
+        let borrow_receiver = array_read && args[1..].iter().all(is_infallible_value);
         let args = args
             .iter()
             .enumerate()
@@ -1119,6 +1299,9 @@ impl Builder {
         let previous_span = self.span;
         self.span = expr.span;
         let result = self.lower_call(target, args, returns_value, use_result);
+        if let (Some(address), Some(value)) = (address, result) {
+            self.array_reads.remember(address, value);
+        }
         self.span = previous_span;
         result
     }
@@ -1139,6 +1322,7 @@ impl Builder {
         returns_value: bool,
         use_result: bool,
     ) -> Option<ValueId> {
+        let reads = self.array_reads;
         let result = (returns_value && use_result).then(|| self.fresh_value());
         let status = self.fresh_value();
         let failure = self.new_block();
@@ -1165,6 +1349,12 @@ impl Builder {
         });
         self.forward(self.handlers.last().copied());
         self.start(next);
+        if matches!(
+            target,
+            CallTarget::Runtime(Operation::ArrayGet | Operation::ArrayCheckIndex)
+        ) {
+            self.array_reads = reads;
+        }
         result
     }
 
@@ -1389,10 +1579,19 @@ impl Builder {
 
     fn start(&mut self, block: BlockId) {
         debug_assert!(self.current.is_none());
+        // Never carry reads across a join or back edge without proof of dominance.
+        self.array_reads = array_reads::Reads::default();
         self.current = Some(block);
     }
 
     fn emit(&mut self, instruction: Instruction) {
+        match instruction {
+            Instruction::Store { slot, .. } | Instruction::ClearSlot { slot } => {
+                self.array_reads.invalidate(slot)
+            }
+            Instruction::StoreGlobal { .. } => self.array_reads = array_reads::Reads::default(),
+            _ => {}
+        }
         self.program.blocks[self.current.unwrap().0]
             .instructions
             .push(instruction);
@@ -1433,6 +1632,66 @@ mod tests {
     use xb_syntax::parse;
 
     #[test]
+    fn only_direct_literal_reads_skip_the_record() {
+        for (body, expected) in [
+            ("let n = Pair(1, 2).y", 0),
+            ("let p = Pair(1, 2)\nlet n = p.y", 1),
+        ] {
+            let source = format!(
+                "struct Pair\nx: int\ny: int\nendstruct\nfunc main()\n{body}\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            for op in [Operation::StructLiteral, Operation::GetField] {
+                let count = mir.functions[0]
+                    .blocks
+                    .iter()
+                    .filter(|block| {
+                        matches!(block.terminator, Some(Terminator::Call {
+                            target: CallTarget::Runtime(target), ..
+                        }) if target == op)
+                    })
+                    .count();
+                assert_eq!(count, expected, "{body}: {op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_stable_loop_lengths_are_reused() {
+        for (update, calls) in [
+            ("a[i] = a[i] + 1", 1),
+            ("if i == 1 then\ncontinue\nendif", 1),
+            ("a = other", 2),
+            ("remove_at(shared, 0)", 2),
+            ("if i == 0 then\nappend(shared, 0)\nendif", 2),
+            ("let n = change(shared)", 2),
+            ("let n = a[change(shared)]", 2),
+        ] {
+            let source = format!(
+                "func main()\nlet a = [1, 2]\nlet shared = a\nlet other = [1]\nlet i = 0\n\
+                 while i < len(a)\nlet size = len(a)\n{update}\ni += 1\nendwhile\n\
+                 let after = len(a)\nendfunc\n\
+                 func change(a: int[]) -> int\nremove_at(a, 0)\nreturn 0\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            let count = mir.functions[0]
+                .blocks
+                .iter()
+                .filter(|block| {
+                    matches!(
+                        block.terminator,
+                        Some(Terminator::Call {
+                            target: CallTarget::Runtime(Operation::Len),
+                            ..
+                        })
+                    )
+                })
+                .count();
+            assert_eq!(count, calls + 1, "{update}");
+        }
+    }
+
+    #[test]
     fn owned_slots_are_released_when_a_call_fails() {
         let source = "func main()\nlet values = [1]\nrun(values)\nendfunc\n\
                       func run(values: int[])\nendfunc";
@@ -1471,9 +1730,31 @@ mod tests {
     }
 
     #[test]
+    fn new_locals_and_direct_returns_take_only_the_last_owned_share() {
+        let ast = parse(
+            "func main()\nlet a = [1]\nlet b = a\nlet c = take(b)\nendfunc\n\
+             func take(a: int[]) -> int[]\nreturn a\nendfunc",
+        )
+        .unwrap();
+        let mir = lower(&analyze(&ast).unwrap());
+        let retains = |function: &MirFunction| {
+            function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .filter(|op| matches!(op, Instruction::Retain { .. }))
+                .count()
+        };
+        // The copy of a and the argument to take each need one share.
+        assert_eq!(retains(&mir.functions[0]), 2);
+        assert_eq!(retains(&mir.functions[1]), 1);
+        assert_eq!(mir.functions[1].managed_slots, [Slot(0)]);
+    }
+
+    #[test]
     fn records_safepoints_after_temporaries_and_on_an_empty_loop_back_edge() {
         let ast =
-            parse("func main()\nlet values = [1]\nlet keep = false\nwhile keep\nendwhile\nendfunc")
+            parse("func main()\nlet values = [[1]]\nlet keep = false\nwhile keep\nendwhile\nendfunc")
                 .unwrap();
         let mir = lower(&analyze(&ast).unwrap());
         let blocks = &mir.functions[0].blocks;
@@ -1582,5 +1863,46 @@ mod tests {
             mir.blocks[next.0].terminator,
             Some(Terminator::Return(None))
         );
+    }
+
+    #[test]
+    fn only_proved_stores_skip_the_preflight() {
+        for (range, body, expected) in [
+            ("0 to len(a) - 1", "a[i] = i + 1", 0),
+            ("len(a) - 1 to 0 step -1", "a[i] = i + 1", 0),
+            ("0 to len(a) - 1 step 2", "a[i] = i + 1", 0),
+            ("0 to len(a)", "a[i] = i + 1", 1),
+            ("-1 to len(a) - 1", "a[i] = i + 1", 1),
+            ("0 to len(a) - 1 step k", "a[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a[i + 1] = i + 1", 1),
+            ("0 to len(a) - 1", "other[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a = other\na[i] = i + 1", 1),
+            ("0 to len(a) - 1", "remove_at(shared, 0)\na[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a[i] = shrink(shared)", 1),
+        ] {
+            let source = format!(
+                "func main()\nlet a = [1, 2]\nlet shared = a\nlet other = [1]\nlet k = 1\n\
+                 for i = {range}\n{body}\nnext\nendfunc\n\
+                 func shrink(a: int[]) -> int\nremove_at(a, 0)\nreturn 0\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            let count = |op| {
+                mir.functions[0]
+                    .blocks
+                    .iter()
+                    .filter(|block| {
+                        matches!(block.terminator, Some(Terminator::Call {
+                            target: CallTarget::Runtime(target), ..
+                        }) if target == op)
+                    })
+                    .count()
+            };
+            assert_eq!(
+                count(Operation::ArrayCheckIndex),
+                expected,
+                "{range}: {body}"
+            );
+            assert_eq!(count(Operation::ArraySet), 1);
+        }
     }
 }

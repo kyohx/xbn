@@ -121,18 +121,14 @@ impl Builder {
     }
 
     pub(super) fn return_value(&mut self, expr: Option<&HirExpr>) {
-        let value = expr.map(|expr| (self.assignment_value(expr), expr.ty.is_managed()));
         if self.finally_stack.is_empty() {
-            let value = value.map(|(value, managed)| {
-                // The output is read after the local owners have been cleared.
-                if managed {
-                    self.emit(Instruction::Retain { value });
-                }
-                value
-            });
+            // The result owns a share independent of the locals cleared on return.
+            let value = expr.map(|expr| self.transfer_value(expr));
             self.finish(Terminator::Return(value));
         } else {
-            let value = value.map(|(value, managed)| {
+            let value = expr.map(|expr| {
+                let value = self.assignment_value(expr);
+                let managed = expr.ty.is_managed();
                 let slot = if let Some(slot) = self.return_slot {
                     slot
                 } else {

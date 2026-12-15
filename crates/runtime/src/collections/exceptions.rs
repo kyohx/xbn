@@ -46,7 +46,7 @@ pub(super) unsafe fn request_exit(code: Word, slot: *mut Word) -> Result<Word, i
 
 fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
     match status {
-        1 => (
+        xb_abi::ADD_OVERFLOW => (
             ExceptionKind::OverflowError,
             "int の加算がオーバーフローしました",
         ),

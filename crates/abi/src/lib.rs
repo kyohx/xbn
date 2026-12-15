@@ -181,6 +181,7 @@ operations! {
     ArrayCheckIndex,
     ArraySet,
     RegexCompile,
+    ArrayUpdate,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -192,6 +193,7 @@ pub const PRINT_ARRAY: i64 = 5;
 pub const PRINT_DEBUG: i64 = 6;
 pub const PRINT_OPTIONAL: i64 = 8;
 
+pub const ADD_OVERFLOW: i32 = 1;
 pub const INDEX_ERROR: i32 = 5;
 pub const VALUE_ERROR: i32 = 6;
 pub const SIZE_OVERFLOW: i32 = 7;
@@ -290,11 +292,13 @@ impl Operation {
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
             StreamBegin | StreamNext | StreamClose => "xb_stream_op",
+            Len => "xb_collection_len",
             BytesGet => "xb_bytes_get",
             BytesSet => "xb_bytes_set",
             ArrayGet => "xb_array_get",
             ArrayCheckIndex => "xb_array_check_index",
             ArraySet => "xb_array_set",
+            ArrayUpdate => "xb_array_update",
             _ => "xb_collection_op",
         }
     }

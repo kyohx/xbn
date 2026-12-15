@@ -11,6 +11,15 @@ func probe(value: int[]) -> bool
     return len(value) == 2
 endfunc
 
+func first_nonempty(rows: int[][]) -> int[]
+    for row in rows
+        if len(row) > 0 then
+            return row
+        endif
+    next
+    return []
+endfunc
+
 func nested_lengths(depth: int) -> int
     if depth == 0 then
         return 0
@@ -20,6 +29,61 @@ func nested_lengths(depth: int) -> int
 endfunc
 
 func test_arrays()
+    let data = [1, 2, 3]
+    let shared = data
+    let i = 0
+    while i < len(data)
+        shared[i] = len(data) - i
+        i += 1
+    endwhile
+    test.assert_equal(data[2], 1)
+    i = 0
+    while i < len(data)
+        remove_at(shared, 0)
+        i += 1
+    endwhile
+    test.assert_equal(i, 2)
+    test.assert_equal(len(data), 1)
+    while len(data) > 0
+        data = []
+    endwhile
+    test.assert_equal(len(shared), 1)
+
+    let series = [1, 2, 3]
+    let updated = series
+    let digits = 0
+    for item in series
+        updated[1] = 9
+        digits = digits * 10 + item
+    next
+    test.assert_equal(digits, 123)
+    let replacement: int[] = []
+    let current = 0
+    for item in series
+        series = replacement
+        if item == 9 then
+            continue
+        endif
+        current += item
+    next
+    test.assert_equal(current, 4)
+    let first = first_nonempty([[], [8]])
+    test.assert_equal(first[0], 8)
+    let last = 0
+    for item in b"ABC"
+        last = item
+        break
+    next
+    test.assert_equal(last, 65)
+    try
+        for item in [[5], []]
+            last = item[0]
+        next
+        test.assert(false, "空の行では添字例外が必要")
+    catch error: IndexError
+        test.assert_equal(last, 5)
+    endtry
+
     test.assert_equal(nested_lengths(16), 232)
     let nested = [[10, 20], [30]]
     let index = len(nested)

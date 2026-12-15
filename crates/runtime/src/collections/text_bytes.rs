@@ -214,6 +214,25 @@ mod tests {
     }
 
     #[test]
+    fn fixed_and_generic_lengths_agree_and_leave_failures_unwritten() {
+        let text = Handle::new(Object::Text("日😀".into()));
+        let bytes = Handle::new(Object::Bytes(vec![1, 2]));
+        let record = Handle::new(Object::Record(Vec::new()));
+        for (word, expected) in [
+            (text.borrowed_word(), Ok(7)),
+            (bytes.borrowed_word(), Ok(2)),
+            (record.borrowed_word(), Err(VALUE_ERROR)),
+            (0, Err(VALUE_ERROR)),
+        ] {
+            assert_eq!(call(Operation::Len, &[word]), expected);
+            let mut out = -1;
+            let status = unsafe { xb_collection_len(word, &mut out) };
+            assert_eq!(status, expected.err().unwrap_or(0));
+            assert_eq!(out, expected.unwrap_or(-1));
+        }
+    }
+
+    #[test]
     fn text_len_is_lazy_and_shared_by_aliases() {
         for (input, characters) in [("", 0), ("日本😀e\u{301}", 5)] {
             let handle = Handle::new(Object::Text(input.into()));
