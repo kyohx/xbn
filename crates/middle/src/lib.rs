@@ -197,7 +197,7 @@ pub enum FailureCode {
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeError {
-    AddOverflow = 1,
+    AddOverflow = xb_semantic::ADD_OVERFLOW,
     NegateOverflow = 2,
     ZeroStep = 3,
     UninitializedGlobal = 4,
@@ -579,7 +579,24 @@ impl Builder {
                     };
                     let mut args = vec![target];
                     args.extend(indices.iter().map(|index| self.expression(index)));
-                    let replacement = if let Some(operator) = operator {
+                    let mut operation = if bytes {
+                        Operation::BytesSet
+                    } else if array {
+                        Operation::ArraySet
+                    } else {
+                        Operation::Set
+                    };
+                    let replacement = if let Some(operator) = operator
+                        && array
+                        && is_infallible_value(value)
+                    {
+                        // Only a pure, non-throwing RHS may precede the checked read.
+                        // Calls (including reads that can fail) keep the read and write separate.
+                        operation = Operation::ArrayUpdate;
+                        args.push(self.integer(*operator as i64));
+                        args.push(self.integer(i64::from(value.ty == Type::Float)));
+                        self.expression(value)
+                    } else if let Some(operator) = operator {
                         let get = if array { Operation::ArrayGet } else { Operation::Get };
                         self.compound_value(get, args.clone(), value, *operator)
                     } else if bytes && let Some(value) = byte_literal(value) {
@@ -598,13 +615,6 @@ impl Builder {
                         self.expression(value)
                     };
                     args.insert(1, replacement);
-                    let operation = if bytes {
-                        Operation::BytesSet
-                    } else if array {
-                        Operation::ArraySet
-                    } else {
-                        Operation::Set
-                    };
                     self.runtime(operation, args, false);
                 }
                 HirStmt::ForIn {

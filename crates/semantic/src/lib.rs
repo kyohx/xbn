@@ -9,8 +9,8 @@ mod optional;
 mod overload;
 
 pub use xb_abi::{
-    EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, STREAM_YIELDED, VALUE_ERROR,
-    ZERO_DIVISION,
+    ADD_OVERFLOW, EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, STREAM_YIELDED,
+    VALUE_ERROR, ZERO_DIVISION,
 };
 mod project;
 mod standard;
