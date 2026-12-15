@@ -56,7 +56,13 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             };
             let file = file.as_mut().ok_or(FILE_ERROR)?;
             if op == FilesRead && file.readable {
+                // Do not reserve a whole chunk for an unbounded request at EOF.
+                // On allocation failure, grow with the bytes read as before.
+                const PREALLOC_LIMIT: u64 = 8 * 1024;
                 let mut data = Vec::new();
+                if count <= PREALLOC_LIMIT {
+                    let _ = data.try_reserve_exact(count as usize);
+                }
                 (&mut file.file)
                     .take(count)
                     .read_to_end(&mut data)

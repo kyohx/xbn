@@ -28,6 +28,20 @@ endfunc
 
 func main()
     let path = env.args()[0]
+    with input = files.open(path, "rb")
+        let shared = input
+        let huge = 9223372036854775807
+        try
+            files.read(input, -1)
+            throw AssertionError("負の読み取り数には ValueError が必要です")
+        catch e: ValueError
+            test.assert_equal(len(files.read(shared, 0)), 0)
+        endtry
+        test.assert_equal(decode(files.read(input, 4)), "with")
+        test.assert_equal(len(files.read(shared, huge)), len(files.read_bytes(path)) - 4)
+        test.assert_equal(len(files.read(input, huge)), 0)
+    endwith
+
     let handle = files.open(path, "rb")
     with handle = handle
         let count: int = 1
