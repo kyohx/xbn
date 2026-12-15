@@ -30,6 +30,30 @@ fn byte_literal(value: &HirExpr) -> Option<i64> {
     }
 }
 
+// The for counter is read-only. Both ranges are inclusive, so an empty
+// collection (upper bound -1) executes neither body. Checked advancement
+// already exits on overflow. Do not trust arbitrary step expressions.
+fn bounded_array(start: &HirExpr, end: &HirExpr, step: &HirExpr) -> Option<LocalId> {
+    let (low, high) = match &step.kind {
+        HirExprKind::Int(1..) => (start, end),
+        HirExprKind::Int(..=-1) => (end, start),
+        HirExprKind::Int(0) => return None,
+        HirExprKind::Unary(UnaryOp::Negate, value)
+            if matches!(value.kind, HirExprKind::Int(1..)) =>
+        {
+            (end, start)
+        }
+        _ => return None,
+    };
+    if matches!(low.kind, HirExprKind::Int(0..))
+        && let HirExprKind::Binary(BinaryOp::Subtract, len, offset) = &high.kind
+        && matches!(offset.kind, HirExprKind::Int(1))
+    {
+        return stable::length_local(len);
+    }
+    None
+}
+
 // These expressions can be evaluated before or after a bounds check without side effects.
 fn is_infallible_value(expr: &HirExpr) -> bool {
     matches!(
@@ -427,6 +451,7 @@ struct Builder {
 
 #[derive(Clone, Copy)]
 struct LoopTargets {
+    in_bounds: Option<(LocalId, Slot)>,
     exit: Destination,
     advance: Destination,
     finally_depth: usize,
@@ -536,6 +561,7 @@ impl Builder {
                     value,
                     operator,
                 } => {
+                    let proved = self.index_in_bounds(target, indices);
                     let dictionary = matches!(target.ty, Type::Dict(..));
                     let bytes = target.ty == Type::Bytes;
                     let array = matches!(target.ty, Type::Array(_, 1));
@@ -559,10 +585,10 @@ impl Builder {
                     } else {
                         if array {
                             // Loading an evaluated local or a literal cannot fail or resize the array.
-                            if !is_infallible_value(value) {
+                            if !proved && !is_infallible_value(value) {
                                 self.runtime(Operation::ArrayCheckIndex, args.clone(), false);
                             }
-                        } else if !dictionary {
+                        } else if !dictionary && !proved {
                             self.runtime(Operation::CheckIndex, args.clone(), false);
                         }
                         self.expression(value)
@@ -728,6 +754,7 @@ impl Builder {
             temporaries: self.temporaries.len(),
         };
         self.loop_targets.push(LoopTargets {
+            in_bounds: None,
             exit: destination,
             advance: Destination {
                 block: advance,
@@ -777,6 +804,18 @@ impl Builder {
         self.cached_length = previous;
     }
 
+    // The proof only removes the preflight before the RHS. Keep the checked
+    // runtime store, including its ownership and error-handling contract.
+    fn index_in_bounds(&self, target: &HirExpr, indices: &[HirExpr]) -> bool {
+        let Some((array, counter)) = self.loop_targets.last().and_then(|scope| scope.in_bounds)
+        else {
+            return false;
+        };
+        matches!(target.ty, Type::Array(_, 1) | Type::Bytes)
+            && matches!(target.kind, HirExprKind::Local(id) if id == array)
+            && matches!(indices, [HirExpr { kind: HirExprKind::Local(id), .. }] if local_slot(*id) == counter)
+    }
+
     fn for_loop(
         &mut self,
         slot: Slot,
@@ -785,6 +824,9 @@ impl Builder {
         step: &HirExpr,
         body: &[HirStmt],
     ) {
+        let in_bounds = bounded_array(start, end, step)
+            .filter(|&array| stable::stable_length(body, array))
+            .map(|array| (array, slot));
         let start = self.expression(start);
         let end = self.expression(end);
         let step = self.expression(step);
@@ -820,6 +862,7 @@ impl Builder {
         self.start(body_block);
         self.store(slot, value);
         self.push_loop_targets(exit, advance, self.locals.len());
+        self.loop_targets.last_mut().unwrap().in_bounds = in_bounds;
         self.statements(body);
         self.loop_targets.pop();
 
@@ -1642,5 +1685,46 @@ mod tests {
             mir.blocks[next.0].terminator,
             Some(Terminator::Return(None))
         );
+    }
+
+    #[test]
+    fn only_proved_stores_skip_the_preflight() {
+        for (range, body, expected) in [
+            ("0 to len(a) - 1", "a[i] = i + 1", 0),
+            ("len(a) - 1 to 0 step -1", "a[i] = i + 1", 0),
+            ("0 to len(a) - 1 step 2", "a[i] = i + 1", 0),
+            ("0 to len(a)", "a[i] = i + 1", 1),
+            ("-1 to len(a) - 1", "a[i] = i + 1", 1),
+            ("0 to len(a) - 1 step k", "a[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a[i + 1] = i + 1", 1),
+            ("0 to len(a) - 1", "other[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a = other\na[i] = i + 1", 1),
+            ("0 to len(a) - 1", "remove_at(shared, 0)\na[i] = i + 1", 1),
+            ("0 to len(a) - 1", "a[i] = shrink(shared)", 1),
+        ] {
+            let source = format!(
+                "func main()\nlet a = [1, 2]\nlet shared = a\nlet other = [1]\nlet k = 1\n\
+                 for i = {range}\n{body}\nnext\nendfunc\n\
+                 func shrink(a: int[]) -> int\nremove_at(a, 0)\nreturn 0\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            let count = |op| {
+                mir.functions[0]
+                    .blocks
+                    .iter()
+                    .filter(|block| {
+                        matches!(block.terminator, Some(Terminator::Call {
+                            target: CallTarget::Runtime(target), ..
+                        }) if target == op)
+                    })
+                    .count()
+            };
+            assert_eq!(
+                count(Operation::ArrayCheckIndex),
+                expected,
+                "{range}: {body}"
+            );
+            assert_eq!(count(Operation::ArraySet), 1);
+        }
     }
 }
