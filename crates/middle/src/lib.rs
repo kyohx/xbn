@@ -1088,6 +1088,13 @@ impl Builder {
         if expr.ty.storage_kind() == 2 {
             let value = self.expression(expr);
             self.runtime(Operation::CopyStruct, vec![value], true).unwrap()
+        } else if let Some(value) = self.literal_field(expr) {
+            // Field evaluation owns a temporary share, including on failure
+            // in a later initializer. Give the caller an independent share.
+            if expr.ty.is_managed() {
+                self.emit(Instruction::Retain { value });
+            }
+            value
         } else {
             self.owned_expression(expr)
         }
@@ -1103,7 +1110,46 @@ impl Builder {
         }
     }
 
+    // Only a read directly on a literal can bypass the record. Stored records,
+    // write targets (BorrowField) and constructors with defaults still use the
+    // normal path. Each field gets its usual copy and temporary lifetime.
+    fn literal_field(&mut self, expr: &HirExpr) -> Option<ValueId> {
+        let HirExprKind::Call {
+            callee: Callee::Builtin(Operation::GetField),
+            args,
+        } = &expr.kind
+        else {
+            return None;
+        };
+        let [record, index] = args.as_slice() else {
+            return None;
+        };
+        let HirExprKind::Call {
+            callee: Callee::Builtin(Operation::StructLiteral),
+            args: fields,
+        } = &record.kind
+        else {
+            return None;
+        };
+        let HirExprKind::Int(index) = index.kind else {
+            return None;
+        };
+        let mut selected = None;
+        // StructLiteral pairs each field with a constant storage tag.
+        for (i, pair) in fields.chunks_exact(2).enumerate() {
+            let value = self.assignment_value(&pair[1]);
+            if i as i64 == index {
+                selected = Some(value);
+            }
+        }
+        Some(selected.expect("validated field index"))
+    }
+
     fn expression(&mut self, expr: &HirExpr) -> ValueId {
+        if let Some(value) = self.literal_field(expr) {
+            // assignment_value already owns managed results. Do not register twice.
+            return value;
+        }
         let value = self.owned_expression(expr);
         if expr.ty.is_managed() {
             self.own_temporary(value);
@@ -1584,6 +1630,31 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    #[test]
+    fn only_direct_literal_reads_skip_the_record() {
+        for (body, expected) in [
+            ("let n = Pair(1, 2).y", 0),
+            ("let p = Pair(1, 2)\nlet n = p.y", 1),
+        ] {
+            let source = format!(
+                "struct Pair\nx: int\ny: int\nendstruct\nfunc main()\n{body}\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            for op in [Operation::StructLiteral, Operation::GetField] {
+                let count = mir.functions[0]
+                    .blocks
+                    .iter()
+                    .filter(|block| {
+                        matches!(block.terminator, Some(Terminator::Call {
+                            target: CallTarget::Runtime(target), ..
+                        }) if target == op)
+                    })
+                    .count();
+                assert_eq!(count, expected, "{body}: {op:?}");
+            }
+        }
+    }
 
     #[test]
     fn only_stable_loop_lengths_are_reused() {
