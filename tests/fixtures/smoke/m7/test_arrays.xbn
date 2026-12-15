@@ -20,6 +20,14 @@ func first_nonempty(rows: int[][]) -> int[]
     return []
 endfunc
 
+func nested_lengths(depth: int) -> int
+    if depth == 0 then
+        return 0
+    endif
+    let a = [depth, depth + 1]
+    return len(a) + nested_lengths(depth - 1) + a[0] + len([1, 2, 3, 4])
+endfunc
+
 func test_arrays()
     let data = [1, 2, 3]
     let shared = data
@@ -76,6 +84,15 @@ func test_arrays()
         test.assert_equal(last, 5)
     endtry
 
+    test.assert_equal(nested_lengths(16), 232)
+    let nested = [[10, 20], [30]]
+    let index = len(nested)
+    try
+        let ignored = len(nested[index])
+        test.assert(false, "範囲外の添字で例外が必要")
+    catch error: IndexError
+        test.assert_equal(len(nested[0]) + nested[1][0], 32)
+    endtry
     let a = saved
     let b = a
     a = a

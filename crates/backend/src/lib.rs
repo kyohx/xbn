@@ -6,8 +6,8 @@ mod streams;
 use runtime::{RuntimeIds, language_signature, status_signature};
 
 use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, TrapCode, Value,
-    condcodes::IntCC, types,
+    AbiParam, InstBuilder, MemFlagsData, Signature, StackSlot, StackSlotData, StackSlotKind,
+    TrapCode, Value, condcodes::IntCC, types,
 };
 use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{isa, settings};
@@ -158,6 +158,24 @@ impl Storage {
     }
 }
 
+// Runtime calls borrow argv and the out parameter only until they return.
+// Cranelift lays out the frame after lowering, so grow argv to its largest use.
+fn call_slot(
+    builder: &mut FunctionBuilder<'_>,
+    slot: &mut Option<StackSlot>,
+    bytes: u32,
+) -> StackSlot {
+    if let Some(id) = *slot {
+        let data = &mut builder.func.sized_stack_slots[id];
+        data.size = data.size.max(bytes);
+        return id;
+    }
+    let id =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 3));
+    *slot = Some(id);
+    id
+}
+
 fn define_body(
     module: &mut ObjectModule,
     func: &mut cranelift_codegen::ir::Function,
@@ -183,6 +201,10 @@ fn define_body(
         .iter()
         .map(|_| builder.create_block())
         .collect();
+    // Per activation, not per program: recursive calls get their own frame.
+    // The two regions may both be live during a call and must stay disjoint.
+    let mut runtime_args = None;
+    let mut runtime_result = None;
     let order = program.reverse_postorder();
     let mut storage = Storage {
         variables: Vec::new(),
@@ -491,11 +513,7 @@ fn define_body(
                         )?;
                         let runtime = module.declare_func_in_func(runtime, builder.func);
                         let result_slot = returns_value.then(|| {
-                            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                                StackSlotKind::ExplicitSlot,
-                                8,
-                                3,
-                            ));
+                            let slot = call_slot(&mut builder, &mut runtime_result, 8);
                             arguments.push(builder.ins().stack_addr(types::I64, slot, 0));
                             slot
                         });
@@ -509,17 +527,13 @@ fn define_body(
                             &status_signature(module, 5),
                         )?;
                         let runtime = module.declare_func_in_func(runtime, builder.func);
-                        let result_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            8,
-                            3,
-                        ));
+                        let result_slot = call_slot(&mut builder, &mut runtime_result, 8);
                         let result_address = builder.ins().stack_addr(types::I64, result_slot, 0);
-                        let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
+                        let slot = call_slot(
+                            &mut builder,
+                            &mut runtime_args,
                             (args.len().max(1) * 8) as u32,
-                            3,
-                        ));
+                        );
                         for (i, &arg) in arguments[1..].iter().enumerate() {
                             builder.ins().stack_store(
                                 target_config.pointer_type(),
@@ -669,6 +683,24 @@ fn int_condition(op: Comparison) -> IntCC {
 mod tests {
     use super::*;
     use object::{Object, ObjectSymbol};
+
+    #[test]
+    fn runtime_scratch_tracks_the_widest_call_without_overlapping_results() {
+        let mut function = cranelift_codegen::ir::Function::new();
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut function, &mut context);
+        let (mut args, mut result) = (None, None);
+        let out = call_slot(&mut builder, &mut result, 8);
+        let argv = call_slot(&mut builder, &mut args, 8);
+        assert_ne!(argv, out);
+        for size in [16, 4096, 8, 4104, 24] {
+            assert_eq!(call_slot(&mut builder, &mut args, size), argv);
+            assert_eq!(call_slot(&mut builder, &mut result, 8), out);
+        }
+        assert_eq!(builder.func.sized_stack_slots.len(), 2);
+        assert_eq!(builder.func.sized_stack_slots[argv].size, 4104);
+        assert_eq!(builder.func.sized_stack_slots[out].size, 8);
+    }
 
     #[test]
     fn emits_native_object_and_runtime_symbols() {
