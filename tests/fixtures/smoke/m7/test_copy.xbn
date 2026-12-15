@@ -36,7 +36,39 @@ func add_numbers(a: int, b: int) -> int
     return a + b
 endfunc
 
+func first_row(rows: int[][]) -> int[]
+    let selected = rows[0]
+    return selected
+endfunc
+
+func through_finally(row: int[]) -> int[]
+    try
+        let kept = row
+        return kept
+    finally
+        row[0] += 1
+    endtry
+endfunc
+
 func test_copy()
+    let kept_row = first_row([[9]])
+    let returned = through_finally(kept_row)
+    test.assert_equal(returned[0], 10)
+    kept_row = kept_row
+    test.assert_equal(kept_row[0], 10)
+    for i = 0 to 2
+        let row_copy = copy(returned)
+        if i == 0 then
+            continue
+        endif
+        try
+            let text = ["a"][i]
+            test.assert(false, "失敗した初期化は所有権を移さない")
+        catch error: IndexError
+            test.assert_equal(row_copy[0], 10)
+        endtry
+    next
+
     let original = [1, 2]
     let changed = copy(original)
     changed[0] = 9
