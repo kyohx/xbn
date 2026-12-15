@@ -85,14 +85,16 @@ endfunc
 
 func running_total(rows: int[][], log: int[]) -> stream[int]
     let width = len(rows[0])
-    let cleanup = width + 10
+    let cleanup = 0
     let total = 0
     try
         for row in rows
             for index = 0 to width - 1
                 let item = row[index]
                 total += item
+                cleanup = index + 10
                 yield total
+                cleanup = 0
             next
         next
     finally
@@ -114,13 +116,13 @@ func check_stream_locals()
         rows[1] = [8, 9]
     next
     test.assert_equal(index, 4)
-    test.assert_equal(log[0], 12)
+    test.assert_equal(log[0], 0)
     test.assert_equal(log[1], 13)
 
     for total in running_total(rows, log)
         break
     next
-    test.assert_equal(log[2], 12)
+    test.assert_equal(log[2], 10)
     test.assert_equal(log[3], 1)
 
     try
@@ -129,7 +131,7 @@ func check_stream_locals()
         next
         throw AssertionError("配列の範囲外エラーが伝わりませんでした")
     catch e: IndexError
-        test.assert_equal(log[4], 12)
+        test.assert_equal(log[4], 0)
         test.assert_equal(log[5], 12)
     endtry
     test.assert_equal(len(log), 6)
