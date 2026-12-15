@@ -1,4 +1,4 @@
-use super::{BackendResult, EXIT_OK};
+use super::{BackendResult, EXIT_OK, StreamLayout};
 use cranelift_codegen::ir::{
     AbiParam, Block, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, TrapCode, Value,
     types,
@@ -15,6 +15,7 @@ pub(super) fn define_stream_factory(
     program: &MirFunction,
     kind: i64,
     resume: FuncId,
+    layout: &StreamLayout,
 ) -> BackendResult<()> {
     let target_config = module.target_config();
     let mut signature = module.make_signature();
@@ -29,7 +30,9 @@ pub(super) fn define_stream_factory(
     let words: Vec<_> = program
         .managed_slots
         .iter()
-        .flat_map(|slot| (slot.0 as u64).to_le_bytes())
+        .flat_map(|slot| {
+            (layout.slots[slot.0].expect("managed slot belongs to frame") as u64).to_le_bytes()
+        })
         .collect();
     metadata.define(if words.is_empty() { vec![0; 8] } else { words }.into_boxed_slice());
     metadata.set_align(8);
@@ -55,10 +58,7 @@ pub(super) fn define_stream_factory(
         );
     }
     let resume = builder.ins().func_addr(types::I64, resume);
-    let frame_size = builder.ins().iconst(
-        types::I64,
-        (1 + program.slot_count + program.value_count) as i64,
-    );
+    let frame_size = builder.ins().iconst(types::I64, layout.words as i64);
     let managed_slots = builder.ins().symbol_value(types::I64, metadata);
     let managed_count = builder
         .ins()
@@ -89,18 +89,19 @@ pub(super) fn define_stream_factory(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct StreamFrame {
+pub(super) struct StreamFrame<'a> {
     pub(super) words: Value,
     pub(super) result: Value,
-    pub(super) slot_count: usize,
+    pub(super) layout: &'a StreamLayout,
 }
 
-pub(super) fn stream_entry(
+pub(super) fn stream_entry<'a>(
     builder: &mut FunctionBuilder,
     program: &MirFunction,
     blocks: &[Block],
     order: &[BlockId],
-) -> (StreamFrame, Value) {
+    layout: &'a StreamLayout,
+) -> (StreamFrame<'a>, Value) {
     // The actual entry must precede every dispatch destination in the layout.
     let entry = builder.create_block();
     builder.append_block_params_for_function_params(entry);
@@ -134,7 +135,7 @@ pub(super) fn stream_entry(
         StreamFrame {
             words,
             result,
-            slot_count: program.slot_count,
+            layout,
         },
         transfer,
     )

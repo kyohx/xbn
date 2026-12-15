@@ -54,7 +54,10 @@ impl ProgramSymbols {
             .zip(self.functions.iter().copied())
             .enumerate()
         {
-            let body = if let Some(kind) = function.yield_kind {
+            let layout = function
+                .yield_kind
+                .map(|kind| (kind, StreamLayout::new(function)));
+            let body = if let Some((kind, layout)) = &layout {
                 let signature = status_signature(module, 4);
                 let resume = module.declare_function(
                     &format!("xb_resume_{index}"),
@@ -67,8 +70,9 @@ impl ProgramSymbols {
                     &mut context.func,
                     builder_context,
                     function,
-                    kind,
+                    *kind,
                     resume,
+                    layout,
                 )?;
                 module.define_function(id, &mut context)?;
                 module.clear_context(&mut context);
@@ -85,6 +89,7 @@ impl ProgramSymbols {
                 &mut context.func,
                 builder_context,
                 function,
+                layout.as_ref().map(|(_, layout)| layout),
                 &self.functions,
                 &self.globals,
                 print_ref,
