@@ -199,22 +199,19 @@ impl<'a> Parser<'a> {
     }
 
     fn string(&mut self) -> Result<String, i32> {
-        let start = self.offset;
-        if !self.take(b'"') {
+        if self.next() != Some(b'"') {
             return Err(VALUE_ERROR);
         }
-        while let Some(byte) = self.next() {
-            self.offset += 1;
-            match byte {
-                b'"' => {
-                    return serde_json::from_str(&self.input[start..self.offset])
-                        .map_err(|_| VALUE_ERROR);
-                }
-                b'\\' if self.next().is_some() => self.offset += 1,
-                _ => {}
-            }
-        }
-        Err(VALUE_ERROR)
+        // Read one string, leaving the surrounding array/object to this parser.
+        // byte_offset counts the original UTF-8 bytes, including any escapes.
+        let mut strings =
+            serde_json::Deserializer::from_str(&self.input[self.offset..]).into_iter::<String>();
+        let value = strings
+            .next()
+            .ok_or(VALUE_ERROR)?
+            .map_err(|_| VALUE_ERROR)?;
+        self.offset += strings.byte_offset();
+        Ok(value)
     }
 
     fn number(&mut self) -> Result<Json, i32> {
@@ -302,6 +299,52 @@ impl<'a> Parser<'a> {
             if !self.take(b',') {
                 return Err(VALUE_ERROR);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::*;
+
+    #[test]
+    fn strings_advance_over_source_bytes_not_decoded_characters() {
+        let Json::Object(fields) =
+            Parser::parse(r#"{"日本語":["","😀","a\"b\\c","\uD83D\uDE00"],"end":1}"#).unwrap()
+        else {
+            panic!();
+        };
+        let Json::Array(items) = &fields["日本語"] else {
+            panic!();
+        };
+        assert_eq!(items.len(), 4);
+        for (item, expected) in items.iter().zip(["", "😀", "a\"b\\c", "😀"]) {
+            assert!(matches!(item, Json::Text(text) if text == expected));
+        }
+        assert!(matches!(fields["end"], Json::Int(1)));
+    }
+
+    #[test]
+    fn invalid_strings_duplicate_keys_and_extra_tokens_still_fail() {
+        for input in [
+            "\"a\nb\"",
+            "\"\0\"",
+            "\"abc",
+            r#""\q""#,
+            r#""\uD800""#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"{0:"v"}"#,
+            r#"["a" "b"]"#,
+            r#""a"0"#,
+        ] {
+            assert!(
+                matches!(Parser::parse(input), Err(VALUE_ERROR)),
+                "{input:?}"
+            );
+        }
+        for depth in [MAX_DEPTH, MAX_DEPTH + 1] {
+            let input = format!("{}\"a\"{}", "[".repeat(depth), "]".repeat(depth));
+            assert_eq!(Parser::parse(&input).is_ok(), depth == MAX_DEPTH);
         }
     }
 }
