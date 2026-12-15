@@ -1,5 +1,6 @@
 mod array_reads;
 mod exceptions;
+mod iteration;
 mod stable;
 mod testing;
 
@@ -904,11 +905,20 @@ impl Builder {
 
     fn for_in(&mut self, slot: Slot, element: &Type, iterable: &HirExpr, body: &[HirStmt]) {
         let source = self.expression(iterable);
-        let snapshot = self
-            .runtime(Operation::Snapshot, vec![source], true)
-            .unwrap();
-        self.own_temporary(snapshot);
-        let len = self.runtime(Operation::Len, vec![snapshot], true).unwrap();
+        // expression() keeps the source alive through every exit. Sets need
+        // materialization and multidimensional arrays need a flattened shape.
+        let sequence = if matches!(iterable.ty, Type::Array(_, 1) | Type::Bytes)
+            && iteration::read_only_body(body)
+        {
+            source
+        } else {
+            let snapshot = self
+                .runtime(Operation::Snapshot, vec![source], true)
+                .unwrap();
+            self.own_temporary(snapshot);
+            snapshot
+        };
+        let len = self.runtime(Operation::Len, vec![sequence], true).unwrap();
         let index_slot = self.new_slot();
         let zero = self.integer(0);
         let one = self.integer(1);
@@ -930,7 +940,7 @@ impl Builder {
             self.locals.push(slot);
         }
         let value = self
-            .runtime(Operation::Get, vec![snapshot, index], true)
+            .runtime(Operation::Get, vec![sequence, index], true)
             .unwrap();
         self.store(slot, value);
         self.push_loop_targets(exit, advance, scope);
