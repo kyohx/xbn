@@ -137,8 +137,53 @@ func check_stream_locals()
     test.assert_equal(len(log), 6)
 endfunc
 
+struct Entry
+    count: int
+    ref_values: int[]
+endstruct
+
+func optional_numbers() -> stream[int?]
+    yield null
+    yield 0
+    yield 7
+    yield null
+endfunc
+
+func rows() -> stream[Entry]
+    let row = Entry(1, [2])
+    yield row
+    row.count += 1
+    yield row
+endfunc
+
+func check_stream_poll()
+    let numbers: int?[] = []
+    for number in optional_numbers()
+        append(numbers, number)
+    next
+    test.assert_equal(len(numbers), 4)
+    test.assert(numbers[0] == null)
+    test.assert_equal(numbers[1] ?? 99, 0)
+    test.assert_equal(numbers[2] ?? 99, 7)
+    test.assert(numbers[3] == null)
+    let snapshots: Entry[] = []
+    let seen = 0
+    for row in rows()
+        test.assert_equal(row.count, 1 + seen)
+        test.assert_equal(row.ref_values[0], 2 + seen)
+        append(snapshots, row)
+        let shared = row.ref_values
+        shared[0] += 1
+        seen += 1
+    next
+    test.assert_equal(seen, 2)
+    test.assert_equal(snapshots[0].count, 1)
+    test.assert_equal(snapshots[0].ref_values[0], 4)
+endfunc
+
 func main()
     check_stream_locals()
+    check_stream_poll()
     let path = env.args()[0]
     let nullable = same_stream(repeat_value[str?](null))
     test.assert_equal(defaults, 1)

@@ -579,9 +579,21 @@ fn define_body(
                 if let (Some(result), Some(result_slot)) = (result, result_slot) {
                     // Load the C runtime's out parameter only after a successful call.
                     let success = builder.create_block();
+                    // Poll writes a result on both yield and EOF. Preserve the
+                    // original status for the loop and reject every other code.
+                    let failed = if target == CallTarget::Runtime(Operation::StreamPoll) {
+                        let yielded =
+                            builder
+                                .ins()
+                                .icmp_imm_s(IntCC::Equal, code, i64::from(STREAM_YIELDED));
+                        let ok = builder.ins().iconst(types::I32, EXIT_OK);
+                        builder.ins().select(yielded, ok, code)
+                    } else {
+                        code
+                    };
                     builder
                         .ins()
-                        .brif(code, blocks[failure.0], &[], success, &[]);
+                        .brif(failed, blocks[failure.0], &[], success, &[]);
                     builder.switch_to_block(success);
                     let value = builder.ins().stack_load(
                         target_config.pointer_type(),
