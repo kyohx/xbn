@@ -36,9 +36,18 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         JsonArray => return Ok(json(Json::Array(Vec::new()))),
         JsonObject => return Ok(json(Json::Object(BTreeMap::new()))),
         JsonSetIndex | JsonSetKey | JsonAppend => {
-            let value = {
-                let target = args.get(if op == JsonAppend { 1 } else { 2 });
-                let Object::Json(value) = &*target else {
+            let index = if op == JsonAppend { 1 } else { 2 };
+            // An optional trailing 1 identifies a fresh temporary. Without
+            // that proof (including older callers), preserve the snapshot.
+            let value = if args.0.get(index + 1) == Some(&1) && args.word(0) != args.word(index) {
+                let mut source = args.get_mut(index);
+                let Object::Json(value) = &mut *source else {
+                    unreachable!()
+                };
+                std::mem::replace(value, Json::Null)
+            } else {
+                let source = args.get(index);
+                let Object::Json(value) = &*source else {
                     unreachable!()
                 };
                 value.clone()

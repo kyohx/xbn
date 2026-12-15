@@ -1279,7 +1279,26 @@ impl Builder {
             return Some(value);
         }
         let borrow_receiver = array_read && args[1..].iter().all(is_infallible_value);
-        let args = args
+        // Only these built-ins return fresh, independent JSON handles with
+        // a payload worth moving. Locals and user results can alias the target.
+        let move_json = matches!(
+            target,
+            CallTarget::Runtime(
+                Operation::JsonAppend | Operation::JsonSetIndex | Operation::JsonSetKey
+            )
+        ) && matches!(
+            args.last().map(|arg| &arg.kind),
+            Some(HirExprKind::Call {
+                callee: Callee::Builtin(
+                    Operation::JsonParse
+                        | Operation::JsonString
+                        | Operation::JsonGetIndex
+                        | Operation::JsonGetKey
+                ),
+                ..
+            })
+        );
+        let mut args: Vec<_> = args
             .iter()
             .enumerate()
             .map(|(index, arg)| match target {
@@ -1295,6 +1314,11 @@ impl Builder {
                 _ => self.expression(arg),
             })
             .collect();
+        if move_json {
+            // Optional trailing word: old runtimes ignore it and still copy.
+            // The temporary handle keeps its normal cleanup on both exits.
+            args.push(self.integer(1));
+        }
         let returns_value = expr.ty != Type::Void;
         let previous_span = self.span;
         self.span = expr.span;

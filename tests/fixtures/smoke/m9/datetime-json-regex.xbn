@@ -31,6 +31,24 @@ func main()
     arr[0] = json.string("ok")
     obj["array"] = arr
     print(json.stringify(obj))
+    let dst = json.array()
+    json.append(dst, json.parse("[1]"))
+    dst[0] = obj["array"]
+    let shared = dst
+    json.append(dst, shared)
+    json.set(obj, "shared", shared)
+    dst[0] = json.string("changed")
+    if json.stringify(obj["shared"]) != """[["ok"],[["ok"]]]""" then
+        throw ValueError("snapshot")
+    endif
+    try
+        dst[9] = json.parse("[1,2]")
+        throw ValueError("index")
+    catch bad: IndexError
+        if json.stringify(dst) != """["changed",[["ok"]]]""" then
+            throw ValueError("failed update")
+        endif
+    endtry
     try
         print(json.as_int(data["f"]))
     catch error: ValueError
