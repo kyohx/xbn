@@ -56,11 +56,26 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             };
             let file = file.as_mut().ok_or(FILE_ERROR)?;
             if op == FilesRead && file.readable {
+                // Do not reserve a whole chunk for an unbounded request at EOF.
+                // On allocation failure, grow with the bytes read as before.
+                const PREALLOC_LIMIT: u64 = 8 * 1024;
                 let mut data = Vec::new();
+                if count <= PREALLOC_LIMIT {
+                    let _ = data.try_reserve_exact(count as usize);
+                }
                 (&mut file.file)
                     .take(count)
                     .read_to_end(&mut data)
                     .map_err(file_error)?;
+                if data.is_empty() {
+                    data = Vec::new();
+                } else if count <= PREALLOC_LIMIT
+                    && data.capacity() >= 1024
+                    && data.len() <= data.capacity() / 4
+                {
+                    // Release most of a preallocated chunk only for a short result.
+                    data.shrink_to_fit();
+                }
                 Ok(bytes(data))
             } else if op == FilesWrite && !file.readable {
                 file.file
