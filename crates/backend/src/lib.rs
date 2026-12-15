@@ -1,6 +1,7 @@
 mod entry;
 mod program;
 mod runtime;
+mod stream_layout;
 mod streams;
 
 use runtime::{RuntimeIds, language_signature, status_signature};
@@ -15,6 +16,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule, object};
 use std::error::Error;
+use stream_layout::StreamLayout;
 use streams::{StreamFrame, define_stream_factory, stream_entry};
 use xb_middle::{
     CallTarget, CheckedArithmetic, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, FailureCode,
@@ -97,20 +99,22 @@ fn emit_for_target(
 
 const GLOBAL_INITIALIZED: i32 = 8;
 
-struct Storage {
+struct Storage<'a> {
     variables: Vec<Variable>,
     values: Vec<Option<Value>>,
-    frame: Option<StreamFrame>,
+    frame: Option<StreamFrame<'a>>,
 }
 
-impl Storage {
+impl Storage<'_> {
     fn read_slot(&self, builder: &mut FunctionBuilder, slot: Slot) -> Value {
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.frame
+            && let Some(index) = frame.layout.slots[slot.0]
+        {
             builder.ins().load(
                 types::I64,
                 MemFlagsData::new(),
                 frame.words,
-                ((slot.0 + 1) * 8) as i32,
+                ((index + 1) * 8) as i32,
             )
         } else {
             builder.use_var(self.variables[slot.0])
@@ -118,12 +122,14 @@ impl Storage {
     }
 
     fn write_slot(&self, builder: &mut FunctionBuilder, slot: Slot, value: Value) {
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.frame
+            && let Some(index) = frame.layout.slots[slot.0]
+        {
             builder.ins().store(
                 MemFlagsData::new(),
                 value,
                 frame.words,
-                ((slot.0 + 1) * 8) as i32,
+                ((index + 1) * 8) as i32,
             );
         } else {
             builder.def_var(self.variables[slot.0], value);
@@ -132,13 +138,15 @@ impl Storage {
 
     fn read_value(&self, builder: &mut FunctionBuilder, id: ValueId) -> Value {
         let value = self.values[id.0].expect("MIR value must be defined before use");
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.frame
+            && let Some(index) = frame.layout.values[id.0]
+        {
             let ty = builder.func.dfg.value_type(value);
             builder.ins().load(
                 ty,
                 MemFlagsData::new(),
                 frame.words,
-                ((frame.slot_count + id.0 + 1) * 8) as i32,
+                ((index + 1) * 8) as i32,
             )
         } else {
             value
@@ -146,12 +154,14 @@ impl Storage {
     }
 
     fn write_value(&mut self, builder: &mut FunctionBuilder, id: ValueId, value: Value) {
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.frame
+            && let Some(index) = frame.layout.values[id.0]
+        {
             builder.ins().store(
                 MemFlagsData::new(),
                 value,
                 frame.words,
-                ((frame.slot_count + id.0 + 1) * 8) as i32,
+                ((index + 1) * 8) as i32,
             );
         }
         self.values[id.0] = Some(value);
@@ -181,6 +191,7 @@ fn define_body(
     func: &mut cranelift_codegen::ir::Function,
     builder_context: &mut FunctionBuilderContext,
     program: &MirFunction,
+    layout: Option<&StreamLayout>,
     functions: &[FuncId],
     globals: &[DataId],
     print_ref: cranelift_codegen::ir::FuncRef,
@@ -207,19 +218,17 @@ fn define_body(
     let mut runtime_result = None;
     let order = program.reverse_postorder();
     let mut storage = Storage {
-        variables: Vec::new(),
+        variables: (0..program.slot_count)
+            .map(|_| builder.declare_var(types::I64))
+            .collect(),
         values: vec![None; program.value_count],
         frame: None,
     };
-    let transfer = if program.yield_kind.is_some() {
-        let (frame, transfer) = stream_entry(&mut builder, program, &blocks, &order);
+    let transfer = if let Some(layout) = layout {
+        let (frame, transfer) = stream_entry(&mut builder, program, &blocks, &order, layout);
         storage.frame = Some(frame);
         transfer
     } else {
-        // FunctionBuilder constructs SSA merge parameters for storage read across edges.
-        storage.variables = (0..program.slot_count)
-            .map(|_| builder.declare_var(types::I64))
-            .collect();
         builder.append_block_params_for_function_params(blocks[0]);
         builder.switch_to_block(blocks[0]);
         let mut params = builder.block_params(blocks[0]).to_vec().into_iter();
