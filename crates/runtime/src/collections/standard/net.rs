@@ -41,7 +41,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                         result => break result.map_err(network_error)?,
                     }
                 };
-                data.truncate(size);
+                finish_tcp_read(&mut data, size);
             }
             Ok(bytes(data))
         }
@@ -132,5 +132,36 @@ fn port(value: Word, allow_zero: bool) -> Result<u16, i32> {
         Err(VALUE_ERROR)
     } else {
         Ok(port)
+    }
+}
+
+fn finish_tcp_read(data: &mut Vec<u8>, size: usize) {
+    data.truncate(size);
+    // Reclaim at least 6 KiB and avoid reallocating ordinary short reads.
+    if data.capacity() >= 8 * 1024 && size <= data.capacity() / 4 {
+        data.shrink_to_fit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_tcp_reads_give_back_excess_capacity() {
+        for (request, size, capacity) in [
+            (65_536, 0, 0),
+            (65_536, 5, 5),
+            (8_192, 2_048, 2_048),
+            (8_192, 2_049, 8_192),
+            (4_096, 5, 4_096),
+            (65_536, 65_536, 65_536),
+        ] {
+            let mut data = vec![5; request];
+            finish_tcp_read(&mut data, size);
+            assert_eq!(data.len(), size);
+            assert_eq!(data.capacity(), capacity);
+            assert!(data.iter().all(|&byte| byte == 5));
+        }
     }
 }

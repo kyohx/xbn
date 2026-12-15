@@ -20,6 +20,13 @@ func main()
     test.assert_equal(len(net.tcp_read(server, 0)), 0, "0バイトの読み取り")
     test.assert(not is_closed(client))
     with active = client
+        net.tcp_write(active, b"A")
+        let first = net.tcp_read(server, 65536)
+        net.tcp_write(active, b"B")
+        let second = net.tcp_read(server, 65536)
+        test.assert_equal(decode(first), "A")
+        first[0] = 67
+        test.assert_equal(decode(second), "B")
         net.tcp_write(active, b"hello")
     endwith
     test.assert(is_closed(client))
@@ -31,6 +38,7 @@ func main()
     endwhile
     test.assert_equal(received, "hello", "TCP データ")
     test.assert_equal(len(message), 0, "TCP の EOF")
+    test.assert_equal(len(net.tcp_read(server, 65536)), 0)
     test.assert(not is_closed(server))
     let borrowed = server
     net.tcp_close(server)
