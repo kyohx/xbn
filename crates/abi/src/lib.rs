@@ -292,6 +292,7 @@ impl Operation {
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
             StreamBegin | StreamNext | StreamClose => "xb_stream_op",
+            Len => "xb_collection_len",
             BytesGet => "xb_bytes_get",
             BytesSet => "xb_bytes_set",
             ArrayGet => "xb_array_get",

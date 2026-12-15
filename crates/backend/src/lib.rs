@@ -476,7 +476,8 @@ fn define_body(
                 arguments.extend(args.iter().map(|&id| storage.read_value(&mut builder, id)));
                 let (call, result_slot) = match target {
                     CallTarget::Runtime(
-                        op @ (Operation::BytesGet
+                        op @ (Operation::Len
+                        | Operation::BytesGet
                         | Operation::BytesSet
                         | Operation::ArrayGet
                         | Operation::ArrayCheckIndex
@@ -762,6 +763,28 @@ endfunc
                 .symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_numeric_op")),
         );
+    }
+
+    #[test]
+    fn length_uses_a_fixed_argument_without_changing_the_general_entry() {
+        let source = r#"
+func lengths(values: str[], buffer: bytes) -> int
+    return len(values) + len(buffer)
+endfunc
+
+func main()
+endfunc
+"#;
+        let ast = xb_syntax::parse(source).unwrap();
+        let hir = xb_semantic::analyze(&ast).unwrap();
+        let bytes = emit_object(&xb_middle::lower(&hir)).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let imported = |name: &str| {
+            file.symbols()
+                .any(|symbol| symbol.is_undefined() && symbol_name(symbol.name().ok(), name))
+        };
+        assert!(imported("xb_collection_len"));
+        assert!(!imported("xb_collection_op"));
     }
 
     #[test]
