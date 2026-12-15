@@ -1,4 +1,5 @@
 mod exceptions;
+mod stable;
 mod testing;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
@@ -374,6 +375,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         handlers: Vec::new(),
         finally_stack: Vec::new(),
         finally_frames: Vec::new(),
+        cached_length: None,
         return_slot: None,
         locals: Vec::new(),
         temporaries: Vec::new(),
@@ -419,6 +421,7 @@ struct Builder {
     handlers: Vec<Destination>,
     finally_stack: Vec<usize>,
     finally_frames: Vec<FinallyFrame>,
+    cached_length: Option<(LocalId, ValueId)>,
     return_slot: Option<Slot>,
 }
 
@@ -735,6 +738,22 @@ impl Builder {
     }
 
     fn while_loop(&mut self, condition: &HirExpr, body: &[HirStmt]) {
+        // A direct comparison evaluates len even on the zero-iteration path.
+        // Never move it past a fallible operand or out of a short-circuit expression.
+        let previous = self.cached_length;
+        if let HirExprKind::Binary(BinaryOp::Compare(_), left, right) = &condition.kind {
+            let (other, length) = if is_infallible_value(left) {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if is_infallible_value(other)
+                && let Some(local) = stable::length_local(length)
+                && stable::stable_length(body, local)
+            {
+                self.cached_length = Some((local, self.scalar_expression(length)));
+            }
+        }
         let header = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
@@ -755,6 +774,7 @@ impl Builder {
         self.finish(Terminator::Jump(header));
 
         self.start(exit);
+        self.cached_length = previous;
     }
 
     fn for_loop(
@@ -1082,6 +1102,11 @@ impl Builder {
         let HirExprKind::Call { callee, args } = &expr.kind else {
             unreachable!("call statement must contain a call");
         };
+        if let Some((local, value)) = self.cached_length
+            && stable::length_local(expr) == Some(local)
+        {
+            return Some(value);
+        }
         let target = match callee {
             Callee::Assert(assertion) => {
                 self.assertion(*assertion, args, expr.span);
@@ -1431,6 +1456,41 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    #[test]
+    fn only_stable_loop_lengths_are_reused() {
+        for (update, calls) in [
+            ("a[i] = a[i] + 1", 1),
+            ("if i == 1 then\ncontinue\nendif", 1),
+            ("a = other", 2),
+            ("remove_at(shared, 0)", 2),
+            ("if i == 0 then\nappend(shared, 0)\nendif", 2),
+            ("let n = change(shared)", 2),
+            ("let n = a[change(shared)]", 2),
+        ] {
+            let source = format!(
+                "func main()\nlet a = [1, 2]\nlet shared = a\nlet other = [1]\nlet i = 0\n\
+                 while i < len(a)\nlet size = len(a)\n{update}\ni += 1\nendwhile\n\
+                 let after = len(a)\nendfunc\n\
+                 func change(a: int[]) -> int\nremove_at(a, 0)\nreturn 0\nendfunc"
+            );
+            let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+            let count = mir.functions[0]
+                .blocks
+                .iter()
+                .filter(|block| {
+                    matches!(
+                        block.terminator,
+                        Some(Terminator::Call {
+                            target: CallTarget::Runtime(Operation::Len),
+                            ..
+                        })
+                    )
+                })
+                .count();
+            assert_eq!(count, calls + 1, "{update}");
+        }
+    }
 
     #[test]
     fn owned_slots_are_released_when_a_call_fails() {
