@@ -67,6 +67,15 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                     .take(count)
                     .read_to_end(&mut data)
                     .map_err(file_error)?;
+                if data.is_empty() {
+                    data = Vec::new();
+                } else if count <= PREALLOC_LIMIT
+                    && data.capacity() >= 1024
+                    && data.len() <= data.capacity() / 4
+                {
+                    // Release most of a preallocated chunk only for a short result.
+                    data.shrink_to_fit();
+                }
                 Ok(bytes(data))
             } else if op == FilesWrite && !file.readable {
                 file.file
