@@ -182,6 +182,7 @@ operations! {
     ArraySet,
     RegexCompile,
     ArrayUpdate,
+    StreamPoll,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -199,7 +200,7 @@ pub const VALUE_ERROR: i32 = 6;
 pub const SIZE_OVERFLOW: i32 = 7;
 pub const KEY_ERROR: i32 = 8;
 
-// Returned only by a stream resume function, never by a language function.
+// Resume and StreamPoll return -1 with an owned value, 0 at end, or an error.
 pub const STREAM_YIELDED: i32 = -1;
 pub const EXCEPTION_SIGNAL: i32 = 9;
 pub const EXIT_SIGNAL: i32 = 10;
@@ -291,7 +292,7 @@ impl Operation {
             HttpOptions | HttpGet | HttpDelete | HttpPost | HttpPut | HttpPatch => "xb_http_op",
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",
-            StreamBegin | StreamNext | StreamClose => "xb_stream_op",
+            StreamBegin | StreamNext | StreamClose | StreamPoll => "xb_stream_op",
             Len => "xb_collection_len",
             BytesGet => "xb_bytes_get",
             BytesSet => "xb_bytes_set",

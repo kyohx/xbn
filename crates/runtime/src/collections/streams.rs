@@ -89,7 +89,7 @@ pub unsafe extern "C" fn xb_stream_op(
             stream.active = stream.frame.is_some();
             return 0;
         }
-        Some(Operation::StreamNext) => false,
+        Some(Operation::StreamNext | Operation::StreamPoll) => false,
         Some(Operation::StreamClose) => true,
         _ => return VALUE_ERROR,
     };
@@ -118,6 +118,12 @@ pub unsafe extern "C" fn xb_stream_op(
         if status == STREAM_YIELDED {
             debug_assert!(!closing);
             stream.frame = Some(frame);
+            if operation == Operation::StreamPoll as Word {
+                // The consumer takes the owned word, including a yielded null.
+                unsafe { result.write(yielded) };
+                return STREAM_YIELDED;
+            }
+            // Older objects still expect the outer Optional from StreamNext.
             let value = match kind {
                 0 => Value::Word(yielded),
                 1 => Value::Ref(unsafe { Handle::from_owned_word(yielded) }.unwrap()),

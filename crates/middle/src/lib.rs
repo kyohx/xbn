@@ -971,18 +971,18 @@ impl Builder {
         self.finish(Terminator::Jump(header));
 
         self.start(header);
-        let item = self
-            .runtime(Operation::StreamNext, vec![source], true)
-            .unwrap();
-        self.branch(item, body_block, exit);
+        // On the success edge the status distinguishes a yield from EOF.
+        // The yielded word is already owned, even when it represents null.
+        let (value, status) = self.lower_call(
+            CallTarget::Runtime(Operation::StreamPoll),
+            vec![source],
+            true,
+            true,
+        );
+        self.branch(status, body_block, exit);
 
         self.start(body_block);
-        let temps = self.temporaries.len();
-        self.own_temporary(item);
-        let value = self
-            .runtime(Operation::OptionalValue, vec![item], true)
-            .unwrap();
-        self.clear_temporaries(temps);
+        let value = value.unwrap();
         let scope = self.locals.len();
         if element.is_managed() {
             self.program.managed_slots.push(slot);
@@ -1298,7 +1298,7 @@ impl Builder {
         let returns_value = expr.ty != Type::Void;
         let previous_span = self.span;
         self.span = expr.span;
-        let result = self.lower_call(target, args, returns_value, use_result);
+        let (result, _) = self.lower_call(target, args, returns_value, use_result);
         if let (Some(address), Some(value)) = (address, result) {
             self.array_reads.remember(address, value);
         }
@@ -1313,6 +1313,7 @@ impl Builder {
         returns_value: bool,
     ) -> Option<ValueId> {
         self.lower_call(CallTarget::Runtime(op), args, returns_value, returns_value)
+            .0
     }
 
     fn lower_call(
@@ -1321,7 +1322,7 @@ impl Builder {
         args: Vec<ValueId>,
         returns_value: bool,
         use_result: bool,
-    ) -> Option<ValueId> {
+    ) -> (Option<ValueId>, ValueId) {
         let reads = self.array_reads;
         let result = (returns_value && use_result).then(|| self.fresh_value());
         let status = self.fresh_value();
@@ -1344,7 +1345,7 @@ impl Builder {
                 target,
                 CallTarget::Direct(_)
                     | CallTarget::Indirect(_)
-                    | CallTarget::Runtime(Operation::StreamNext | Operation::StreamClose)
+                    | CallTarget::Runtime(Operation::StreamPoll | Operation::StreamClose)
             ),
         });
         self.forward(self.handlers.last().copied());
@@ -1355,7 +1356,7 @@ impl Builder {
         ) {
             self.array_reads = reads;
         }
-        result
+        (result, status)
     }
 
     fn check_global(&mut self, global: GlobalId) {
@@ -1630,6 +1631,36 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    #[test]
+    fn stream_loop_uses_the_poll_status_instead_of_unwrapping_an_envelope() {
+        let source = r#"
+func items() -> stream[int]
+    yield 0
+endfunc
+
+func main()
+    for item in items()
+        print(item)
+    next
+endfunc
+"#;
+        let mir = lower(&analyze(&parse(source).unwrap()).unwrap());
+        let mut polls = 0;
+        for block in mir.functions.iter().flat_map(|f| &f.blocks) {
+            if let Some(Terminator::Call {
+                target: CallTarget::Runtime(op),
+                ..
+            }) = block.terminator
+            {
+                assert!(!matches!(op, Operation::OptionalValue | Operation::StreamNext));
+                if op == Operation::StreamPoll {
+                    polls += 1;
+                }
+            }
+        }
+        assert_eq!(polls, 1);
+    }
 
     #[test]
     fn only_direct_literal_reads_skip_the_record() {
