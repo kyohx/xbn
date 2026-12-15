@@ -47,6 +47,35 @@ impl Analyzer<'_, '_> {
                     .map(|entry| (entry.parameters.len(), entry.parameters.len())),
             ));
         }
+        // Both regex overloads have the same operation and result. Check the
+        // pattern once and preserve the original argument diagnostics.
+        let entry = entries[0];
+        if matches!(
+            entry.operation,
+            Operation::RegexIsMatch | Operation::RegexFind
+        ) {
+            let mut values = Vec::with_capacity(args.len());
+            for (index, arg) in args.iter().enumerate() {
+                let context = |error: Diagnostic| {
+                    error.in_context(format!("関数 `{}.{name}`", module.name(), name = name.text))
+                };
+                let value = self
+                    .expression(arg, false, Some(&Type::String))
+                    .map_err(context)?;
+                if index != 0 || value.ty != Type::Standard(PublicType::Regex) {
+                    require_type(&value, &Type::String).map_err(|error| {
+                        context(error.in_context(format!("{} 番目の引数", index + 1)))
+                    })?;
+                }
+                values.push(value);
+            }
+            return Ok(collections::builtin(
+                entry.operation,
+                values,
+                language_type(entry.result),
+                span,
+            ));
+        }
         let resolved = overload::resolve(
             entries
                 .into_iter()

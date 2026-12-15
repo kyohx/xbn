@@ -180,6 +180,7 @@ operations! {
     ArrayGet,
     ArrayCheckIndex,
     ArraySet,
+    RegexCompile,
     ArrayUpdate,
 }
 
@@ -279,7 +280,7 @@ impl Operation {
             | StrCast | MathFloor | MathCeil | MathRound | MathAbsInt | MathAbsFloat | MathSqrt
             | MathSin | MathCos | MathTan => "xb_numeric_op",
             RandomSeed | RandomInt | RandomFloat => "xb_random_op",
-            RegexIsMatch | RegexFind => "xb_regex_op",
+            RegexIsMatch | RegexFind | RegexCompile => "xb_regex_op",
             JsonParse | JsonStringify | JsonNull | JsonBool | JsonInt | JsonFloat | JsonString
             | JsonArray | JsonObject | JsonAsInt | JsonAsFloat | JsonAsString | JsonAsBool
             | JsonGetIndex | JsonGetKey | JsonSetIndex | JsonSetKey | JsonAppend => "xb_json_op",

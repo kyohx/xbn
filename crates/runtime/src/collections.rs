@@ -34,6 +34,7 @@ enum Object {
     Exit(u8),
     File(Option<standard::OpenFile>),
     Json(standard::Json),
+    Regex(regex::Regex),
     DateTime(chrono::DateTime<chrono::Utc>),
     Duration(chrono::TimeDelta),
     TcpStream(Option<std::net::TcpStream>),

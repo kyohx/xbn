@@ -63,7 +63,19 @@ export!(xb_format_op, format::dispatch);
 export!(xb_test_op, testing::failure);
 
 fn regex(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
-    let regex = regex::Regex::new(&args.text(0)).map_err(|_| VALUE_ERROR)?;
+    let pattern = args.get(0);
+    let compiled;
+    let regex = match &*pattern {
+        Object::Text(text) => {
+            compiled = regex::Regex::new(text.as_str()).map_err(|_| VALUE_ERROR)?;
+            if op == Operation::RegexCompile {
+                return Ok(object(Object::Regex(compiled)));
+            }
+            &compiled
+        }
+        Object::Regex(regex) => regex,
+        _ => return Err(VALUE_ERROR),
+    };
     let input = args.text(1);
     if op == Operation::RegexIsMatch {
         Ok(Word::from(regex.is_match(&input)))
