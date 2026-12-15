@@ -44,6 +44,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 let Object::Json(value) = &mut *source else {
                     unreachable!()
                 };
+                value.compact_arrays();
                 std::mem::replace(value, Json::Null)
             } else {
                 let source = args.get(index);
@@ -106,6 +107,27 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
 const MAX_DEPTH: usize = 128;
 
 impl Json {
+    // A moved parse result keeps nested buffers that a snapshot would have
+    // sized to their lengths. Move only the elements, never clone their trees.
+    fn compact_arrays(&mut self) {
+        match self {
+            Self::Array(values) => {
+                if values.len() < values.capacity() {
+                    let mut exact = Vec::with_capacity(values.len());
+                    exact.append(values);
+                    *values = exact;
+                }
+                for value in values {
+                    if matches!(value, Self::Array(_) | Self::Object(_)) {
+                        value.compact_arrays();
+                    }
+                }
+            }
+            Self::Object(entries) => entries.values_mut().for_each(Self::compact_arrays),
+            _ => {}
+        }
+    }
+
     fn write(&self, out: &mut String, depth: usize) -> Result<(), i32> {
         if depth > MAX_DEPTH {
             return Err(VALUE_ERROR);
@@ -312,5 +334,43 @@ impl<'a> Parser<'a> {
                 return Err(VALUE_ERROR);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_parse_result_does_not_retain_nested_array_slack() {
+        let input = r#"{"a":[[1],[2,3],[4,5,6,7,8]]}"#;
+        let source = Handle::new(Object::Json(Parser::parse(input).unwrap()));
+        let dest = Handle::new(Object::Json(Json::Array(Vec::new())));
+        dispatch(
+            Operation::JsonAppend,
+            Arguments(&[dest.borrowed_word(), source.borrowed_word(), 1]),
+        )
+        .unwrap();
+        assert!(matches!(&*source.borrow(), Object::Json(Json::Null)));
+        let target = dest.borrow();
+        let Object::Json(Json::Array(values)) = &*target else {
+            unreachable!()
+        };
+        let Json::Object(obj) = &values[0] else {
+            unreachable!()
+        };
+        let Json::Array(rows) = &obj["a"] else {
+            unreachable!()
+        };
+        assert_eq!(rows.capacity(), rows.len());
+        for row in rows {
+            let Json::Array(items) = row else {
+                unreachable!()
+            };
+            assert_eq!(items.capacity(), items.len());
+        }
+        let mut out = String::new();
+        values[0].write(&mut out, 0).unwrap();
+        assert_eq!(out, input);
     }
 }
