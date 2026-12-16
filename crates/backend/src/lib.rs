@@ -727,7 +727,6 @@ mod tests {
 
     #[test]
     fn literal_bytes_are_shared_across_functions_but_keep_a_nonempty_address() {
-        use object::ObjectSection;
         let program = test_program(
             r#"
 func message() -> str
@@ -737,11 +736,21 @@ func main()
     print(message(), "共通", len(b"\xe5\x85\xb1\xe9\x80\x9a"), "", len(b""), len(b"\xff"))
 endfunc"#,
         );
-        let bytes = emit_object(&program).unwrap();
-        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_literal_data(&emit_object(&program).unwrap());
+        #[cfg(all(target_arch = "x86_64", not(windows)))]
+        assert_literal_data(&emit_for_target(&program, "main", WINDOWS_X64_TARGET, None).unwrap());
+    }
+
+    fn assert_literal_data(bytes: &[u8]) {
+        use object::ObjectSection;
+        let file = object::File::parse(bytes).unwrap();
         let data = file
             .sections()
-            .filter(|section| section.kind() == object::SectionKind::ReadOnlyData)
+            .filter(|section| {
+                // COFF also marks relocation pointers (.rdata$.refptr) as read-only data.
+                section.kind() == object::SectionKind::ReadOnlyData
+                    && section.relocations().next().is_none()
+            })
             .flat_map(|section| section.data().unwrap())
             .copied()
             .collect::<Vec<_>>();
