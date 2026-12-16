@@ -15,6 +15,7 @@ use cranelift_codegen::{isa, settings};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule, object};
+use std::collections::{HashMap, hash_map::Entry};
 use std::error::Error;
 use stream_layout::StreamLayout;
 use streams::{StreamFrame, define_stream_factory, stream_entry};
@@ -186,14 +187,15 @@ fn call_slot(
     id
 }
 
-fn define_body(
+fn define_body<'a>(
     module: &mut ObjectModule,
     func: &mut cranelift_codegen::ir::Function,
     builder_context: &mut FunctionBuilderContext,
-    program: &MirFunction,
+    program: &'a MirFunction,
     layout: Option<&StreamLayout>,
     functions: &[FuncId],
     globals: &[DataId],
+    literals: &mut HashMap<&'a [u8], DataId>,
     print_ref: cranelift_codegen::ir::FuncRef,
     runtime_ids: &RuntimeIds,
     source: Option<&SourceFile>,
@@ -295,18 +297,18 @@ fn define_body(
                     continue;
                 }
                 Instruction::LiteralAddress { dst, ref bytes } => {
-                    let id = module.declare_anonymous_data(false, false)?;
-                    let mut data = DataDescription::new();
-                    // A zero-length Rust slice still requires a valid address.
-                    data.define(
-                        if bytes.is_empty() {
-                            vec![0]
-                        } else {
-                            bytes.clone()
+                    let id = match literals.entry(bytes) {
+                        Entry::Occupied(entry) => *entry.get(),
+                        Entry::Vacant(entry) => {
+                            let id = module.declare_anonymous_data(false, false)?;
+                            let mut data = DataDescription::new();
+                            // Even an empty slice requires a valid address.
+                            let payload: &[u8] = if bytes.is_empty() { &[0] } else { bytes };
+                            data.define(payload.into());
+                            module.define_data(id, &data)?;
+                            *entry.insert(id)
                         }
-                        .into_boxed_slice(),
-                    );
-                    module.define_data(id, &data)?;
+                    };
                     let symbol = module.declare_data_in_func(id, builder.func);
                     (dst, builder.ins().symbol_value(types::I64, symbol))
                 }
@@ -721,6 +723,38 @@ mod tests {
         assert_eq!(builder.func.sized_stack_slots.len(), 2);
         assert_eq!(builder.func.sized_stack_slots[argv].size, 4104);
         assert_eq!(builder.func.sized_stack_slots[out].size, 8);
+    }
+
+    #[test]
+    fn literal_bytes_are_shared_across_functions_but_keep_a_nonempty_address() {
+        let program = test_program(
+            r#"
+func message() -> str
+    return "共通"
+endfunc
+func main()
+    print(message(), "共通", len(b"\xe5\x85\xb1\xe9\x80\x9a"), "", len(b""), len(b"\xff"))
+endfunc"#,
+        );
+        assert_literal_data(&emit_object(&program).unwrap());
+        #[cfg(all(target_arch = "x86_64", not(windows)))]
+        assert_literal_data(&emit_for_target(&program, "main", WINDOWS_X64_TARGET, None).unwrap());
+    }
+
+    fn assert_literal_data(bytes: &[u8]) {
+        use object::ObjectSection;
+        let file = object::File::parse(bytes).unwrap();
+        let data = file
+            .sections()
+            .filter(|section| {
+                // COFF also marks relocation pointers (.rdata$.refptr) as read-only data.
+                section.kind() == object::SectionKind::ReadOnlyData
+                    && section.relocations().next().is_none()
+            })
+            .flat_map(|section| section.data().unwrap())
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(data, ["共通".as_bytes(), &[0, 0xff]].concat());
     }
 
     #[test]
