@@ -9,12 +9,14 @@ endfunc
 
 func test_bytes_index()
     let data = b"AB"
+    let independent = b"AB"
     let shared = data
     let first = 0
     data[first] = 0
     shared[1] = 255
     test.assert_equal(shared[first], 0)
     test.assert_equal(data[1], 255)
+    test.assert_equal(decode(independent), "AB")
 
     for index in [-1, len(data)]
         try

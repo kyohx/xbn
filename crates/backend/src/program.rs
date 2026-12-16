@@ -47,6 +47,8 @@ impl ProgramSymbols {
         program: &MirProgram,
         runtime_ids: &RuntimeIds,
     ) -> BackendResult<()> {
+        // The MIR owns the bytes for the lifetime of this object.
+        let mut literals = HashMap::new();
         let mut context = module.make_context();
         for (index, (function, id)) in program
             .functions
@@ -92,6 +94,7 @@ impl ProgramSymbols {
                 layout.as_ref().map(|(_, layout)| layout),
                 &self.functions,
                 &self.globals,
+                &mut literals,
                 print_ref,
                 runtime_ids,
                 program.sources.get(function.module),
