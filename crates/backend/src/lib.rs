@@ -198,7 +198,7 @@ fn define_body<'a>(
     literals: &mut HashMap<&'a [u8], DataId>,
     print_ref: cranelift_codegen::ir::FuncRef,
     runtime_ids: &RuntimeIds,
-    source: Option<&SourceFile>,
+    mut locations: Option<&mut Locations<'_>>,
 ) -> BackendResult<()> {
     let retain = module.declare_func_in_func(runtime_ids.retain, func);
     let release = module.declare_func_in_func(runtime_ids.release, func);
@@ -268,7 +268,8 @@ fn define_body<'a>(
                         }
                         FailureCode::Status(value) => storage.read_value(&mut builder, value),
                     };
-                    let (address, length) = emit_location(module, &mut builder, source, span)?;
+                    let (address, length) =
+                        emit_location(module, &mut builder, locations.as_deref_mut(), span)?;
                     let caller = builder.ins().iconst(types::I32, i64::from(caller));
                     builder
                         .ins()
@@ -276,7 +277,8 @@ fn define_body<'a>(
                     continue;
                 }
                 Instruction::Raise { value, span } => {
-                    let (address, length) = emit_location(module, &mut builder, source, span)?;
+                    let (address, length) =
+                        emit_location(module, &mut builder, locations.as_deref_mut(), span)?;
                     let value = storage.read_value(&mut builder, value);
                     builder
                         .ins()
@@ -653,21 +655,33 @@ fn define_body<'a>(
     Ok(())
 }
 
+struct Locations<'a> {
+    source: &'a SourceFile,
+    symbols: HashMap<usize, (DataId, i64)>,
+}
+
 fn emit_location(
     module: &mut ObjectModule,
     builder: &mut FunctionBuilder,
-    source: Option<&SourceFile>,
+    locations: Option<&mut Locations<'_>>,
     span: Span,
 ) -> BackendResult<(Value, Value)> {
-    if let Some(source) = source
+    if let Some(locations) = locations
         && span.end > span.start
     {
-        let bytes = source.location(span.start).into_bytes();
-        let length = builder.ins().iconst(types::I64, bytes.len() as i64);
-        let id = module.declare_anonymous_data(false, false)?;
-        let mut data = DataDescription::new();
-        data.define(bytes.into_boxed_slice());
-        module.define_data(id, &data)?;
+        let (id, len) = match locations.symbols.entry(span.start) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let bytes = locations.source.location(span.start).into_bytes();
+                let len = bytes.len() as i64;
+                let id = module.declare_anonymous_data(false, false)?;
+                let mut data = DataDescription::new();
+                data.define(bytes.into_boxed_slice());
+                module.define_data(id, &data)?;
+                *entry.insert((id, len))
+            }
+        };
+        let length = builder.ins().iconst(types::I64, len);
         let symbol = module.declare_data_in_func(id, builder.func);
         Ok((builder.ins().symbol_value(types::I64, symbol), length))
     } else {
@@ -824,6 +838,46 @@ endfunc";
         assert!(file.symbols().any(|symbol| {
             symbol.name().ok() == Some("xb_report_runtime_error") && symbol.is_undefined()
         }));
+    }
+
+    #[test]
+    fn diagnostic_locations_are_shared_only_within_a_source_file() {
+        use object::ObjectSection;
+        let mut program = test_program(
+            "func f(a: int) -> int\nreturn a + a + a\nendfunc\nfunc main()\nprint(f(1) + f(2))\nendfunc",
+        );
+        for path in ["one.xbn", "two.xbn"] {
+            program.sources.push(SourceFile {
+                path: path.into(),
+                line_starts: vec![0, 2],
+                source: "a\n文字😀12".into(),
+            });
+        }
+        for (module, function) in program.functions.iter_mut().enumerate() {
+            function.module = module;
+            for instruction in function.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+                if let Instruction::RecordFailure { span, .. } = instruction {
+                    span.start = "a\n文字😀".len();
+                    span.end = span.start + 1;
+                }
+            }
+        }
+        let bytes = emit_object(&program).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        let data = file
+            .sections()
+            .filter(|section| section.kind() == object::SectionKind::ReadOnlyData)
+            .flat_map(|section| section.data().unwrap())
+            .copied()
+            .collect::<Vec<_>>();
+        for location in ["one.xbn:2:4", "two.xbn:2:4"] {
+            assert_eq!(
+                data.windows(location.len())
+                    .filter(|w| *w == location.as_bytes())
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
