@@ -48,6 +48,14 @@ impl ProgramSymbols {
         runtime_ids: &RuntimeIds,
     ) -> BackendResult<()> {
         let mut context = module.make_context();
+        let mut locations: Vec<_> = program
+            .sources
+            .iter()
+            .map(|source| Locations {
+                source,
+                symbols: HashMap::new(),
+            })
+            .collect();
         for (index, (function, id)) in program
             .functions
             .iter()
@@ -94,7 +102,7 @@ impl ProgramSymbols {
                 &self.globals,
                 print_ref,
                 runtime_ids,
-                program.sources.get(function.module),
+                locations.get_mut(function.module),
             )?;
             module.define_function(body, &mut context)?;
             module.clear_context(&mut context);
