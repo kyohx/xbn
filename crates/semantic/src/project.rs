@@ -68,15 +68,7 @@ fn analyze_modules(
     testing: bool,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
     let programs = types::resolve(modules)?;
-    let resolved: Vec<_> = modules
-        .iter()
-        .zip(&programs)
-        .map(|(module, program)| Module {
-            program,
-            imports: module.imports.clone(),
-        })
-        .collect();
-    let (world, entry) = World::new(&resolved, testing)?;
+    let (world, entry) = World::new(modules, &programs, testing)?;
     let program = world.lower(initialization_order, &entry)?;
     let tests = match entry {
         EntryPoint::Main(_) => Vec::new(),
@@ -92,7 +84,7 @@ enum Symbol {
 }
 
 struct Namespace<'a> {
-    imports: HashMap<String, ModuleId>,
+    imports: &'a HashMap<String, ModuleId>,
     symbols: HashMap<&'a str, Symbol>,
     types: HashMap<&'a str, Type>,
     public_types: HashSet<&'a str>,
@@ -160,7 +152,11 @@ pub(super) struct World<'a> {
 }
 
 impl<'a> World<'a> {
-    fn new(modules: &[Module<'a>], testing: bool) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
+    fn new(
+        modules: &'a [Module<'_>],
+        programs: &'a [Program],
+        testing: bool,
+    ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
             modules: Vec::new(),
             functions: Vec::new(),
@@ -173,17 +169,17 @@ impl<'a> World<'a> {
         let mut main = None;
         let mut tests = Vec::new();
         let mut concrete_count = 0;
-        for (index, input) in modules.iter().enumerate() {
+        for (index, (input, program)) in modules.iter().zip(programs).enumerate() {
             let module = ModuleId(index);
             let mut namespace = Namespace {
-                imports: input.imports.clone(),
+                imports: &input.imports,
                 symbols: HashMap::new(),
                 types: HashMap::new(),
                 public_types: HashSet::new(),
                 globals: Vec::new(),
                 constants: Vec::new(),
             };
-            for (item_index, item) in input.program.items.iter().enumerate() {
+            for (item_index, item) in program.items.iter().enumerate() {
                 match item {
                     Item::Alias { name, ty, public } => {
                         if *public {
@@ -386,7 +382,7 @@ impl<'a> World<'a> {
             EntryPoint::Main(main.ok_or_else(|| ProjectDiagnostic {
                 module: ModuleId(0),
                 diagnostic: Diagnostic::new(
-                    modules[0].program.span,
+                    programs[0].span,
                     "エントリーファイルに `func main()` が必要です".into(),
                 ),
             })?)

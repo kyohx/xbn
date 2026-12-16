@@ -9,10 +9,9 @@ use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 
-use xb_semantic::HirProgram;
-
 use crate::{
-    EXECUTABLE_EXTENSION, OBJECT_EXTENSION, check_source_extension, compile, project::Project,
+    EXECUTABLE_EXTENSION, OBJECT_EXTENSION, check_source_extension, compile,
+    project::{CheckedProject, Project},
 };
 
 #[cfg(target_os = "linux")]
@@ -23,11 +22,11 @@ use crate::standalone_macos::BundledLinker;
 use crate::standalone_windows::BundledLinker;
 
 #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
-pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> Result<(), String> {
+pub fn build_executable(project: CheckedProject, output: &Path) -> Result<(), String> {
     let linker = BundledLinker::open()?.ok_or(
         "内蔵リンカが見つかりません。配布用ビルドの手順は docs/BUILD.md を参照してください",
     )?;
-    build_bundled(&linker, project, hir, output)
+    build_bundled(&linker, project, output)
 }
 
 #[cfg(all(
@@ -36,8 +35,8 @@ pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> R
     target_env = "msvc",
     not(xbn_windows_bundle)
 ))]
-pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> Result<(), String> {
-    let object = compile(project, hir)?;
+pub fn build_executable(project: CheckedProject, output: &Path) -> Result<(), String> {
+    let object = compile(project)?;
     stage_executable(output, |staged, executable| {
         let input = staged.join("program").with_extension(OBJECT_EXTENSION);
         write_object(&input, &object)?;
@@ -50,25 +49,20 @@ pub fn build_executable(project: &Project, hir: &HirProgram, output: &Path) -> R
     target_os = "macos",
     all(windows, target_arch = "x86_64", target_env = "msvc"),
 )))]
-pub fn build_executable(
-    _project: &Project,
-    _hir: &HirProgram,
-    _output: &Path,
-) -> Result<(), String> {
+pub fn build_executable(_project: CheckedProject, _output: &Path) -> Result<(), String> {
     Err("実行ファイルの生成は Linux、macOS、Windows x86-64 (MSVC) に対応しています".into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 fn build_bundled(
     linker: &BundledLinker,
-    project: &Project,
-    hir: &HirProgram,
+    project: CheckedProject,
     output: &Path,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    let object = crate::compile_with(project, hir, xb_backend::emit_standalone_object)?;
+    let object = crate::compile_with(project, xb_backend::emit_standalone_object)?;
     #[cfg(any(target_os = "macos", windows))]
-    let object = compile(project, hir)?;
+    let object = compile(project)?;
     linker.link(&object, output)
 }
 
@@ -129,9 +123,9 @@ pub(super) fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn run(input: &Path, args: &[OsString]) -> Result<ExitCode, String> {
     check_source_extension(input)?;
     let project = Project::load(input)?;
-    let program = project.analyze()?;
+    let checked = project.analyze()?;
     let executable = NativeProgram::new()?;
-    executable.build(&project, &program)?;
+    executable.build(checked)?;
     let status = executable
         .command()
         .args(args)
@@ -167,13 +161,13 @@ impl NativeProgram {
         })
     }
 
-    pub fn build(&self, project: &Project, program: &HirProgram) -> Result<(), String> {
+    pub fn build(&self, project: CheckedProject) -> Result<(), String> {
         // An explicit runtime path selects the external linker.
         #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
         if env::var_os("XBN_RUNTIME").is_none() {
             let bundled = self.bundled.get_or_init(BundledLinker::open);
             if let Some(linker) = bundled.as_ref().map_err(Clone::clone)? {
-                return build_bundled(linker, project, program, &self.executable());
+                return build_bundled(linker, project, &self.executable());
             }
         }
 
@@ -182,7 +176,7 @@ impl NativeProgram {
             .path()
             .join("program")
             .with_extension(OBJECT_EXTENSION);
-        write_object(&object, &compile(project, program)?)?;
+        write_object(&object, &compile(project)?)?;
         link_external(&object, &self.executable())
     }
 

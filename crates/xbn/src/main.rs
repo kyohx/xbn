@@ -127,29 +127,27 @@ fn build(args: &[OsString]) -> Result<(), String> {
     {
         return Err("入力と出力には異なるファイルを指定してください".into());
     }
-    let hir = project.analyze()?;
+    let checked = project.analyze()?;
     if emit_object {
-        let object = compile(&project, &hir)?;
+        let object = compile(checked)?;
         fs::write(&output, object)
             .map_err(|error| format!("{}: 出力を書き込めません: {error}", output.display()))
     } else {
-        native::build_executable(&project, &hir, &output)
+        native::build_executable(checked, &output)
     }
 }
 
-fn compile(project: &project::Project, hir: &xb_semantic::HirProgram) -> Result<Vec<u8>, String> {
-    compile_with(project, hir, xb_backend::emit_object)
+fn compile(project: project::CheckedProject) -> Result<Vec<u8>, String> {
+    compile_with(project, xb_backend::emit_object)
 }
 
 fn compile_with(
-    project: &project::Project,
-    hir: &xb_semantic::HirProgram,
+    project: project::CheckedProject,
     emit: impl FnOnce(
         &xb_middle::MirProgram,
     ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>,
 ) -> Result<Vec<u8>, String> {
-    let mut mir = xb_middle::lower(hir);
-    mir.sources = project.source_files();
+    let mir = project.lower();
     emit(&mir).map_err(|error| format!("オブジェクトの生成に失敗しました: {error}"))
 }
 
