@@ -33,40 +33,35 @@ impl Project {
         Ok(project)
     }
 
-    pub fn analyze(&self) -> Result<HirProgram, String> {
-        xb_semantic::analyze_project(&self.modules(), &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    pub fn analyze(mut self) -> Result<CheckedProject, String> {
+        let modules = Self::modules(&mut self.files);
+        let hir = xb_semantic::analyze_project(&modules, &self.initialization_order)
+            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
+        Ok(CheckedProject {
+            hir,
+            files: self.files,
+        })
     }
 
-    pub fn analyze_tests(&self) -> Result<(HirProgram, Vec<String>), String> {
-        xb_semantic::analyze_test_project(&self.modules(), &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    pub fn analyze_tests(mut self) -> Result<(CheckedProject, Vec<String>), String> {
+        let modules = Self::modules(&mut self.files);
+        let (hir, tests) = xb_semantic::analyze_test_project(&modules, &self.initialization_order)
+            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
+        Ok((
+            CheckedProject {
+                hir,
+                files: self.files,
+            },
+            tests,
+        ))
     }
 
-    fn modules(&self) -> Vec<Module<'_>> {
-        self.files
-            .iter()
+    fn modules(files: &mut [SourceFile]) -> Vec<Module<'_>> {
+        files
+            .iter_mut()
             .map(|file| Module {
                 program: &file.ast,
-                imports: file.imports.clone(),
-            })
-            .collect()
-    }
-
-    pub fn source_files(&self) -> Vec<xb_middle::SourceFile> {
-        self.files
-            .iter()
-            .map(|file| xb_middle::SourceFile {
-                path: file.path.display().to_string(),
-                source: file.source.clone(),
-                line_starts: std::iter::once(0)
-                    .chain(
-                        file.source
-                            .bytes()
-                            .enumerate()
-                            .filter_map(|(index, ch)| (ch == b'\n').then_some(index + 1)),
-                    )
-                    .collect(),
+                imports: std::mem::take(&mut file.imports),
             })
             .collect()
     }
@@ -163,4 +158,46 @@ impl SourceFile {
     fn render(&self, diagnostic: &Diagnostic) -> String {
         render(&self.path, &self.source, diagnostic)
     }
+}
+
+pub struct CheckedProject {
+    hir: HirProgram,
+    files: Vec<SourceFile>,
+}
+
+impl CheckedProject {
+    pub fn lower(self) -> xb_middle::MirProgram {
+        let mut mir = xb_middle::lower(&self.hir);
+        mir.sources = self
+            .files
+            .into_iter()
+            .map(|file| xb_middle::SourceFile {
+                path: file.path.display().to_string(),
+                line_starts: std::iter::once(0)
+                    .chain(
+                        file.source
+                            .bytes()
+                            .enumerate()
+                            .filter_map(|(index, ch)| (ch == b'\n').then_some(index + 1)),
+                    )
+                    .collect(),
+                source: file.source,
+            })
+            .collect();
+        mir
+    }
+}
+
+#[test]
+fn lowering_keeps_the_imported_source_buffer_and_location() {
+    let entry =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke/m8/trace/main.xbn");
+    let project = Project::load(&entry).unwrap();
+    let library = &project.files[1];
+    let buffer = library.source.as_ptr();
+    let offset = library.source.find("FileError").unwrap();
+    let location = format!("{}:3:11", library.path.display());
+    let mir = project.analyze().unwrap().lower();
+    assert_eq!(mir.sources[1].source.as_ptr(), buffer);
+    assert_eq!(mir.sources[1].location(offset), location);
 }

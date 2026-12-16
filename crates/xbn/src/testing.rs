@@ -3,25 +3,22 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use xb_semantic::{HirProgram, TEST_FUNCTION_ENV};
+use xb_semantic::TEST_FUNCTION_ENV;
 
-use crate::{native::NativeProgram, project::Project};
+use crate::{
+    native::NativeProgram,
+    project::{CheckedProject, Project},
+};
 
 struct Suite {
-    project: Project,
-    program: HirProgram,
+    project: CheckedProject,
     tests: Vec<String>,
 }
 
 impl Suite {
     fn load(path: &Path) -> Result<Self, String> {
-        let project = Project::load(path)?;
-        let (program, tests) = project.analyze_tests()?;
-        Ok(Self {
-            project,
-            program,
-            tests,
-        })
+        let (project, tests) = Project::load(path)?.analyze_tests()?;
+        Ok(Self { project, tests })
     }
 }
 
@@ -128,7 +125,7 @@ pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
             progress(&format!("{} ", file.display()))?;
         }
         match suite {
-            Ok(suite) => match executable.build(&suite.project, &suite.program) {
+            Ok(suite) => match executable.build(suite.project) {
                 Ok(()) => run_suite(&file, suite.tests, &executable, &mut report)?,
                 Err(error) => report.error(&file, error, suite.tests.len())?,
             },
