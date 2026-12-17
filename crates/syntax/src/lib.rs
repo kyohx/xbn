@@ -85,6 +85,7 @@ pub enum Item {
     },
     Enum {
         name: Name,
+        public: bool,
         members: Vec<(Name, Option<Expr>)>,
     },
 }

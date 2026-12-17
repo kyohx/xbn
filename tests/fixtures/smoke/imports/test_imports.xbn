@@ -3,6 +3,11 @@ import test
 import .sample
 import .other
 import .counter
+import .palette
+
+func flip(color: palette.Color) -> palette.Color
+    return palette.flip(color)
+endfunc
 
 func test_imports()
     test.assert_equal(string.len("hello"), 5)
@@ -11,4 +16,10 @@ func test_imports()
     test.assert_equal(box.value, 1)
     test.assert_equal(other.value(), 1)
     test.assert_equal(counter.current(), 1)
+    switch flip(palette.Color.Blue)
+        case palette.Color.Red
+            test.assert(flip(palette.Color.Red) == palette.Color.Blue)
+        case else
+            test.assert(false, "palette.Color.Red")
+    endswitch
 endfunc

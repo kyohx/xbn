@@ -131,6 +131,7 @@ impl Parser<'_> {
                 Kind::Enum => self.enum_item()?,
                 Kind::Alias => self.alias()?,
                 Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Alias => self.alias()?,
+                Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Enum => self.enum_item()?,
                 Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Struct => {
                     self.struct_item()?
                 }
@@ -193,6 +194,7 @@ impl Parser<'_> {
     }
 
     fn enum_item(&mut self) -> Result<Item, Diagnostic> {
+        let public = self.take(Kind::Pub);
         self.expect(Kind::Enum, "`enum`")?;
         let name = self.name()?;
         self.line_end()?;
@@ -211,7 +213,11 @@ impl Parser<'_> {
             members.push((name, value));
             self.line_end()?;
         }
-        Ok(Item::Enum { name, members })
+        Ok(Item::Enum {
+            name,
+            public,
+            members,
+        })
     }
 
     fn function(&mut self) -> Result<Function, Diagnostic> {

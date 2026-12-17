@@ -89,6 +89,127 @@ fn local_imports_resolve_public_functions_types_and_aliases() {
 }
 
 #[test]
+fn formatted_public_enum_and_qualified_members_type_check() {
+    let directory = Directory::new();
+    let palette = directory.write(
+        "palette.xbn",
+        "pub  enum Color\nRed=7\nBlue\nendenum\npub alias Shade = Color\n",
+    );
+    let entry = directory.write(
+        "main.xbn",
+        concat!(
+            "import .palette\n",
+            "struct Values\nRed: int\nendstruct\n",
+            "struct Box\nColor: Values\nendstruct\n",
+            "func id[T](value:T)->T\nreturn value\nendfunc\n",
+            "func main()\n",
+            "const red:palette . Color=palette . Color . Red\n",
+            "let color=id[palette.Color](red)\n",
+            "let blue: palette.Color = palette.Shade.Blue\n",
+            "let palette=Box(Values(42))\n",
+            "let field:int=palette.Color.Red\n",
+            "endfunc\n",
+        ),
+    );
+    for file in [&palette, &entry] {
+        let output = Command::new(env!("CARGO_BIN_EXE_xbn"))
+            .arg("fmt")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&palette).unwrap(),
+        "pub enum Color\n    Red = 7\n    Blue\nendenum\npub alias Shade = Color\n"
+    );
+    assert!(
+        fs::read_to_string(&entry)
+            .unwrap()
+            .contains("const red: palette.Color = palette.Color.Red\n")
+    );
+    accepted(&entry, &directory.0);
+}
+
+#[test]
+fn imported_enum_errors_point_to_the_reference() {
+    let directory = Directory::new();
+    for module in ["palette", "other"] {
+        directory.write(
+            &format!("{module}.xbn"),
+            "pub enum Color\nRed\nendenum\nenum Hidden\nRed\nendenum\npub alias Token = Hidden\n",
+        );
+    }
+    for (statement, position, message) in [
+        (
+            "let c: palette.Color = other.Color.Red",
+            "4:24",
+            "定義元のモジュールが異なります",
+        ),
+        (
+            "let src = [other.Color.Red]\nlet dst: palette.Color[] = src",
+            "5:28",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = [[other.Color.Red]]\nlet dst: palette.Color[][] = src",
+            "5:30",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = {\"red\": other.Color.Red}\nlet dst: dict[str, palette.Color] = src",
+            "5:37",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = [other.Color.Red]\nlet dst: palette.Color[,] = src",
+            "5:29",
+            "必要な型は `Color[,]`、実際の型は `Color[]`",
+        ),
+        (
+            "let c: palette.Color[int] = palette.Color.Red",
+            "4:16",
+            "列挙型に型引数は指定できません",
+        ),
+        (
+            "let c: palette.Hidden[int] = palette.Color.Red",
+            "4:16",
+            "公開されていない型",
+        ),
+        (
+            "let c: palette.Hidden = palette.Color.Red",
+            "4:16",
+            "公開されていない型",
+        ),
+        (
+            "let c = palette.Hidden.Red",
+            "4:17",
+            "未定義の名前です: Hidden",
+        ),
+        (
+            "let c = palette.Token.Red",
+            "4:23",
+            "公開されていない列挙型",
+        ),
+        (
+            "let c = palette.Color.Missing",
+            "4:23",
+            "未定義の名前です: Missing",
+        ),
+    ] {
+        let entry = directory.write(
+            "main.xbn",
+            &format!("import .palette\nimport .other\nfunc main()\n{statement}\nendfunc\n"),
+        );
+        rejected(&entry, &directory.0, position, message);
+    }
+}
+
+#[test]
 fn imports_never_fall_back_to_the_other_kind() {
     let directory = Directory::new();
     directory.write(

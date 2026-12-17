@@ -610,8 +610,10 @@ endfunc
 
 内部値は `int`。`名前 = 値` の形で明示できる。省略した場合、先頭は `0`、2番目以降は直前の内部値に `1` を足した値になる。内部値の重複と `int` の範囲外はコンパイルエラーとする。
 
+別のモジュールに列挙型と列挙値を公開するには `pub enum` を使う。次の例は `palette.xbn` に `Color` を定義する。
+
 ```basic
-enum Color
+pub enum Color
     Red
     Green = 10
     Blue
@@ -619,6 +621,18 @@ endenum
 ```
 
 この例の内部値は `Color.Red` が `0`、`Color.Green` が `10`、`Color.Blue` が `11`。列挙値と整数の暗黙変換は禁止する。初期版ではビットフラグ列挙型を提供せず、`switch` の網羅性も検査しない。
+
+別のモジュールで `import .palette` と書くと、型を `palette.Color`、列挙値を `palette.Color.Red` と参照できる。公開関数の引数や戻り値にもこの型を使える。
+
+```basic
+import .palette
+
+func is_red(color: palette.Color) -> bool
+    return color == palette.Color.Red
+endfunc
+```
+
+別々のモジュールで定義した列挙型は、型名、列挙値の名前、内部値がすべて同じでも異なる型として扱う。非公開の列挙型の名前や列挙値を別のモジュールから参照するとコンパイルエラーになる。型エイリアスだけを公開しても列挙値は公開されない。
 
 #### ジェネリクス
 

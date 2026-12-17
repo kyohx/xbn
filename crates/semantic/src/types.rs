@@ -221,7 +221,13 @@ impl Resolver<'_, '_> {
                         }
                         Type::Struct(id)
                     }
-                    Item::Enum { .. } if module.is_none() && id.arguments.is_empty() => {
+                    Item::Enum { public, .. } if module.is_none() || *public => {
+                        if !id.arguments.is_empty() {
+                            return Err(Diagnostic::new(
+                                name.span,
+                                "列挙型に型引数は指定できません".into(),
+                            ));
+                        }
                         Type::Enum(id)
                     }
                     Item::Alias { public, ty, .. }

@@ -99,7 +99,9 @@ impl Formatter {
             return;
         }
 
-        if self.previous == Some(Kind::Pub) && matches!(kind, Kind::Func | Kind::Struct) {
+        if self.previous == Some(Kind::Pub)
+            && matches!(kind, Kind::Func | Kind::Struct | Kind::Enum)
+        {
             self.block_depth += 1;
         }
         if matches!(kind, Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace) {
