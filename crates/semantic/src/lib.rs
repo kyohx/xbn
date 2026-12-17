@@ -1469,23 +1469,33 @@ fn non_constant(span: Span) -> Diagnostic {
     Diagnostic::new(span, "定数式には変数や関数を使えません".into())
 }
 
-fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
-    if let (Type::Enum(expected), Type::Enum(actual)) = (ty, &expr.ty)
-        && expected.module != actual.module
-        && expected.name == actual.name
+fn conflicting_enum<'a>(expected: &'a Type, actual: &Type) -> Option<&'a str> {
+    if let (Type::Enum(left), Type::Enum(right)) = (expected, actual)
+        && left.module != right.module
+        && left.name == right.name
     {
-        return Err(Diagnostic::new(
-            expr.span,
-            format!(
-                "型が一致しません。列挙型 `{}` の定義元のモジュールが異なります",
-                expected.name
-            ),
-        ));
+        return Some(&left.name);
     }
+    type_walk::children(expected)
+        .zip(type_walk::children(actual))
+        .find_map(|(left, right)| conflicting_enum(left, right))
+}
+
+fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
     if expr.ty != *ty {
+        let expected = ty.to_string();
+        let actual = expr.ty.to_string();
+        if expected == actual
+            && let Some(name) = conflicting_enum(ty, &expr.ty)
+        {
+            return Err(Diagnostic::new(
+                expr.span,
+                format!("型が一致しません。列挙型 `{name}` の定義元のモジュールが異なります"),
+            ));
+        }
         return Err(Diagnostic::new(
             expr.span,
-            format!("型が一致しません。必要な型は `{ty}`、実際の型は `{}` です", expr.ty),
+            format!("型が一致しません。必要な型は `{expected}`、実際の型は `{actual}` です"),
         ).with_hint(if *ty == Type::String {
             "文字列リテラルは二重引用符で囲んでください。値を文字列に変換する場合は `str(...)` を使ってください"
         } else if *ty == Type::Bool {

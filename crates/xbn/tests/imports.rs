@@ -151,6 +151,36 @@ fn imported_enum_errors_point_to_the_reference() {
             "定義元のモジュールが異なります",
         ),
         (
+            "let src = [other.Color.Red]\nlet dst: palette.Color[] = src",
+            "5:28",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = [[other.Color.Red]]\nlet dst: palette.Color[][] = src",
+            "5:30",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = {\"red\": other.Color.Red}\nlet dst: dict[str, palette.Color] = src",
+            "5:37",
+            "列挙型 `Color` の定義元のモジュールが異なります",
+        ),
+        (
+            "let src = [other.Color.Red]\nlet dst: palette.Color[,] = src",
+            "5:29",
+            "必要な型は `Color[,]`、実際の型は `Color[]`",
+        ),
+        (
+            "let c: palette.Color[int] = palette.Color.Red",
+            "4:16",
+            "列挙型に型引数は指定できません",
+        ),
+        (
+            "let c: palette.Hidden[int] = palette.Color.Red",
+            "4:16",
+            "公開されていない型",
+        ),
+        (
             "let c: palette.Hidden = palette.Color.Red",
             "4:16",
             "公開されていない型",
