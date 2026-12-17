@@ -221,7 +221,9 @@ impl Resolver<'_, '_> {
                         }
                         Type::Struct(id)
                     }
-                    Item::Enum { .. } if module.is_none() && id.arguments.is_empty() => {
+                    Item::Enum { public, .. }
+                        if (module.is_none() || *public) && id.arguments.is_empty() =>
+                    {
                         Type::Enum(id)
                     }
                     Item::Alias { public, ty, .. }

@@ -1013,7 +1013,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
             }
             ExprKind::Member { target, name } => {
-                if let ExprKind::Name(qualifier) = &target.kind
+                let enum_type = if let ExprKind::Name(qualifier) = &target.kind
                     && self.resolve(qualifier)?.is_none()
                 {
                     if let Some(module) = self.world.standard_module(self.module, qualifier)
@@ -1034,14 +1034,30 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                             kind,
                         });
                     }
-                    if let Some(Type::Enum(id)) = self.world.named_type(self.module, qualifier) {
-                        let value = self.world.enum_value(id, name)?;
-                        return Ok(HirExpr {
-                            span: expr.span,
-                            ty: Type::Enum(id.clone()),
-                            kind: HirExprKind::Int(value),
-                        });
-                    }
+                    self.world.type_named(self.module, None, qualifier)
+                } else if let ExprKind::Member {
+                    target: base,
+                    name: ty,
+                } = &target.kind
+                    && let ExprKind::Name(module) = &base.kind
+                    && self.world.is_import(self.module, module)
+                    && self.resolve(module)?.is_none()
+                {
+                    Some(
+                        self.world
+                            .type_named(self.module, Some(module), ty)
+                            .ok_or_else(|| unknown(ty))?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(Type::Enum(id)) = enum_type {
+                    let value = self.world.enum_value(self.module, &id, name)?;
+                    return Ok(HirExpr {
+                        span: expr.span,
+                        ty: Type::Enum(id),
+                        kind: HirExprKind::Int(value),
+                    });
                 }
                 if constant {
                     return Err(non_constant(expr.span));
@@ -1454,6 +1470,18 @@ fn non_constant(span: Span) -> Diagnostic {
 }
 
 fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
+    if let (Type::Enum(expected), Type::Enum(actual)) = (ty, &expr.ty)
+        && expected.module != actual.module
+        && expected.name == actual.name
+    {
+        return Err(Diagnostic::new(
+            expr.span,
+            format!(
+                "型が一致しません。列挙型 `{}` の定義元のモジュールが異なります",
+                expected.name
+            ),
+        ));
+    }
     if expr.ty != *ty {
         return Err(Diagnostic::new(
             expr.span,

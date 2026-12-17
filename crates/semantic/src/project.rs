@@ -247,7 +247,14 @@ impl<'a> World<'a> {
                             },
                         );
                     }
-                    Item::Enum { name, members } => {
+                    Item::Enum {
+                        name,
+                        public,
+                        members,
+                    } => {
+                        if *public {
+                            namespace.public_types.insert(&name.text);
+                        }
                         let id = Nominal {
                             module: index,
                             item: item_index,
@@ -709,10 +716,6 @@ impl<'a> World<'a> {
         Ok(ty)
     }
 
-    pub(super) fn named_type(&self, module: ModuleId, name: &Name) -> Option<&Type> {
-        self.modules[module.0].types.get(name.text.as_str())
-    }
-
     pub(super) fn type_named(
         &self,
         caller: ModuleId,
@@ -869,7 +872,23 @@ impl<'a> World<'a> {
         })
     }
 
-    pub(super) fn enum_value(&self, id: &Nominal, name: &Name) -> Result<i64, Diagnostic> {
+    pub(super) fn enum_value(
+        &self,
+        caller: ModuleId,
+        id: &Nominal,
+        name: &Name,
+    ) -> Result<i64, Diagnostic> {
+        // A public alias can name a private enum without exporting its members.
+        if caller.0 != id.module
+            && !self.modules[id.module]
+                .public_types
+                .contains(id.name.as_str())
+        {
+            return Err(Diagnostic::new(
+                name.span,
+                "公開されていない列挙型です".into(),
+            ));
+        }
         self.enums[&(id.module, id.item)]
             .get(&name.text)
             .copied()

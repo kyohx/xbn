@@ -1,0 +1,12 @@
+pub enum Color
+    Red
+    Green = 10
+    Blue
+endenum
+
+pub func flip(color: Color) -> Color
+    if color == Color.Blue then
+        return Color.Red
+    endif
+    return Color.Blue
+endfunc
