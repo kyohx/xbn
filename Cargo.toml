@@ -12,7 +12,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.1.38"
+version = "0.1.39"
 rust-version = "1.100.0"
 
 [workspace.dependencies]
