@@ -2,15 +2,15 @@
 
 Python や JavaScript などでコードを書いたことがある人向けに、XBN で間違えやすい点を紹介します。各コード例は単独で試せます。
 
-## 例を実行する
+## xbnコードを実行する
 
-コンパイラの準備は [ビルド手順](BUILD.md)を参照してください。試したいコードを `example.xbn` に保存して実行します。
+example.xbn を実行ファイルを生成しないでそのまま実行する場合
 
 ```sh
 xbn run example.xbn
 ```
 
-型エラーの例は `xbn check example.xbn` で診断を確認できます。
+`xbn check example.xbn` で文法エラー等の診断を確認できます。
 
 ## `if` の条件は真偽値にする
 
