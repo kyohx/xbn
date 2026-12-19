@@ -725,7 +725,8 @@ impl<'a> World<'a> {
         let namespace = if let Some(qualifier) = qualifier {
             let module = self.modules[caller.0].imports.get(&qualifier.text)?;
             if let Some(module) = module.standard() {
-                return xb_abi::standard::PublicType::named(module, &name.text).map(Type::Standard);
+                return xb_abi::standard::PublicType::named(module, &name.text)
+                    .map(standard::public_type);
             }
             let namespace = self.modules.get(module.0)?;
             if !namespace.public_types.contains(name.text.as_str()) {
@@ -878,6 +879,13 @@ impl<'a> World<'a> {
         id: &Nominal,
         name: &Name,
     ) -> Result<i64, Diagnostic> {
+        if let Some(module) = ModuleId(id.module).standard() {
+            return xb_abi::standard::PublicType::named(module, &id.name)
+                .and_then(|ty| ty.enum_members())
+                .and_then(|members| members.iter().find(|(member, _)| *member == name.text))
+                .map(|(_, value)| *value)
+                .ok_or_else(|| unknown(name));
+        }
         // A public alias can name a private enum without exporting its members.
         if caller.0 != id.module
             && !self.modules[id.module]

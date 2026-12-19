@@ -17,7 +17,21 @@ pub(super) fn language_type(ty: ApiType) -> Type {
             Box::new(Type::String),
             Box::new(language_type(ApiType::Strings)),
         ),
-        ApiType::Public(ty) => Type::Standard(ty),
+        ApiType::Public(ty) => public_type(ty),
+    }
+}
+
+pub(super) fn public_type(ty: PublicType) -> Type {
+    if ty.enum_members().is_some() {
+        // Use the same word representation and nominal type rules as source enums.
+        Type::Enum(xb_syntax::Nominal {
+            module: ModuleId::for_standard(ty.module()).0,
+            item: ty as usize,
+            arguments: Vec::new(),
+            name: ty.name().into(),
+        })
+    } else {
+        Type::Standard(ty)
     }
 }
 

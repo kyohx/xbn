@@ -91,11 +91,15 @@ pub enum PublicType {
     Date,
     Time,
     DateTime,
+    Zone,
     Duration,
     Options,
     Response,
     Regex,
 }
+
+pub const ZONE_LOCAL: i64 = 0;
+pub const ZONE_UTC: i64 = 1;
 
 impl PublicType {
     pub fn module(self) -> Module {
@@ -105,7 +109,9 @@ impl PublicType {
             Self::Json => Module::Json,
             Self::Regex => Module::Regex,
             Self::Options | Self::Response => Module::Http,
-            Self::Date | Self::Time | Self::DateTime | Self::Duration => Module::Datetime,
+            Self::Date | Self::Time | Self::DateTime | Self::Zone | Self::Duration => {
+                Module::Datetime
+            }
             _ => Module::Net,
         }
     }
@@ -123,6 +129,7 @@ impl PublicType {
             Self::Date => "Date",
             Self::Time => "Time",
             Self::DateTime => "DateTime",
+            Self::Zone => "Zone",
             Self::Duration => "Duration",
             Self::Options => "Options",
             Self::Response => "Response",
@@ -141,6 +148,7 @@ impl PublicType {
             Self::Date,
             Self::Time,
             Self::DateTime,
+            Self::Zone,
             Self::Duration,
             Self::Options,
             Self::Response,
@@ -148,6 +156,13 @@ impl PublicType {
         ]
         .into_iter()
         .find(|ty| ty.module() == module && ty.name() == name)
+    }
+
+    pub fn enum_members(self) -> Option<&'static [(&'static str, i64)]> {
+        match self {
+            Self::Zone => Some(&[("Local", ZONE_LOCAL), ("Utc", ZONE_UTC)]),
+            _ => None,
+        }
     }
 
     pub fn fields(self) -> &'static [(&'static str, Type)] {
@@ -266,15 +281,15 @@ functions! {
     Json.set(Public(Json), Int, Public(Json)) -> Void => JsonSetIndex;
     Json.set(Public(Json), String, Public(Json)) -> Void => JsonSetKey;
     Json.append(Public(Json), Public(Json)) -> Void => JsonAppend;
-    Datetime.today() -> Public(Date) => DateToday;
     Datetime.now() -> Public(DateTime) => DateNow;
-    Datetime.now_utc() -> Public(DateTime) => DateNow;
+    Datetime.date(Public(DateTime)) -> Public(Date) => DateFromInstant;
+    Datetime.date(Public(DateTime), Public(Zone)) -> Public(Date) => DateFromInstant;
     Datetime.date(Int, Int, Int) -> Public(Date) => DateConstruct;
     Datetime.time(Int, Int, Int) -> Public(Time) => TimeConstruct;
     Datetime.datetime(Int, Int, Int, Int, Int, Int) -> Public(DateTime) => DateTimeLocal;
-    Datetime.datetime_utc(Int, Int, Int, Int, Int, Int) -> Public(DateTime) => DateTimeUtc;
+    Datetime.datetime(Int, Int, Int, Int, Int, Int, Public(Zone)) -> Public(DateTime) => DateTimeInZone;
     Datetime.format(Public(DateTime), String) -> String => DateFormat;
-    Datetime.format_utc(Public(DateTime), String) -> String => DateFormatUtc;
+    Datetime.format(Public(DateTime), String, Public(Zone)) -> String => DateFormatInZone;
     Datetime.days(Int) -> Public(Duration) => DurationDays;
     Datetime.hours(Int) -> Public(Duration) => DurationHours;
     Datetime.seconds(Float) -> Public(Duration) => DurationSeconds;

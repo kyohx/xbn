@@ -42,7 +42,7 @@ cmp "$m9/datetime-json-regex.out" "$workdir/stdout"
 
 build "$m9/datetime-dst.xbn"
 TZ=America/New_York "$workdir/program" > "$workdir/stdout"
-printf 'missing local time\nambiguous local time\n2026-03-08 13:00 86400.0\n' > "$workdir/expected"
+printf 'missing local time\nambiguous local time\n2026-03-08 13:00 86400.0\n18000.0 0.0\n2025 12 31 2025 12 31\n2026 1 1\n21:30 21:30 02:30\n02:30\n' > "$workdir/expected"
 cmp "$workdir/expected" "$workdir/stdout"
 
 build "$m9/net-loopback.xbn"

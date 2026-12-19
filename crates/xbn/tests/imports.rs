@@ -89,6 +89,46 @@ fn local_imports_resolve_public_functions_types_and_aliases() {
 }
 
 #[test]
+fn datetime_zone_is_a_nominal_enum() {
+    let directory = Directory::new();
+    let entry = directory.write(
+        "main.xbn",
+        concat!(
+            "import datetime\nalias View = datetime.Zone\n",
+            "func day(t: datetime.DateTime, z: View) -> datetime.Date\n",
+            "return datetime.date(t, z)\nendfunc\n",
+            "func main()\nlet local: View = datetime.Zone.Local\n",
+            "let zulu: datetime.Zone = View.Utc\n",
+            "print(day(datetime.now(), zulu).day, local == datetime.Zone.Local)\nendfunc\n",
+        ),
+    );
+    accepted(&entry, &directory.0);
+    for (name, error) in [
+        ("Zone", "列挙型に型引数は指定できません"),
+        ("Unknown", "未定義の名前です: Unknown"),
+    ] {
+        let source = format!(
+            "import datetime\nfunc main()\nlet z: datetime.{name}[int] = datetime.Zone.Local\nendfunc\n"
+        );
+        let entry = directory.write("main.xbn", &source);
+        rejected(&entry, &directory.0, "3:17", error);
+    }
+    for zone in ["0", "true", "Zone.Utc"] {
+        let source = format!(
+            "import datetime\nenum Zone\nUtc\nendenum\nfunc main()\nprint(datetime.date(datetime.now(), {zone}).day)\nendfunc\n"
+        );
+        let entry = directory.write("main.xbn", &source);
+        let output = check(&entry, &directory.0);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{zone}: {error}");
+        assert!(
+            error.contains("型") && error.contains("Zone"),
+            "{zone}: {error}"
+        );
+    }
+}
+
+#[test]
 fn formatted_public_enum_and_qualified_members_type_check() {
     let directory = Directory::new();
     let palette = directory.write(

@@ -141,6 +141,10 @@ fn check_layout(
     Ok(())
 }
 
+fn enum_type_arguments(name: &Name) -> Diagnostic {
+    Diagnostic::new(name.span, "列挙型に型引数は指定できません".into())
+}
+
 struct Resolver<'a, 'b> {
     modules: &'a [Module<'b>],
     names: Vec<HashMap<&'b str, usize>>,
@@ -187,14 +191,17 @@ impl Resolver<'_, '_> {
                     caller
                 };
                 if let Some(module) = ModuleId(index).standard() {
-                    if arguments.is_empty()
-                        && let Some(standard) =
-                            xb_abi::standard::PublicType::named(module, &name.text)
-                    {
-                        *ty = Type::Standard(standard);
-                        return Ok(());
+                    let standard = xb_abi::standard::PublicType::named(module, &name.text)
+                        .ok_or_else(|| unknown(name))?;
+                    if !arguments.is_empty() {
+                        return Err(if standard.enum_members().is_some() {
+                            enum_type_arguments(name)
+                        } else {
+                            unknown(name)
+                        });
                     }
-                    return Err(unknown(name));
+                    *ty = super::standard::public_type(standard);
+                    return Ok(());
                 }
                 let namespace = self.names.get(index).ok_or_else(|| unknown(name))?;
                 let item = namespace
@@ -223,10 +230,7 @@ impl Resolver<'_, '_> {
                     }
                     Item::Enum { public, .. } if module.is_none() || *public => {
                         if !id.arguments.is_empty() {
-                            return Err(Diagnostic::new(
-                                name.span,
-                                "列挙型に型引数は指定できません".into(),
-                            ));
+                            return Err(enum_type_arguments(name));
                         }
                         Type::Enum(id)
                     }
