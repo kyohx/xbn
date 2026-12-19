@@ -1,0 +1,15 @@
+pub struct User
+    name: str
+    age: int
+    nickname: str?
+endstruct
+
+pub struct Team
+    users: User[]
+    active: bool
+endstruct
+
+pub struct Node
+    children: Node[]
+    name: str
+endstruct

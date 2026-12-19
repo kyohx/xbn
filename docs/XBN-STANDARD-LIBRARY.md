@@ -356,7 +356,29 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 
 ### 2.7 `json` — JSON
 
-`json.Json` は JSON の null、真偽値、数値、文字列、配列、オブジェクトを保持する専用型。`dict`、配列、構造体などとの変換は明示的に行う。構造体などの自動シリアライズは初期版の対象外。
+形が決まった JSON は `json.decode[T](text)` で型 `T` の値として読み、`json.encode(value)` で文字列に戻せる。形が不定の JSON や未知のキーを残したい場合は、`json.parse()` と `json.stringify()` で `json.Json` を扱う。
+
+```basic
+import json
+
+struct User
+    name: str
+    age: int
+    nickname: str?
+endstruct
+
+func main()
+    let user = json.decode[User]("""{"name":"Aya","age":25,"role":"editor"}""")
+    user.age += 1
+    print(json.encode(user))
+endfunc
+```
+
+出力は `{"age":26,"name":"Aya","nickname":null}`。構造体のフィールド名が JSON キーになる。定義にない `role` は読み飛ばし、欠落した Optional の `nickname` は `null` として書き出す。
+
+- 対応型は `bool`、`int`、`float`、`str`、一次元配列、構造体、Optional。配列や構造体の要素にもこれらの型を使える。未対応の型はコンパイルエラーになる。
+- 必須フィールドの欠落、必須値への `null`、型の不一致では `ValueError` を送出する。メッセージは `$.users[2].age` のように位置を示す。
+- Optional はキーの欠落と明示的な `null` を区別しない。数値の読み方と重複キーの扱いは `json.parse()` と同じ。変換先が `int` なら整数だけを受け付け、`float` なら整数と浮動小数点数を受け付ける。
 
 JSON の数値は、小数点と指数のどちらもなければ `int` として保持する。どちらかを含む数値は `float` として保持する。`int` の範囲外の整数や、変換結果が有限の `float` にならない数値には `ValueError` を送出する。
 

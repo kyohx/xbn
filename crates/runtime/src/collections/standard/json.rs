@@ -72,6 +72,22 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         unreachable!()
     };
     match (op, value) {
+        (JsonKindOf, value) => {
+            use xb_abi::JsonKind as K;
+            Ok(match value {
+                Json::Null => K::Null,
+                Json::Bool(_) => K::Bool,
+                Json::Int(_) => K::Int,
+                Json::Float(_) => K::Float,
+                Json::Text(_) => K::Text,
+                Json::Array(_) => K::Array,
+                Json::Object(_) => K::Object,
+            } as Word)
+        }
+        (JsonArrayLen, Json::Array(items)) => Ok(items.len() as Word),
+        (JsonFieldOrNull, Json::Object(entries)) => Ok(json(
+            entries.get(&*args.text(1)).cloned().unwrap_or(Json::Null),
+        )),
         (JsonStringify, value) => {
             let mut out = String::new();
             value.write(&mut out, 0)?;
@@ -94,7 +110,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
     }
 }
 
-const MAX_DEPTH: usize = 128;
+use xb_abi::JSON_MAX_DEPTH as MAX_DEPTH;
 
 impl Json {
     fn write(&self, out: &mut String, depth: usize) -> Result<(), i32> {

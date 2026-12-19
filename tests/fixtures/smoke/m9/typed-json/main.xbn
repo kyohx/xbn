@@ -1,0 +1,55 @@
+import env
+import json
+import .model
+
+func roundtrip[T](text: str) -> str
+    return json.encode(json.decode[T](text))
+endfunc
+
+func main()
+    let args = env.args()
+    if len(args) != 0 then
+        json.decode[model.Team](args[0])
+        return
+    endif
+    let team = json.decode[model.Team]("""{"active":true,"users":[{"name":"Aya","age":9007199254740993,"extra":0},{"nickname":null,"age":3,"name":"Ren"}],"other":null}""")
+    team.users[0].age += 1
+    team.users[1].nickname = "R"
+    print(json.encode(team))
+    print(roundtrip[int[][]]("[[1,2],[],[3]]"))
+    print(roundtrip[float]("3"))
+    print(roundtrip[str?]("null"))
+    print(roundtrip[bool]("false"))
+    print(roundtrip[str?[]]("""[null,"text"]"""))
+    print(roundtrip[float?]("2.5"))
+    print(json.as_int(json.parse("9007199254740993")))
+    let tree = """{"children":[{"children":[],"name":"leaf"}],"name":"root"}"""
+    for i = 1 to 10
+        let node = json.decode[model.Node](tree)
+        if json.encode(node) != tree then
+            throw ValueError("recursive JSON round trip failed")
+        endif
+        for invalid in ["{}", """{"children":[{"children":[],"name":"leaf"}]}"""]
+            try
+                json.decode[model.Node](invalid)
+                throw Error("invalid recursive JSON accepted")
+            catch e: ValueError
+            endtry
+        next
+    next
+    for invalid in ["""{"name":"A","age":1,"age":2}""", """{"name":"A","age":9223372036854775808}"""]
+        try
+            json.decode[model.User](invalid)
+        catch e: ValueError
+            print("invalid document")
+        endtry
+    next
+    for item in ["""{"name":"A"}""", """{"name":"A","age":null}""", """{"name":"A","age":"3"}"""]
+        let input = """{"active":true,"users":[{"name":"ok","age":0},{"name":"ok","age":1},""" + item + "]}"
+        try
+            json.decode[model.Team](input)
+        catch e: ValueError
+            print("invalid age")
+        endtry
+    next
+endfunc

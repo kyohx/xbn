@@ -186,7 +186,25 @@ operations! {
     DateFromInstant,
     DateTimeInZone,
     DateFormatInZone,
+    JsonKindOf,
+    JsonArrayLen,
+    JsonFieldOrNull,
 }
+
+/// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
+#[repr(i64)]
+#[derive(Clone, Copy)]
+pub enum JsonKind {
+    Null,
+    Bool,
+    Int,
+    Float,
+    Text,
+    Array,
+    Object,
+}
+
+pub const JSON_MAX_DEPTH: usize = 128;
 
 pub const PRINT_INT: i64 = 0;
 pub const PRINT_BOOL: i64 = 1;
@@ -287,7 +305,8 @@ impl Operation {
             RegexIsMatch | RegexFind | RegexCompile => "xb_regex_op",
             JsonParse | JsonStringify | JsonNull | JsonBool | JsonInt | JsonFloat | JsonString
             | JsonArray | JsonObject | JsonAsInt | JsonAsFloat | JsonAsString | JsonAsBool
-            | JsonGetIndex | JsonGetKey | JsonSetIndex | JsonSetKey | JsonAppend => "xb_json_op",
+            | JsonGetIndex | JsonGetKey | JsonSetIndex | JsonSetKey | JsonAppend | JsonKindOf
+            | JsonArrayLen | JsonFieldOrNull => "xb_json_op",
             DateToday | DateNow | DateConstruct | TimeConstruct | DateTimeLocal | DateTimeUtc
             | DateFormat | DateFormatUtc | DateFromInstant | DateTimeInZone | DateFormatInZone
             | DurationDays | DurationHours | DurationSeconds | DurationTotal | DateAddDuration

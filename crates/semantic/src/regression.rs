@@ -1068,3 +1068,38 @@ fn continue_paths_do_not_contribute_optional_facts_to_breaks_or_following_statem
     let error = check(source).unwrap_err();
     assert!(error.message.contains("実際の型は `int?`"));
 }
+
+#[test]
+fn typed_json_rejects_unsupported_types_and_wrong_call_shapes() {
+    for (body, message) in [
+        (
+            r#"json.decode[dict[str, int]]("{}")"#,
+            "JSON への型付き変換",
+        ),
+        (r#"json.decode[int[,]]("[]")"#, "JSON への型付き変換"),
+        (r#"json.decode[Bad]("{}")"#, "JSON への型付き変換"),
+        (r#"json.encode(b"bytes")"#, "JSON への型付き変換"),
+        (r#"json.encode(json.parse("1"))"#, "JSON への型付き変換"),
+        (r#"json.encode[int](1)"#, "型は引数の値から"),
+        (r#"json.decode("1")"#, "型引数が1つ"),
+        (r#"json.decode[int, str]("1")"#, "型引数が1つ"),
+        (r#"json.decode[int](7)"#, "必要な型は `str`"),
+    ] {
+        let source = format!(
+            "import json\nstruct Bad\nfield: bytes?\nendstruct\nfunc main()\n{body}\nendfunc\n"
+        );
+        let error = check(&source).unwrap_err();
+        assert!(error.message.contains(message), "{body}: {error:?}");
+    }
+}
+
+#[test]
+fn recursive_json_helpers_are_shared_but_expanding_generics_stop() {
+    let src = "import json\nstruct Node\nchildren: Node[]\nendstruct\nfunc main()\nlet tree = json.decode[Node](\"{}\")\njson.encode(tree)\nendfunc\n";
+    let once = check(src).unwrap();
+    let twice =
+        check(&src.replace("json.encode(tree)", "json.encode(tree)\njson.encode(tree)")).unwrap();
+    assert_eq!(once.functions.len(), twice.functions.len());
+    let growing = "import json\nstruct Node[T]\nchildren: Node[T[]][]\nendstruct\nfunc main()\njson.decode[Node[int]](\"{}\")\nendfunc\n";
+    assert!(check(growing).unwrap_err().message.contains("具体化が上限"));
+}

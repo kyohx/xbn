@@ -5,6 +5,7 @@ mod conditional;
 mod flow;
 mod format;
 mod generics;
+mod json_codec;
 mod optional;
 mod overload;
 
@@ -49,6 +50,8 @@ pub struct GlobalId(pub usize);
 
 #[derive(Debug)]
 pub struct HirFunction {
+    /// Share the exception cleanup block in generated wide-record conversions.
+    pub share_signal_cleanup: bool,
     pub statements: Vec<HirStmt>,
     pub local_count: u32,
     pub parameter_count: usize,
@@ -250,6 +253,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 
     fn function(self, statements: Vec<HirStmt>, parameter_count: usize) -> HirFunction {
         HirFunction {
+            share_signal_cleanup: false,
             statements,
             local_count: self.local_count,
             parameter_count,
@@ -1124,6 +1128,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             _ => return Ok(false),
         };
         if qualifier.is_some_and(|module| {
+            self.world.standard_module(self.module, module) == Some(xb_abi::standard::Module::Json)
+        }) && matches!(name.text.as_str(), "decode" | "encode")
+        {
+            return Ok(true);
+        }
+        if qualifier.is_some_and(|module| {
             self.world.standard_module(self.module, module) == Some(xb_abi::standard::Module::Test)
         }) {
             return Ok(matches!(
@@ -1229,6 +1239,11 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             if let Some(module) = module
                 && let Some(standard) = self.world.standard_module(self.module, module)
             {
+                if standard == xb_abi::standard::Module::Json
+                    && matches!(name.text.as_str(), "decode" | "encode")
+                {
+                    return self.json_codec_call(name, args, explicit.as_deref(), span);
+                }
                 if standard == xb_abi::standard::Module::Test {
                     return self.test_call(name, args, explicit.as_deref(), span);
                 }

@@ -103,6 +103,7 @@ const GLOBAL_INITIALIZED: i32 = 8;
 struct Storage<'a> {
     variables: Vec<Variable>,
     values: Vec<Option<Value>>,
+    cleanup_slots: Option<(StackSlot, Vec<Option<i32>>)>,
     frame: Option<StreamFrame<'a>>,
 }
 
@@ -117,6 +118,8 @@ impl Storage<'_> {
                 frame.words,
                 ((index + 1) * 8) as i32,
             )
+        } else if let Some((stack, offset)) = self.cleanup_slot(slot) {
+            builder.ins().stack_load(types::I64, types::I64, stack, offset)
         } else {
             builder.use_var(self.variables[slot.0])
         }
@@ -132,9 +135,16 @@ impl Storage<'_> {
                 frame.words,
                 ((index + 1) * 8) as i32,
             );
+        } else if let Some((stack, offset)) = self.cleanup_slot(slot) {
+            builder.ins().stack_store(types::I64, value, stack, offset);
         } else {
             builder.def_var(self.variables[slot.0], value);
         }
+    }
+
+    fn cleanup_slot(&self, slot: Slot) -> Option<(StackSlot, i32)> {
+        let (stack, offsets) = self.cleanup_slots.as_ref()?;
+        Some((*stack, offsets[slot.0]?))
     }
 
     fn read_value(&self, builder: &mut FunctionBuilder, id: ValueId) -> Value {
@@ -219,11 +229,31 @@ fn define_body<'a>(
     let mut runtime_args = None;
     let mut runtime_result = None;
     let order = program.reverse_postorder();
+    // Each failure edge shares the same initialized storage. Using SSA
+    // variables here would put one block argument per live managed slot on
+    // every incoming edge, recreating the quadratic cleanup.
+    let cleanup_slots = if program.share_signal_cleanup && !program.managed_slots.is_empty() {
+        debug_assert!(layout.is_none());
+        let mut offsets = vec![None; program.slot_count];
+        let size = u32::try_from(program.managed_slots.len() * 8)?;
+        let stack = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size,
+            3,
+        ));
+        for (index, slot) in program.managed_slots.iter().enumerate() {
+            offsets[slot.0] = Some(i32::try_from(index * 8)?);
+        }
+        Some((stack, offsets))
+    } else {
+        None
+    };
     let mut storage = Storage {
         variables: (0..program.slot_count)
             .map(|_| builder.declare_var(types::I64))
             .collect(),
         values: vec![None; program.value_count],
+        cleanup_slots,
         frame: None,
     };
     let transfer = if let Some(layout) = layout {
@@ -237,8 +267,8 @@ fn define_body<'a>(
         let transfer = params
             .next()
             .expect("language function has a transfer pointer");
-        for (slot, param) in storage.variables.iter().zip(params) {
-            builder.def_var(*slot, param);
+        for (index, param) in params.enumerate() {
+            storage.write_slot(&mut builder, Slot(index), param);
         }
         for &slot in &program.managed_slots {
             if slot.0 < program.parameter_count {
@@ -720,6 +750,45 @@ fn int_condition(op: Comparison) -> IntCC {
 mod tests {
     use super::*;
     use object::{Object, ObjectSymbol};
+
+    #[test]
+    fn typed_json_record_shares_exception_cleanup_without_removing_release() {
+        let fields: String = (0..64).map(|i| format!("    f{i}: str\n")).collect();
+        let source = format!(
+            "import json\nstruct Wide\n{fields}endstruct\nfunc main()\n    let row = json.decode[Wide](\"{{}}\")\n    print(json.encode(row))\nendfunc\n"
+        );
+        let program = xb_syntax::parse(&source).unwrap();
+        let modules = [xb_semantic::Module {
+            program: &program,
+            imports: [(
+                "json".into(),
+                xb_semantic::ModuleId::for_standard(xb_abi::standard::Module::Json),
+            )]
+            .into(),
+        }];
+        let hir = xb_semantic::analyze_project(&modules, &[xb_semantic::ModuleId(0)]).unwrap();
+        let mir = xb_middle::lower(&hir);
+        let helpers: Vec<_> = mir
+            .functions
+            .iter()
+            .filter(|f| f.share_signal_cleanup)
+            .collect();
+        assert_eq!(helpers.len(), 2);
+        for helper in helpers {
+            let exits: Vec<_> = helper
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.terminator, Some(xb_middle::Terminator::Signal)))
+                .collect();
+            assert_eq!(exits.len(), 1);
+            let cleared = exits[0].instructions.iter().filter_map(|inst| match inst {
+                xb_middle::Instruction::ClearSlot { slot } => Some(*slot),
+                _ => None,
+            });
+            assert!(cleared.eq(helper.managed_slots.iter().copied().rev()));
+            assert!(helper.managed_slots.len() > 64);
+        }
+    }
 
     #[test]
     fn runtime_scratch_tracks_the_widest_call_without_overlapping_results() {

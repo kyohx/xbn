@@ -2723,6 +2723,39 @@ endfunc
 
 ## `json`
 
+### `json.decode`
+
+**関数の書式**　`json.decode[T](text: str) -> T`
+
+JSON 文字列を指定した型の値として返す。必須のキーがない場合、値が `null` の場合、型が合わない場合は対象の位置を示す `ValueError` を送出する。Optional のキーは省略でき、値に `null` も指定できる。未知のキーは無視する。
+
+```basic
+import json
+
+func main()
+    let counts = json.decode[int[]]("[2,3]")
+    print(counts[0] + counts[1])
+endfunc
+```
+
+出力は `5`。
+
+### `json.encode`
+
+**関数の書式**　`json.encode(value: T) -> str`
+
+値の静的な型から JSON 文字列を生成する。構造体のフィールド名をキーに使い、Optional の値が `null` のときもキーを出力する。非有限の浮動小数点数は `ValueError` になる。
+
+```basic
+import json
+
+func main()
+    print(json.encode([true, false]))
+endfunc
+```
+
+出力は `[true,false]`。構造体の例と対応型は[標準ライブラリ仕様の JSON](XBN-STANDARD-LIBRARY.md#27-json--json)を参照。
+
 ### `json.parse`
 
 **関数名**　`parse`

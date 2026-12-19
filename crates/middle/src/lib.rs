@@ -317,6 +317,8 @@ impl SourceFile {
 
 #[derive(Debug)]
 pub struct MirFunction {
+    /// Managed slots need addressable storage, not SSA merges, at the shared exit.
+    pub share_signal_cleanup: bool,
     pub blocks: Vec<BasicBlock>,
     pub value_count: usize,
     pub slot_count: usize,
@@ -381,6 +383,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
 fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
     let mut builder = Builder {
         program: MirFunction {
+            share_signal_cleanup: function.share_signal_cleanup,
             blocks: vec![BasicBlock::default()],
             value_count: 0,
             slot_count: function.local_count as usize,
@@ -414,6 +417,24 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         Terminator::Return(None)
     });
     builder.program.managed_slots.dedup();
+    if builder.program.share_signal_cleanup {
+        // The incoming block still records the failure and its location. Only
+        // the slot/global cleanup and propagation of the pending signal move.
+        let exit = BlockId(builder.program.blocks.len());
+        let mut used = false;
+        for block in &mut builder.program.blocks {
+            if matches!(block.terminator, Some(Terminator::Signal)) {
+                block.terminator = Some(Terminator::Jump(exit));
+                used = true;
+            }
+        }
+        if used {
+            builder.program.blocks.push(BasicBlock {
+                instructions: vec![],
+                terminator: Some(Terminator::Signal),
+            });
+        }
+    }
     for block in &mut builder.program.blocks {
         if matches!(
             block.terminator,
