@@ -103,6 +103,16 @@ fn datetime_zone_is_a_nominal_enum() {
         ),
     );
     accepted(&entry, &directory.0);
+    for (name, error) in [
+        ("Zone", "列挙型に型引数は指定できません"),
+        ("Unknown", "未定義の名前です: Unknown"),
+    ] {
+        let source = format!(
+            "import datetime\nfunc main()\nlet z: datetime.{name}[int] = datetime.Zone.Local\nendfunc\n"
+        );
+        let entry = directory.write("main.xbn", &source);
+        rejected(&entry, &directory.0, "3:17", error);
+    }
     for zone in ["0", "true", "Zone.Utc"] {
         let source = format!(
             "import datetime\nenum Zone\nUtc\nendenum\nfunc main()\nprint(datetime.date(datetime.now(), {zone}).day)\nendfunc\n"
