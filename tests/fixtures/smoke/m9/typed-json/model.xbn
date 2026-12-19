@@ -8,3 +8,8 @@ pub struct Team
     users: User[]
     active: bool
 endstruct
+
+pub struct Node
+    children: Node[]
+    name: str
+endstruct

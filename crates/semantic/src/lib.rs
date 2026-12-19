@@ -50,6 +50,8 @@ pub struct GlobalId(pub usize);
 
 #[derive(Debug)]
 pub struct HirFunction {
+    /// Share the exception cleanup block in generated wide-record conversions.
+    pub share_signal_cleanup: bool,
     pub statements: Vec<HirStmt>,
     pub local_count: u32,
     pub parameter_count: usize,
@@ -251,6 +253,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 
     fn function(self, statements: Vec<HirStmt>, parameter_count: usize) -> HirFunction {
         HirFunction {
+            share_signal_cleanup: false,
             statements,
             local_count: self.local_count,
             parameter_count,

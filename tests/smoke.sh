@@ -108,6 +108,9 @@ cmp "$workdir/expected" "$workdir/invalid-format.xbn"
 
 # A conversion error identifies the failing item, not merely the enclosing array.
 build "$fixtures/m9/typed-json/main.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+cmp "$fixtures/m9/typed-json/expected.out" "$workdir/stdout"
+test ! -s "$workdir/stderr"
 for invalid in '{"name":"A"}' '{"name":"A","age":null}' '{"name":"A","age":"3"}'; do
     status=0
     "$workdir/program" '{"active":true,"users":[{"name":"A","age":1},{"name":"B","age":2},'"$invalid"']}' \

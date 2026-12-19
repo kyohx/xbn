@@ -23,6 +23,20 @@ func main()
     print(roundtrip[str?[]]("""[null,"text"]"""))
     print(roundtrip[float?]("2.5"))
     print(json.as_int(json.parse("9007199254740993")))
+    let tree = """{"children":[{"children":[],"name":"leaf"}],"name":"root"}"""
+    for i = 1 to 10
+        let node = json.decode[model.Node](tree)
+        if json.encode(node) != tree then
+            throw ValueError("recursive JSON round trip failed")
+        endif
+        for invalid in ["{}", """{"children":[{"children":[],"name":"leaf"}]}"""]
+            try
+                json.decode[model.Node](invalid)
+                throw Error("invalid recursive JSON accepted")
+            catch e: ValueError
+            endtry
+        next
+    next
     for invalid in ["""{"name":"A","age":1,"age":2}""", """{"name":"A","age":9223372036854775808}"""]
         try
             json.decode[model.User](invalid)
