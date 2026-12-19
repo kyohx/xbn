@@ -1,5 +1,6 @@
 use super::*;
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone, Timelike, Utc};
+use xb_abi::standard::{ZONE_LOCAL, ZONE_UTC};
 
 pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     use Operation::*;
@@ -7,6 +8,18 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         DateToday => Ok(date_record(Local::now().date_naive())),
         DateNow => Ok(instant(Utc::now())),
         DateConstruct => date(args).map(date_record),
+        DateFromInstant => {
+            let value = get_instant(args, 0);
+            let date = if utc_zone(args, 1)? {
+                value.date_naive()
+            } else {
+                value.with_timezone(&Local).date_naive()
+            };
+            if !(1..=9999).contains(&date.year()) {
+                return Err(VALUE_ERROR);
+            }
+            Ok(date_record(date))
+        }
         TimeConstruct => {
             let time = time(args, 0)?;
             Ok(record(vec![
@@ -15,9 +28,9 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 Value::Word(time.second().into()),
             ]))
         }
-        DateTimeLocal | DateTimeUtc => {
+        DateTimeLocal | DateTimeUtc | DateTimeInZone => {
             let value = date(args)?.and_time(time(args, 3)?);
-            let utc = if op == DateTimeUtc {
+            let utc = if op == DateTimeUtc || utc_zone(args, 6)? {
                 value.and_utc()
             } else {
                 Local
@@ -28,11 +41,11 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             };
             valid_instant(utc)
         }
-        DateFormat | DateFormatUtc => {
+        DateFormat | DateFormatUtc | DateFormatInZone => {
             let value = get_instant(args, 0);
             let pattern = args.text(1);
             validate_format(&pattern)?;
-            if op == DateFormatUtc {
+            if op == DateFormatUtc || utc_zone(args, 2)? {
                 Ok(text(value.format(&pattern).to_string()))
             } else {
                 Ok(text(
@@ -83,6 +96,14 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             .checked_sub(&get_delta(args, 1))
             .map(delta)
             .ok_or(SIZE_OVERFLOW),
+        _ => Err(VALUE_ERROR),
+    }
+}
+
+fn utc_zone(args: Arguments<'_>, index: usize) -> Result<bool, i32> {
+    match args.0.get(index).copied().unwrap_or(ZONE_LOCAL) {
+        ZONE_LOCAL => Ok(false),
+        ZONE_UTC => Ok(true),
         _ => Err(VALUE_ERROR),
     }
 }

@@ -183,6 +183,9 @@ operations! {
     RegexCompile,
     ArrayUpdate,
     StreamPoll,
+    DateFromInstant,
+    DateTimeInZone,
+    DateFormatInZone,
 }
 
 pub const PRINT_INT: i64 = 0;
@@ -286,9 +289,11 @@ impl Operation {
             | JsonArray | JsonObject | JsonAsInt | JsonAsFloat | JsonAsString | JsonAsBool
             | JsonGetIndex | JsonGetKey | JsonSetIndex | JsonSetKey | JsonAppend => "xb_json_op",
             DateToday | DateNow | DateConstruct | TimeConstruct | DateTimeLocal | DateTimeUtc
-            | DateFormat | DateFormatUtc | DurationDays | DurationHours | DurationSeconds
-            | DurationTotal | DateAddDuration | DateSubtractDuration | DateDifference
-            | DurationAdd | DurationSubtract => "xb_datetime_op",
+            | DateFormat | DateFormatUtc | DateFromInstant | DateTimeInZone | DateFormatInZone
+            | DurationDays | DurationHours | DurationSeconds | DurationTotal | DateAddDuration
+            | DateSubtractDuration | DateDifference | DurationAdd | DurationSubtract => {
+                "xb_datetime_op"
+            }
             HttpOptions | HttpGet | HttpDelete | HttpPost | HttpPut | HttpPatch => "xb_http_op",
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",

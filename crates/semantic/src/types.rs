@@ -191,7 +191,7 @@ impl Resolver<'_, '_> {
                         && let Some(standard) =
                             xb_abi::standard::PublicType::named(module, &name.text)
                     {
-                        *ty = Type::Standard(standard);
+                        *ty = super::standard::public_type(standard);
                         return Ok(());
                     }
                     return Err(unknown(name));

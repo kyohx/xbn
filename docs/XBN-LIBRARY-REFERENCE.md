@@ -1440,43 +1440,6 @@ endfunc
 
 ## `datetime`
 
-### `datetime.today`
-
-**関数名**　`today`
-
-**モジュール名**　`datetime`
-
-**関数の書式**
-
-```text
-datetime.today() -> datetime.Date
-```
-
-**引数**
-
-- なし。
-
-**戻り値**　OS のローカル日付。year、month、day を持つ。
-
-**機能説明**　実行時点のローカル日付を取得する。
-
-**サンプルコード**
-
-```basic
-import datetime
-
-func main()
-    let day = datetime.today()
-    print(day.month >= 1 and day.month <= 12)
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-```text
-true
-```
-
 ### `datetime.now`
 
 **関数名**　`now`
@@ -1517,46 +1480,6 @@ endfunc
 10
 ```
 
-### `datetime.now_utc`
-
-**関数名**　`now_utc`
-
-**モジュール名**　`datetime`
-
-**関数の書式**
-
-```text
-datetime.now_utc() -> datetime.DateTime
-```
-
-**引数**
-
-- なし。
-
-**戻り値**　現在の時点。内部表現は UTC。
-
-**機能説明**　システム時計から現在の時点を取得する。UTC で表示するには datetime.format_utc() を使う。
-
-**サンプルコード**
-
-```basic
-import datetime
-import string
-
-func main()
-    let stamp = datetime.now_utc()
-    print(string.len(datetime.format_utc(stamp, "%Y-%m-%d")))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-日付文字列そのものは実行時点で変わる。
-
-```text
-10
-```
-
 ### `datetime.date`
 
 **関数名**　`date`
@@ -1567,6 +1490,7 @@ endfunc
 
 ```text
 datetime.date(year: int, month: int, day: int) -> datetime.Date
+datetime.date(value: datetime.DateTime, zone: datetime.Zone = datetime.Zone.Local) -> datetime.Date
 ```
 
 **引数**
@@ -1574,10 +1498,12 @@ datetime.date(year: int, month: int, day: int) -> datetime.Date
 - `year` — グレゴリオ暦の年。1〜9999。
 - `month` — 月。1〜12。
 - `day` — 日。指定した年と月に存在する日を指定する。
+- `value` — 日付を取り出す時点。
+- `zone` — 日時の基準。省略時は `datetime.Zone.Local`（OS のローカル時刻）。UTC には `datetime.Zone.Utc` を指定する。
 
 **戻り値**　year、month、day を持つ日付の値。
 
-**機能説明**　うるう年を考慮して日付を構成する。存在しない日付は ValueError。
+**機能説明**　年月日から日付を作るか、指定した時点の現地日付を返す。存在しない日付や範囲外の年には `ValueError` を送出する。
 
 **サンプルコード**
 
@@ -1587,6 +1513,9 @@ import datetime
 func main()
     let day = datetime.date(2000, 2, 29)
     print(day.year, day.month, day.day)
+    let stamp = datetime.datetime(2026, 1, 1, 2, 30, 0, datetime.Zone.Utc)
+    let utc = datetime.date(stamp, datetime.Zone.Utc)
+    print(utc.year, utc.month, utc.day)
 endfunc
 ```
 
@@ -1594,6 +1523,7 @@ endfunc
 
 ```text
 2000 2 29
+2026 1 1
 ```
 
 ### `datetime.time`
@@ -1644,7 +1574,7 @@ endfunc
 **関数の書式**
 
 ```text
-datetime.datetime(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime.DateTime
+datetime.datetime(year: int, month: int, day: int, hour: int, minute: int, second: int, zone: datetime.Zone = datetime.Zone.Local) -> datetime.DateTime
 ```
 
 **引数**
@@ -1655,10 +1585,11 @@ datetime.datetime(year: int, month: int, day: int, hour: int, minute: int, secon
 - `hour` — 時。0〜23。
 - `minute` — 分。0〜59。
 - `second` — 秒。0〜59。
+- `zone` — 日時の基準。省略時は `datetime.Zone.Local`（OS のローカル時刻）。UTC には `datetime.Zone.Utc` を指定する。
 
 **戻り値**　UTC で保持する時点。
 
-**機能説明**　年月日と時分秒を OS のローカル時刻 として解釈する。夏時間の切り替えなどで存在しない現地時刻や複数の時点に対応する現地時刻には ValueError を送出する。
+**機能説明**　指定した基準で年月日と時分秒を解釈する。夏時間の切り替えなどで存在しないローカル時刻や、複数の時点に対応するローカル時刻には `ValueError` を送出する。
 
 **サンプルコード**
 
@@ -1677,48 +1608,6 @@ endfunc
 2026-12-01 10:30:00
 ```
 
-### `datetime.datetime_utc`
-
-**関数名**　`datetime_utc`
-
-**モジュール名**　`datetime`
-
-**関数の書式**
-
-```text
-datetime.datetime_utc(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime.DateTime
-```
-
-**引数**
-
-- `year` — グレゴリオ暦の年。1〜9999。
-- `month` — 月。1〜12。
-- `day` — 日。指定した年と月に存在する日を指定する。
-- `hour` — 時。0〜23。
-- `minute` — 分。0〜59。
-- `second` — 秒。0〜59。
-
-**戻り値**　UTC で保持する時点。
-
-**機能説明**　年月日と時分秒を UTC として解釈する。存在しない日付や範囲外の時刻には ValueError を送出する。
-
-**サンプルコード**
-
-```basic
-import datetime
-
-func main()
-    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
-    print(datetime.format_utc(stamp, "%Y-%m-%d %H:%M:%S"))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-```text
-2026-12-01 10:30:00
-```
-
 ### `datetime.format`
 
 **関数名**　`format`
@@ -1728,17 +1617,18 @@ endfunc
 **関数の書式**
 
 ```text
-datetime.format(value: datetime.DateTime, pattern: str) -> str
+datetime.format(value: datetime.DateTime, pattern: str, zone: datetime.Zone = datetime.Zone.Local) -> str
 ```
 
 **引数**
 
 - `value` — 表示する時点。
 - `pattern` — `%Y` は年、`%m` は月、`%d` は日、`%H` は時、`%M` は分、`%S` は秒、`%%` はパーセント記号。
+- `zone` — 日時の基準。省略時は `datetime.Zone.Local`（OS のローカル時刻）。UTC には `datetime.Zone.Utc` を指定する。
 
 **戻り値**　指定した書式の日時文字列。
 
-**機能説明**　OS のローカル時刻 で時点を表示する。書式は実行時にも指定できる。未対応の指定子や末尾の単独の % には ValueError。
+**機能説明**　指定した基準で時点を表示する。書式は実行時にも指定できる。未対応の指定子や末尾の単独の % には ValueError。
 
 **サンプルコード**
 
@@ -1746,48 +1636,9 @@ datetime.format(value: datetime.DateTime, pattern: str) -> str
 import datetime
 
 func main()
-    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
-    print(datetime.format(stamp, "%H:%M %%"))
-endfunc
-```
-
-**サンプルコードの実行結果**
-
-ローカルタイムゾーンを UTC に設定して実行した例。Linux では `TZ=UTC` を指定する。
-
-```text
-10:30 %
-```
-
-### `datetime.format_utc`
-
-**関数名**　`format_utc`
-
-**モジュール名**　`datetime`
-
-**関数の書式**
-
-```text
-datetime.format_utc(value: datetime.DateTime, pattern: str) -> str
-```
-
-**引数**
-
-- `value` — 表示する時点。
-- `pattern` — `%Y` は年、`%m` は月、`%d` は日、`%H` は時、`%M` は分、`%S` は秒、`%%` はパーセント記号。
-
-**戻り値**　指定した書式の日時文字列。
-
-**機能説明**　UTC で時点を表示する。書式は実行時にも指定できる。未対応の指定子や末尾の単独の % には ValueError。
-
-**サンプルコード**
-
-```basic
-import datetime
-
-func main()
-    let stamp = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
-    print(datetime.format_utc(stamp, "%H:%M %%"))
+    let zone = datetime.Zone.Utc
+    let stamp = datetime.datetime(2026, 12, 1, 10, 30, 0, zone)
+    print(datetime.format(stamp, "%H:%M %%", zone))
 endfunc
 ```
 

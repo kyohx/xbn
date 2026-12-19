@@ -6,11 +6,16 @@ import regex
 func main()
     let leap: datetime.Date = datetime.date(2000, 2, 29)
     let time = datetime.time(23, 59, 59)
-    let utc = datetime.datetime_utc(2026, 12, 1, 10, 30, 0)
+    let zone: datetime.Zone = datetime.Zone.Utc
+    let now = datetime.now()
+    let today: datetime.Date = datetime.date(now)
+    let utc_day: datetime.Date = datetime.date(now, zone)
+    print(str(today.year) == datetime.format(now, "%Y"), str(utc_day.year) == datetime.format(now, "%Y", zone))
+    let utc = datetime.datetime(2026, 12, 1, 10, 30, 0, zone)
     let local = datetime.datetime(2026, 12, 1, 10, 30, 0)
     print(leap.year, leap.month, leap.day, time.hour)
-    print(datetime.format_utc(utc, "%Y-%m-%d %H:%M:%S %%"))
-    print(datetime.format(utc, "%H:%M"), datetime.format_utc(local, "%H:%M"))
+    print(datetime.format(utc, "%Y-%m-%d %H:%M:%S %%", zone))
+    print(datetime.format(utc, "%H:%M"), datetime.format(local, "%H:%M", zone))
     print(datetime.total_seconds(utc + datetime.days(1) - utc), datetime.total_seconds(datetime.hours(1) - datetime.seconds(0.25)))
     try
         datetime.date(2100, 2, 29)
@@ -18,7 +23,7 @@ func main()
         print("invalid date")
     endtry
     try
-        datetime.format_utc(utc, "%")
+        datetime.format(utc, "%", zone)
     catch error: ValueError
         print("invalid pattern")
     endtry

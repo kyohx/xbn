@@ -8,11 +8,24 @@ func main()
         print("missing local time")
     endtry
     try
-        datetime.datetime(2026, 11, 1, 1, 30, 0)
+        datetime.datetime(2026, 11, 1, 1, 30, 0, datetime.Zone.Local)
     catch error: ValueError
         print("ambiguous local time")
     endtry
     let before = datetime.datetime(2026, 3, 7, 12, 0, 0)
     let after = before + datetime.days(1)
     print(datetime.format(after, "%Y-%m-%d %H:%M"), datetime.total_seconds(after - before))
+    let utc = datetime.Zone.Utc
+    let stamp = datetime.datetime(2026, 1, 1, 2, 30, 0, utc)
+    let wall = datetime.datetime(2026, 1, 1, 2, 30, 0)
+    let wall_local = datetime.datetime(2026, 1, 1, 2, 30, 0, datetime.Zone.Local)
+    print(datetime.total_seconds(wall - stamp), datetime.total_seconds(wall_local - wall))
+    let local = datetime.date(stamp)
+    let explicit = datetime.date(stamp, datetime.Zone.Local)
+    let zulu = datetime.date(stamp, utc)
+    print(local.year, local.month, local.day, explicit.year, explicit.month, explicit.day)
+    print(zulu.year, zulu.month, zulu.day)
+    print(datetime.format(stamp, "%H:%M"), datetime.format(stamp, "%H:%M", datetime.Zone.Local), datetime.format(stamp, "%H:%M", utc))
+    let gap = datetime.datetime(2026, 3, 8, 2, 30, 0, utc)
+    print(datetime.format(gap, "%H:%M", utc))
 endfunc

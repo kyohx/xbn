@@ -249,13 +249,19 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 
 ### 2.3 `datetime` — 日時
 
-`datetime` は `Date`、`Time`、`DateTime`、`Duration` を提供する。`Date`、`Time`、`DateTime` は不変の値型。日付の `year`、`month`、`day` を参照できる。現在の日付や時刻は `datetime.today()`、`datetime.now()`、`datetime.now_utc()` で取得する。
+日時を表す型は `Date`、`Time`、`DateTime`、`Duration`。`Date`、`Time`、`DateTime` は不変の値型。現在の時点は `datetime.now()` で取得する。`DateTime` は時点を UTC で保持し、タイムゾーンを保持しない。
 
-`DateTime` は時点を表し、既定では OS ローカル時刻で表示する。`datetime.format(value, pattern)` も OS ローカル時刻を使う。`datetime.format_utc(value, pattern)` は同じ時点を UTC で書式化する。任意の IANA タイムゾーンは将来の対象とする。
+生成・表示・日付の取り出しには列挙型 `datetime.Zone` を使う。末尾の引数を省略すると `datetime.Zone.Local`（OS のローカル時刻）になる。UTC には `datetime.Zone.Utc` を指定する。
 
-`datetime.datetime(year, month, day, hour, minute, second)` は指定の年月日と時刻を OS ローカル時刻として解釈する。`datetime.datetime_utc(year, month, day, hour, minute, second)` は同じ引数を UTC として解釈する。OS ローカルの UTC オフセットの切り替えで、指定時刻に対応する時点が存在しない場合や、複数の時点に対応する場合は `ValueError` を送出する。
+| 操作 | 使用例 |
+| --- | --- |
+| 年月日と時分秒を UTC として解釈 | `datetime.datetime(2026, 1, 1, 2, 30, 0, datetime.Zone.Utc)` |
+| 同じ時点を UTC で表示 | `datetime.format(stamp, "%Y-%m-%d %H:%M", datetime.Zone.Utc)` |
+| 現在のローカル日付を取得 | `datetime.date(datetime.now())` |
+| 時点から UTC の日付を取得 | `datetime.date(stamp, datetime.Zone.Utc)` |
+| 年月日から日付を生成 | `datetime.date(2000, 9, 22)` |
 
-`datetime.date()`、`datetime.time()`、`datetime.datetime()`、`datetime.datetime_utc()` には、日付と時刻の共通範囲を適用する。日付はグレゴリオ暦で、年は `1`〜`9999` とし、うるう年を考慮する。時は `0`〜`23`、分と秒は `0`〜`59`。存在しない日付や範囲外の時刻には `ValueError` を送出する。日付と日時の指定例は `datetime.date(2000, 9, 22)` と `datetime.datetime(2026, 12, 1, 10, 30, 0)`。
+日付はグレゴリオ暦の年 `1`〜`9999`。時は `0`〜`23`、分と秒は `0`〜`59`。存在しない日付や範囲外の値には `ValueError` を送出する。日付は `year`、`month`、`day` を持つ。ローカル時刻から時点を作る際、夏時間の切り替えなどで時刻が欠けるか重複した場合も `ValueError` を送出する。
 
 `Duration` は秒とナノ秒の精度を基本とし、日時への加減算や日時同士の差に使う。たとえば `datetime.days(1)`、`datetime.hours(3)`、`datetime.total_seconds(elapsed)` が使える。`total_seconds()` などはモジュールの通常関数として呼び出す。
 
@@ -263,7 +269,7 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 
 #### 日時の書式
 
-`datetime.format()` と `datetime.format_utc()` は同じ書式指定子を使う。書式文字列は実行時に渡せる。未知の指定子や、末尾に単独で現れる `%` には `ValueError` を送出する。
+`datetime.format()` の書式指定子は時刻の基準によらない。書式文字列は実行時に渡せる。未知の指定子や、末尾に単独で現れる `%` には `ValueError` を送出する。
 
 | 指定子 | 意味 |
 | --- | --- |
