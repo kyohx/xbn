@@ -106,6 +106,16 @@ test "$status" -eq 1
 test -s "$workdir/stderr"
 cmp "$workdir/expected" "$workdir/invalid-format.xbn"
 
+# A conversion error identifies the failing item, not merely the enclosing array.
+build "$fixtures/m9/typed-json/main.xbn"
+for invalid in '{"name":"A"}' '{"name":"A","age":null}' '{"name":"A","age":"3"}'; do
+    status=0
+    "$workdir/program" '{"active":true,"users":[{"name":"A","age":1},{"name":"B","age":2},'"$invalid"']}' \
+        > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+    test "$status" -eq 1
+    check_runtime_diagnostic '実行時エラー: ValueError: $.users[2].age: expected int'
+done
+
 build examples/hello.xbn
 "$workdir/program" > "$workdir/stdout"
 printf '30\n' > "$workdir/expected"

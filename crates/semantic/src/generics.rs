@@ -17,6 +17,7 @@ pub(super) struct Instance {
 pub(super) struct Instances {
     pub next: usize,
     pub items: Vec<Instance>,
+    pub codecs: Vec<super::json_codec::Codec>,
     pub active: Vec<(ModuleId, usize)>,
 }
 

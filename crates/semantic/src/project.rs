@@ -147,7 +147,7 @@ pub(super) struct World<'a> {
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
     structs: HashMap<(usize, usize), DeclaredStruct<'a>>,
-    instances: RefCell<generics::Instances>,
+    pub(super) instances: RefCell<generics::Instances>,
     enums: HashMap<(usize, usize), HashMap<String, i64>>,
 }
 
@@ -487,7 +487,16 @@ impl<'a> World<'a> {
         }
 
         let mut index = 0;
+        let mut codec_index = 0;
         loop {
+            let codec = self.instances.borrow().codecs.get(codec_index).cloned();
+            if let Some(codec) = codec
+                && codec.id.0 == functions.len()
+            {
+                functions.push(codec.generate(&self));
+                codec_index += 1;
+                continue;
+            }
             let instance = self.instances.borrow().items.get(index).cloned();
             let Some(instance) = instance else { break };
             let diagnostic = |diagnostic| ProjectDiagnostic {
@@ -970,7 +979,7 @@ fn duplicate(module: ModuleId, name: &Name) -> ProjectDiagnostic {
     }
 }
 
-fn direct_call(id: FunctionId, args: Vec<HirExpr>, ty: Type, span: Span) -> HirExpr {
+pub(super) fn direct_call(id: FunctionId, args: Vec<HirExpr>, ty: Type, span: Span) -> HirExpr {
     HirExpr {
         span,
         ty,

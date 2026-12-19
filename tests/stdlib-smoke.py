@@ -152,6 +152,8 @@ def standard_library(xbn, work, http, tls, wrong_host):
     times = f"{utc.astimezone():%H:%M} {local.astimezone(datetime.timezone.utc):%H:%M}"
     print(f"  local timezone: {local.tzname()} ({times})", flush=True)
     fixture(xbn, STDLIB / "datetime-json-regex.xbn", stdout=expected.replace(b"19:30 01:30", times.encode()))
+    typed_json = STDLIB / "typed-json"
+    fixture(xbn, typed_json / "main.xbn", stdout=(typed_json / "expected.out").read_bytes())
     fixture(xbn, STDLIB / "net-loopback.xbn", stdout=(STDLIB / "net-loopback.out").read_bytes())
     fixture(xbn, STDLIB / "http-untrusted.xbn", wrong_host + "/empty", stdout=b"untrusted\n")
     fixture(xbn, STDLIB / "http-client.xbn", http, tls, stdout=(STDLIB / "http-client.out").read_bytes())
