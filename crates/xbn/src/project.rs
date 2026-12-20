@@ -7,7 +7,6 @@ use xb_syntax::{Diagnostic, ImportKind, Item, Name, Program};
 use crate::{SOURCE_EXTENSION, render};
 
 pub struct Project {
-    directory: PathBuf,
     files: Vec<SourceFile>,
     by_path: HashMap<PathBuf, ModuleId>,
     initialization_order: Vec<ModuleId>,
@@ -24,7 +23,6 @@ struct SourceFile {
 impl Project {
     pub fn load(entry: &Path) -> Result<Self, String> {
         let mut project = Self {
-            directory: entry.parent().unwrap_or_else(|| Path::new(".")).to_owned(),
             files: Vec::new(),
             by_path: HashMap::new(),
             initialization_order: Vec::new(),
@@ -107,6 +105,9 @@ impl Project {
             })
             .collect();
 
+        // Resolve siblings of a linked source next to its target. For ordinary files,
+        // keep the caller's path spelling in diagnostics and runtime stack traces.
+        let symlink_target = path.is_symlink().then(|| canonical.clone());
         let id = ModuleId(self.files.len());
         self.files.push(SourceFile {
             path,
@@ -140,9 +141,9 @@ impl Project {
                     ModuleId::for_standard(standard)
                 }
                 ImportKind::Local => {
-                    let import_path = self
-                        .directory
-                        .join(format!("{}.{SOURCE_EXTENSION}", name.text));
+                    let importer = symlink_target.as_ref().unwrap_or(&self.files[id.0].path);
+                    let import_path =
+                        importer.with_file_name(format!("{}.{SOURCE_EXTENSION}", name.text));
                     self.visit(import_path, Some((id, &name)))?
                 }
             };

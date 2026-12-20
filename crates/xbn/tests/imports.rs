@@ -392,7 +392,7 @@ fn distinct_names_and_shared_imports_in_different_files_are_accepted() {
 }
 
 #[test]
-fn imports_use_the_entry_directory_from_a_different_working_directory() {
+fn imports_in_a_flat_layout_are_independent_of_the_working_directory() {
     let directory = Directory::new();
     directory.write("helper.xbn", "@ wrong working directory\n");
     directory.write(
@@ -413,23 +413,44 @@ fn imports_use_the_entry_directory_from_a_different_working_directory() {
 
 #[cfg(unix)]
 #[test]
-fn imports_in_a_symlinked_module_still_use_the_entry_directory() {
+fn linked_sources_resolve_imports_beside_their_targets_without_fallback() {
     let directory = Directory::new();
+    // Both the working directory and the entry directory contain a helper.
+    directory.write("helper.xbn", "pub func child() -> int\nreturn 1\nendfunc\n");
     directory.write(
-        "helper.xbn",
-        "pub func value() -> int\nreturn 42\nendfunc\n",
+        "app/helper.xbn",
+        "pub func root() -> int\nreturn 2\nendfunc\n",
     );
-    directory.write("other/helper.xbn", "@ wrong importing directory\n");
-    let dependency = directory.write(
-        "other/dependency.xbn",
-        "import .helper\npub func value() -> int\nreturn helper.value()\nendfunc\n",
+    let helper = directory.write(
+        "lib/helper.xbn",
+        "pub func child() -> int\nreturn 3\nendfunc\n",
     );
-    std::os::unix::fs::symlink(dependency, directory.0.join("dependency.xbn")).unwrap();
-    let entry = directory.write(
-        "main.xbn",
-        "import .dependency\nfunc main()\nprint(dependency.value())\nendfunc\n",
+    let reader = directory.write(
+        "lib/reader.xbn",
+        "import .helper\npub func value() -> int\nreturn helper.child()\nendfunc\n",
     );
-    accepted(&entry, &directory.0);
+    let main = directory.write(
+        "app/main.xbn",
+        "import .helper\nimport .reader\nfunc main()\nprint(helper.root(), reader.value())\nendfunc\n",
+    );
+    std::os::unix::fs::symlink(&reader, directory.0.join("app/reader.xbn")).unwrap();
+    std::os::unix::fs::symlink(main, directory.0.join("start.xbn")).unwrap();
+
+    let entry = Path::new("start.xbn");
+    accepted(entry, &directory.0);
+    let expected_missing = helper.canonicalize().unwrap();
+    fs::remove_file(helper).unwrap();
+    let output = check(entry, &directory.0);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("reader.xbn:1:9: エラー:"), "{error}");
+    assert!(
+        error.contains(&format!(
+            "{}: 入力を読み込めません",
+            expected_missing.display()
+        )),
+        "{error}"
+    );
 }
 
 #[test]
