@@ -1302,9 +1302,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 id.arguments = supplied.to_vec();
                 let fields = self.world.fields(&id);
-                argument_names::check_positions(actual, fields.len(), |i| {
-                    fields.get(i).map(|(n, _)| n.text.as_str())
-                })?;
+                argument_names::check_positions(
+                    actual,
+                    argument_names::Position::Field,
+                    fields.len(),
+                    |i| fields.get(i).map(|(n, _)| n.text.as_str()),
+                )?;
                 if let Some(constructor) = self.world.constructor(&id) {
                     if !(constructor.required..=fields.len()).contains(&args.len()) {
                         return Err(argument_count(
@@ -1389,9 +1392,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             // identifies a declaration, its names are known even if types fail.
             let check_names = |function: &project::DeclaredFunction<'_>| {
                 let params = &function.ast.params;
-                argument_names::check_positions(actual, params.len(), |i| {
-                    params.get(i).map(|p| p.name.text.as_str())
-                })
+                argument_names::check_positions(
+                    actual,
+                    argument_names::Position::Argument,
+                    params.len(),
+                    |i| params.get(i).map(|p| p.name.text.as_str()),
+                )
             };
             if !actual.names.is_empty() {
                 let mut possible = std::iter::once(first)

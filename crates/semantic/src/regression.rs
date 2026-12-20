@@ -216,6 +216,63 @@ fn struct_defaults_accept_all_arities_and_formatted_source() {
 }
 
 #[test]
+fn struct_field_names_diagnose_spelling_and_position_without_changing_arity_or_types() {
+    let declarations = "struct Size\nwidth: int = 10\nheight: int = width * 2\nendstruct\n\
+                        alias Extent = Size\nstruct Pair[T]\nfirst: T\nsecond: T\nendstruct\n";
+    let source = |call: &str| format!("{declarations}func main()\nlet p = {call}\nendfunc");
+    for call in [
+        "Extent(width=1, 2)",
+        "Size(1, height=2)",
+        "Pair[int](first=1, second=2)",
+    ] {
+        check(&source(call)).unwrap();
+    }
+    for (call, wrong, expected, hint) in [
+        ("Size(height=2)", "height", "width", "2 番目のフィールド"),
+        (
+            "Size(height=2, width=1)",
+            "height",
+            "width",
+            "2 番目のフィールド",
+        ),
+        (
+            "Extent(1, width=2)",
+            "width",
+            "height",
+            "1 番目のフィールド",
+        ),
+        ("Pair[int](1, secnd=2)", "secnd", "second", "`second=`"),
+    ] {
+        let src = source(call);
+        let error = check(&src).unwrap_err();
+        assert_eq!(&src[error.span.start..error.span.end], wrong);
+        assert_eq!(error.span.start, src.find(&format!("{wrong}=")).unwrap());
+        assert!(
+            error
+                .message
+                .contains(&format!("フィールド名は `{expected}`")),
+            "{error:?}"
+        );
+        assert!(error.hint.unwrap().contains(hint));
+    }
+    let extra = check(&source("Size(1, 2, other=3)")).unwrap_err();
+    assert!(extra.message.contains("3 番目のフィールドはありません"));
+    assert!(extra.hint.unwrap().contains("2 個"));
+    let repeated = check(&source("Size(1, 2, width=3)")).unwrap_err();
+    assert!(repeated.hint.unwrap().contains("1 番目のフィールド"));
+    for (named, positional) in [
+        ("Size(width=true)", "Size(true)"),
+        ("Pair[int](first=1)", "Pair[int](1)"),
+        ("Pair(first=1, second=2)", "Pair(1, 2)"),
+    ] {
+        assert_eq!(
+            check(&source(named)).unwrap_err().message,
+            check(&source(positional)).unwrap_err().message
+        );
+    }
+}
+
+#[test]
 fn struct_defaults_diagnose_invalid_declarations_and_calls_at_the_source() {
     for (definition, body, message, location) in [
         (

@@ -66,7 +66,7 @@ func construct_failure()
 endfunc
 
 func wrap[T](value: T) -> defaults.Pair[T]
-    return defaults.Pair[T](value)
+    return defaults.Pair[T](first=value)
 endfunc
 
 func test_struct_defaults()
@@ -91,6 +91,25 @@ func test_struct_defaults()
     let full = Ordered(mark(5), mark(6), mark(7))
     test.assert_equal(trace, 567)
     test.assert_equal(full.third, 7)
+
+    trace = 0
+    let named = Ordered(first=mark(5), second=mark(6), third=mark(7))
+    test.assert_equal(trace, 567)
+    test.assert_equal(named.first, full.first)
+    test.assert_equal(named.second, full.second)
+    test.assert_equal(named.third, full.third)
+    trace = 0
+    let mixed = Ordered(mark(5), second=mark(6), mark(7))
+    test.assert_equal(trace, 567)
+    test.assert_equal(mixed.first, full.first)
+    test.assert_equal(mixed.second, full.second)
+    test.assert_equal(mixed.third, full.third)
+    trace = 0
+    let named_partial = Ordered(first=mark(4))
+    test.assert_equal(trace, 423)
+    test.assert_equal(named_partial.first, partial.first)
+    test.assert_equal(named_partial.second, partial.second)
+    test.assert_equal(named_partial.third, partial.third)
 
     let a = Items()
     let b = Items()
@@ -122,7 +141,7 @@ func test_struct_defaults()
     let later = defaults.Remote()
     test.assert_equal(later.first, 21)
     test.assert_equal(later.second, 28)
-    let overridden = defaults.Remote(30)
+    let overridden = defaults.Remote(first=30)
     test.assert_equal(overridden.second, 37)
 
     let ints = defaults.Pair[int](42)
@@ -131,7 +150,7 @@ func test_struct_defaults()
     let texts = wrap("first")
     test.assert_equal(texts.values[0], "first")
     test.assert_equal(texts.second, "first")
-    let replaced = defaults.Pair[str]("first", "second", ["third"], ["fourth"])
+    let replaced = defaults.Pair[str]("first", second="second", values=["third"], ["fourth"])
     test.assert_equal(replaced.values[0], "third")
     test.assert_equal(replaced.empty[0], "fourth")
     let absent = OptionalValue[int]()

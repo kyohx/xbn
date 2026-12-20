@@ -216,6 +216,14 @@ mod tests {
     }
 
     #[test]
+    fn formats_field_names_in_plain_and_qualified_generic_construction() {
+        assert_format(
+            "func main()\nlet p=Point(1,y = -2)\nlet q=m.Pair[int](first = p.x,second=p.y)\nendfunc\n",
+            "func main()\n    let p = Point(1, y=-2)\n    let q = m.Pair[int](first=p.x, second=p.y)\nendfunc\n",
+        );
+    }
+
+    #[test]
     fn formats_local_imports_without_changing_member_access() {
         assert_format(
             "import   string\r\nimport   .sample ' local\r\nimport /* module */ .other\r\nfunc main()\r\nprint(sample . value())\r\nendfunc\r\n",
