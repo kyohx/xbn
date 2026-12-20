@@ -74,7 +74,6 @@ impl Analyzer<'_, '_> {
             entry.operation,
             Operation::RegexIsMatch | Operation::RegexFind
         ) {
-            argument_names::check(actual, entry.parameter_names, None)?;
             let mut values = Vec::with_capacity(args.len());
             for (index, arg) in args.iter().enumerate() {
                 let context = |error: Diagnostic| {
@@ -89,6 +88,15 @@ impl Analyzer<'_, '_> {
                     })?;
                 }
                 values.push(value);
+            }
+            // The pattern type now identifies the signature. Never replace a type
+            // error with a name error for an overload that would not be selected.
+            if !actual.names.is_empty() {
+                let selected = std::iter::once(first)
+                    .chain(eligible)
+                    .find(|candidate| language_type(candidate.parameters[0]) == values[0].ty)
+                    .expect("regex overload for the checked pattern type");
+                argument_names::check(actual, selected.parameter_names, None)?;
             }
             return Ok(collections::builtin(
                 entry.operation,

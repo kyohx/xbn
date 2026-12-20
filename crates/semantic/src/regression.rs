@@ -163,6 +163,37 @@ fn overloaded_outer_calls_preserve_only_a_shared_inner_name_error() {
 }
 
 #[test]
+fn regex_names_only_check_a_type_correct_pattern_and_text() {
+    for function in ["find", "is_match"] {
+        let compile = |args: &str| {
+            let source = format!("import regex\nfunc main()\nregex.{function}({args})\nendfunc");
+            let error = check(&source).unwrap_err();
+            (source[error.span.start..error.span.end].to_string(), error)
+        };
+        for (positional, named) in [
+            ("1, 1", "text=1, pattern=1"),
+            (
+                r#"regex.compile("x"), 1"#,
+                r#"text=regex.compile("x"), pattern=1"#,
+            ),
+        ] {
+            let (position, plain) = compile(positional);
+            let (named_position, named) = compile(named);
+            assert_eq!(position, "1");
+            assert_eq!(position, named_position);
+            assert_eq!(plain.message, named.message);
+            assert!(named.argument_name.is_none());
+        }
+        for pattern in [r#""x""#, r#"regex.compile("x")"#] {
+            let (position, err) = compile(&format!(r#"text={pattern}, pattern="test""#));
+            assert_eq!(position, "text");
+            assert!(err.message.contains("1 番目の引数名は `pattern`"));
+            assert!(err.hint.unwrap().contains("2 番目"));
+        }
+    }
+}
+
+#[test]
 fn regex_patterns_preserve_argument_diagnostics() {
     for call in [
         r#"regex.is_match(42, "abc")"#,
