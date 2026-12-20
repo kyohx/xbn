@@ -6,10 +6,15 @@ func main()
     let args = env.args()
     let base = args[0]
     let secure = args[1]
-    let options: http.Options = http.default_options(timeout=30.0, headers={"X-Test": "private"})
+    let headers = {"X-Test": "initial"}
+    let options: http.Options = http.request_options(timeout=30.0, headers=headers)
+    headers["X-Test"] = "private"
     print(options.timeout)
     let response: http.Response = http.get(base + "/same", options)
     print(response.status, response.body, response.headers["set-cookie"][0], response.headers["set-cookie"][1])
+    options.headers["X-Test"] = "updated"
+    print(http.get(base + "/headers", options).body)
+    print(http.get(base + "/headers").body)
     print(http.get(base + "/cross", options).body)
     let invalid = http.get(base + "/invalid")
     print(invalid.status, invalid.body, len(invalid.body_bytes))
@@ -23,18 +28,18 @@ func main()
     catch error: NetworkError
         print("redirect limit")
     endtry
-    options.timeout = 0.15
+    let short = http.request_options(timeout=0.15)
     try
-        print(http.get(base + "/slow", options).status)
+        print(http.get(base + "/slow", short).status)
     catch error: NetworkError
         print("body timeout")
     endtry
     try
-        print(http.get(base + "/slow-chain/3", options).status)
+        print(http.get(base + "/slow-chain/3", short).status)
     catch error: NetworkError
         print("redirect timeout")
     endtry
-    let invalid_timeout = http.default_options(timeout=0.0)
+    let invalid_timeout = http.request_options(timeout=0.0)
     try
         print(http.get(base, invalid_timeout).status)
     catch error: ValueError

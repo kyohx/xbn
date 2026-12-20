@@ -74,8 +74,7 @@ func print_forecast(body: str)
 endfunc
 
 func show_forecast(code: str)
-    let options = http.default_options()
-    options.timeout = 10.0
+    let options = http.request_options(timeout=10.0)
     let response = http.get(f"https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json", options)
     if response.status == 404 then
         throw ValueError(f"エリアコード {code} の予報が見つかりません")
