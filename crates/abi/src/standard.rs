@@ -290,6 +290,8 @@ functions! {
     Datetime.datetime(Int, Int, Int, Int, Int, Int, Public(Zone)) -> Public(DateTime) => DateTimeInZone;
     Datetime.format(Public(DateTime), String) -> String => DateFormat;
     Datetime.format(Public(DateTime), String, Public(Zone)) -> String => DateFormatInZone;
+    Datetime.parse_rfc3339(String) -> Public(DateTime) => DateParseRfc3339;
+    Datetime.format_rfc3339(Public(DateTime)) -> String => DateFormatRfc3339;
     Datetime.days(Int) -> Public(Duration) => DurationDays;
     Datetime.hours(Int) -> Public(Duration) => DurationHours;
     Datetime.seconds(Float) -> Public(Duration) => DurationSeconds;

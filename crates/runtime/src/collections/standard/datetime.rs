@@ -53,6 +53,8 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 ))
             }
         }
+        DateParseRfc3339 => parse_rfc3339(&args.text(0)),
+        DateFormatRfc3339 => Ok(text(get_instant(args, 0).to_rfc3339())),
         DurationDays | DurationHours | DurationSeconds => {
             let duration = match op {
                 DurationDays => TimeDelta::try_days(args.word(0)),
@@ -164,6 +166,26 @@ fn get_delta(args: Arguments<'_>, index: usize) -> TimeDelta {
         unreachable!()
     };
     *value
+}
+
+fn parse_rfc3339(source: &str) -> Result<Word, i32> {
+    let bytes = source.as_bytes();
+    // Chrono also accepts a space separator, a Unicode minus, and silently
+    // truncates fractions after the ninth digit. Do not broaden XBN's grammar.
+    if !(20..=35).contains(&bytes.len())
+        || !source.is_ascii()
+        || !matches!(bytes[10], b'T' | b't')
+        || (bytes[19] == b'.' && bytes.get(29).is_some_and(u8::is_ascii_digit))
+    {
+        return Err(VALUE_ERROR);
+    }
+    let value = DateTime::parse_from_rfc3339(source).map_err(|_| VALUE_ERROR)?;
+    // Check the input year as well as the normalized UTC year in valid_instant.
+    // Chrono represents a leap second with a nanosecond field >= one billion.
+    if value.year() == 0 || value.nanosecond() >= 1_000_000_000 {
+        return Err(VALUE_ERROR);
+    }
+    valid_instant(value.to_utc())
 }
 
 fn validate_format(pattern: &str) -> Result<(), i32> {

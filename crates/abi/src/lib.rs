@@ -189,6 +189,8 @@ operations! {
     JsonKindOf,
     JsonArrayLen,
     JsonFieldOrNull,
+    DateParseRfc3339,
+    DateFormatRfc3339,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -309,10 +311,9 @@ impl Operation {
             | JsonArrayLen | JsonFieldOrNull => "xb_json_op",
             DateToday | DateNow | DateConstruct | TimeConstruct | DateTimeLocal | DateTimeUtc
             | DateFormat | DateFormatUtc | DateFromInstant | DateTimeInZone | DateFormatInZone
-            | DurationDays | DurationHours | DurationSeconds | DurationTotal | DateAddDuration
-            | DateSubtractDuration | DateDifference | DurationAdd | DurationSubtract => {
-                "xb_datetime_op"
-            }
+            | DateParseRfc3339 | DateFormatRfc3339 | DurationDays | DurationHours
+            | DurationSeconds | DurationTotal | DateAddDuration | DateSubtractDuration
+            | DateDifference | DurationAdd | DurationSubtract => "xb_datetime_op",
             HttpOptions | HttpGet | HttpDelete | HttpPost | HttpPut | HttpPatch => "xb_http_op",
             Format => "xb_format_op",
             AssertFailure | AssertEqualFailure | AssertThrowsFailure => "xb_test_op",

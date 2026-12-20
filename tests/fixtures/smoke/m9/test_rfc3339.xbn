@@ -1,0 +1,40 @@
+import datetime
+import test
+
+func rejects(source: str)
+    try
+        datetime.parse_rfc3339(source)
+        test.assert(false, source)
+    catch e: ValueError
+    endtry
+endfunc
+
+func test_rfc3339()
+    let utc = datetime.datetime(2026, 12, 20, 0, 0, 0, datetime.Zone.Utc)
+    for source in ["2026-12-20T00:00:00Z", "2026-12-20T09:00:00+09:00", "2026-12-19t20:30:00-03:30", "2026-12-20T00:00:00-00:00"]
+        let stamp: datetime.DateTime = datetime.parse_rfc3339(source)
+        test.assert_equal(datetime.total_seconds(stamp - utc), 0.0)
+        test.assert_equal(datetime.format_rfc3339(stamp), "2026-12-20T00:00:00+00:00")
+    next
+    let boundary = datetime.parse_rfc3339("2024-03-01t00:00:00.000000001+00:01")
+    test.assert_equal(datetime.format_rfc3339(boundary), "2024-02-29T23:59:00.000000001+00:00")
+    for fraction in [".1", ".123456", ".123456789"]
+        let stamp = datetime.parse_rfc3339("2024-01-01T00:00:00" + fraction + "z")
+        let copy = datetime.parse_rfc3339(datetime.format_rfc3339(stamp))
+        test.assert_equal(datetime.total_seconds(copy - stamp), 0.0)
+    next
+    let fractional = utc + datetime.seconds(0.123456789)
+    test.assert_equal(datetime.format_rfc3339(fractional), "2026-12-20T00:00:00.123456789+00:00")
+    test.assert_equal(datetime.format_rfc3339(datetime.parse_rfc3339("0001-01-01T00:00:00Z")), "0001-01-01T00:00:00+00:00")
+    test.assert_equal(datetime.format_rfc3339(datetime.parse_rfc3339("9999-12-31T23:59:59Z")), "9999-12-31T23:59:59+00:00")
+
+    for source in ["", "2026-12-20", "2026-12-20T00:00:00", "2026-02-29T00:00:00Z", "2026-12-20 00:00:00Z", "0000-12-31T23:59:00-00:01"]
+        rejects(source)
+    next
+    for suffix in ["", "+0900", "+09", "+09:60", "+24:00", "−09:00", "Z ", ".Z", ".1234567890Z"]
+        rejects("2026-12-20T00:00:00" + suffix)
+    next
+    rejects("2016-12-31T23:59:60Z")
+    rejects("0001-01-01T00:00:00+00:01")
+    rejects("9999-12-31T23:59:59-00:01")
+endfunc
