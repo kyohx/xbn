@@ -1402,11 +1402,11 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xb-abi"
-version = "0.1.40"
+version = "0.1.41"
 
 [[package]]
 name = "xb-backend"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "xb-middle"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "xb-semantic",
  "xb-syntax",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "xb-runtime"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "chrono",
  "hashbrown 0.17.2",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "xb-semantic"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "xb-abi",
  "xb-syntax",
@@ -1449,14 +1449,14 @@ dependencies = [
 
 [[package]]
 name = "xb-syntax"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "xb-abi",
 ]
 
 [[package]]
 name = "xbn"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "find-msvc-tools",
  "unicode-width",
