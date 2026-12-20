@@ -171,13 +171,13 @@ python scripts/build-local.py
 
 ## GitHub Release の公開
 
-`vX.Y.Z` 形式のタグを push すると、GitHub Actions の `Linux release` が起動します。タグの push で起動する CI は Linux のリリース用ワークフローだけです。通常の Linux CI はブランチや PR の変更時に動き、macOS CI と Windows CI は手動で起動します。
+`vX.Y.Z` 形式のタグを push すると、GitHub Actions の `Linux release` が起動します。Linux のリリースビルドと macOS CI、Windows CI を実行します。macOS CI と Windows CI は単独でも手動実行できます。通常の Linux CI はブランチや PR の変更時に動きます。
 
 ### バージョンを更新してタグを push する
 
 1. `Cargo.toml` の `workspace.package.version` を更新します。
 2. `cargo update --workspace` で `Cargo.lock` を更新し、両ファイルをコミットして `main` に反映します。
-3. バージョンを反映したコミットにタグを付けて push します。次の例では `0.2.0` を公開します。
+3. macOS CI と Windows CI の実行承認を得て、バージョンを反映したコミットにタグを付けて push します。次の例では `0.2.0` を公開します。
 
 ```sh
 git fetch origin main
@@ -187,11 +187,13 @@ git push origin refs/tags/v0.2.0
 
 タグと Cargo のバージョンが一致すると、タグのコミットから Linux GNU の ARM64 版と x86-64 版をビルドします。通常の Linux CI が `main` に保存した互換キャッシュがあれば、依存パッケージと sccache を再利用します。
 
-両方のアーカイブを展開し、`xbn --version` とスモークテストが通ると GitHub Release を公開します。添付ファイルは `xbn-vX.Y.Z-<target>.tar.gz` が2つと `SHA256SUMS` です。
+両方のアーカイブを展開し、`xbn --version` とスモークテストが通り、macOS CI と Windows CI も成功すると GitHub Release を公開します。添付ファイルは `xbn-vX.Y.Z-<target>.tar.gz` が2つと `SHA256SUMS` です。
 
 ### 失敗した実行を再実行する
 
-一時的な失敗から復旧したら、GitHub Actions で該当タグの実行を開き、`Re-run all jobs` を選びます。アップロード途中の下書きが残っていれば、同じコミットの実行がその下書きを再利用し、添付ファイルを入れ直します。公開済みのリリースと添付ファイルはそのまま残します。
+リリースワークフローのジョブが失敗すると、対象のリモートタグを削除します。公開済みのリリースのタグや、別のコミットを指すようになったタグは保護します。ロールバックの成否は `Delete tag after release failure` のログで確認できます。
+
+一時的な失敗から復旧したら、タグを再度 push してリリースワークフローを起動します。アップロード途中の下書きが残っていれば、同じコミットの実行がその下書きを再利用し、添付ファイルを入れ直します。
 
 タグと Cargo のバージョンが不一致の場合やソースの修正が必要な場合は、修正をコミットして新しいバージョンタグを作成します。
 

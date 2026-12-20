@@ -55,7 +55,7 @@ v0.1（ベータ版）では `xbn` だけで実行ファイルを生成できる
 | Windows | COFF オブジェクト → PE 実行ファイル | `main.exe` |
 | macOS | Mach-O | `main` |
 
-`xbn build --emit=obj` は再配置可能オブジェクトを生成する。形式は Linux GNU が ELF、macOS が Mach-O、Windows x86-64（MSVC）が COFF。外部リンカは同じ OS・CPU 向けのランタイムをリンクする。macOS CI と Windows CI は GitHub Actions から手動で実行する。
+`xbn build --emit=obj` は再配置可能オブジェクトを生成する。形式は Linux GNU が ELF、macOS が Mach-O、Windows x86-64（MSVC）が COFF。外部リンカは同じ OS・CPU 向けのランタイムをリンクする。macOS CI と Windows CI は手動で起動するか、リリースワークフローから呼び出す。
 
 ### 2.2 リンカとランタイムの組み込み
 

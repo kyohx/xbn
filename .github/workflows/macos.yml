@@ -11,6 +11,14 @@ on:
         description: Restore and update standalone Cargo outputs and inputs
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      restore-cache:
+        type: boolean
+        default: true
+      standalone-cache:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
