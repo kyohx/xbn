@@ -20,12 +20,11 @@ func main()
     try
         while true
             let guess = read_guess()
-            attempts = attempts + 1
+            attempts += 1
             if guess == answer then
                 print(f"正解！ {attempts}回で当たりました。")
                 return
-            endif
-            if guess < answer then
+            elseif guess < answer then
                 print("正解はもっと上です。")
             else
                 print("正解はもっと下です。")
