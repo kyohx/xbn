@@ -1,12 +1,12 @@
 ' 挿入ソートで、負数や重複を含む整数配列をその場で昇順に並べ替える。
 func insertion_sort(values: int[])
-    for i = 1 to len(values) + (-1)
+    for i = 1 to len(values) - 1
         let key = values[i]
         let position = i
 
         ' key より大きい要素を右にずらし、空いた位置に key を入れる。
         while position > 0
-            let previous = position + (-1)
+            let previous = position - 1
             if values[previous] <= key then
                 break
             endif

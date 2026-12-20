@@ -7,6 +7,28 @@ import regex
 import string
 import system
 
+struct Area
+    name: str
+endstruct
+
+struct AreaForecast
+    area: Area
+    ' 時系列によって含まれる予報項目が異なる。
+    weathers: str[]?
+    pops: str[]?
+endstruct
+
+struct TimeSeries
+    timeDefines: str[]
+    areas: AreaForecast[]
+endstruct
+
+struct Forecast
+    publishingOffice: str
+    reportDatetime: str
+    timeSeries: TimeSeries[]
+endstruct
+
 func usage(exit_code: int = 0)
     print("使い方: weather <予報エリアコード>")
     print("例: 130000（東京都）、270000（大阪府）、340000（広島県）")
@@ -14,46 +36,41 @@ func usage(exit_code: int = 0)
     system.exit(exit_code)
 endfunc
 
-func array_item(items: json.Json, index: int) -> json.Json?
-    ' JSON 配列は添字が範囲外になると IndexError を送出する。
-    try
-        return items[index]
-    catch e: IndexError
-        return null
-    endtry
+func print_area(name: str, times: str[], values: str[]?, unit: str, date_length: int)
+    if values == null then
+        throw ValueError(f"{name} の予報値が見つかりません")
+    endif
+    print(f"  {name}")
+    for i = 0 to len(times) - 1
+        let label = string.substr(times[i], 0, date_length)
+        let value = values[i]
+        if value == "" then
+            print(f"    {label}  —")
+        else
+            print(f"    {label}  {value}{unit}")
+        endif
+    next
 endfunc
 
-func print_series(series: json.Json, field: str, title: str, unit: str, date_length: int)
-    let times = series["timeDefines"]
-    let areas = series["areas"]
+func print_forecast(body: str)
+    ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
+    let forecast = json.decode[Forecast[]](body)[0]
+    let series = forecast.timeSeries
+    print(f"{forecast.publishingOffice}  {forecast.reportDatetime} 発表")
     print()
-    print(title)
-    let area_index = 0
-    while true
-        let area = array_item(areas, area_index)
-        if area == null then
-            break
-        endif
-        let name = json.as_string(area["area"]["name"])
-        let values = area[field]
-        print(f"  {name}")
-        let time_index = 0
-        while true
-            let time = array_item(times, time_index)
-            if time == null then
-                break
-            endif
-            let label = string.substr(json.as_string(time), 0, date_length)
-            let value = json.as_string(values[time_index])
-            if value == "" then
-                print(f"    {label}  —")
-            else
-                print(f"    {label}  {value}{unit}")
-            endif
-            time_index = time_index + 1
-        endwhile
-        area_index = area_index + 1
-    endwhile
+    print("天気")
+    let weather = series[0]
+    for area in weather.areas
+        print_area(area.area.name, weather.timeDefines, area.weathers, "", 10)
+    next
+    if len(series) > 1 then
+        print()
+        print("降水確率（日本時間・6時間ごと）")
+        let precipitation = series[1]
+        for area in precipitation.areas
+            print_area(area.area.name, precipitation.timeDefines, area.pops, "%", 16)
+        next
+    endif
 endfunc
 
 func show_forecast(code: str)
@@ -71,17 +88,7 @@ func show_forecast(code: str)
         throw ValueError("気象庁の応答を UTF-8 として読み込めませんでした")
     endif
 
-    ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
-    let forecast = json.parse(body)[0]
-    let office = json.as_string(forecast["publishingOffice"])
-    let issued_at = json.as_string(forecast["reportDatetime"])
-    let series = forecast["timeSeries"]
-    print(f"{office}  {issued_at} 発表")
-    print_series(series[0], "weathers", "天気", "", 10)
-    let precipitation = array_item(series, 1)
-    if precipitation != null then
-        print_series(precipitation, "pops", "降水確率（日本時間・6時間ごと）", "%", 16)
-    endif
+    print_forecast(body)
 endfunc
 
 func main()

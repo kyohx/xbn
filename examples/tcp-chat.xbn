@@ -17,7 +17,7 @@ struct Param ' パラメータ
     port: int
 endstruct
 
-let mode_dict: dict[str,Mode] = {"server": Mode.Server, "client": Mode.Client}
+let mode_dict: dict[str, Mode] = {"server": Mode.Server, "client": Mode.Client}
 
 
 func receive_message(tcpstream: net.TcpStream) -> str?
@@ -52,23 +52,23 @@ endfunc
 
 
 func chat(tcpstream: net.TcpStream, sends_first: bool)
-    try
+    with tcpstream = tcpstream
         let send_turn = sends_first
         print("接続しました。クライアントから送信します。/quit で終了します。")
         while true
             if send_turn then
                 let message = prompt_message()
                 let data = encode(message)
-                if len(data) <= MAX_MESSAGE_BYTES then
-                    append(data, 10)
-                    net.tcp_write(tcpstream, data)
-                    if message == "/quit" then
-                        return
-                    endif
-                    send_turn = false
-                else
+                if len(data) > MAX_MESSAGE_BYTES then
                     print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
+                    continue
                 endif
+                append(data, 10)
+                net.tcp_write(tcpstream, data)
+                if message == "/quit" then
+                    return
+                endif
+                send_turn = false
             else
                 let message = receive_message(tcpstream)
                 if message == null or message == "/quit" then
@@ -79,9 +79,7 @@ func chat(tcpstream: net.TcpStream, sends_first: bool)
                 send_turn = true
             endif
         endwhile
-    finally
-        net.tcp_close(tcpstream)
-    endtry
+    endwith
 endfunc
 
 
@@ -101,13 +99,11 @@ func parse_args(args: str[]) -> Param
         system.exit(1)
     endif
 
-    let mode = Mode.Server
-    try
-        mode = mode_dict[args[0]]
-    catch e: KeyError
+    let mode = get(mode_dict, args[0])
+    if mode == null then
         print("server または client を指定してください。")
         system.exit(1)
-    endtry
+    endif
 
     let port = DEFAULT_PORT
     try
