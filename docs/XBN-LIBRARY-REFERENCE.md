@@ -3680,15 +3680,18 @@ with HTTPServer(("127.0.0.1", 8000), Handler) as server:
 
 ```text
 http.default_options() -> http.Options
+http.default_options(timeout: float) -> http.Options
+http.default_options(timeout: float, headers: dict[str, str]) -> http.Options
 ```
 
 **引数**
 
-- なし。
+- `timeout`: リクエスト全体のタイムアウト（秒）。省略すると30.0秒。
+- `headers`: リクエストヘッダーの辞書。`timeout` の後に指定する。省略すると呼び出しごとに新しい空の辞書を作る。
 
 **戻り値**　`timeout: float` と `headers: dict[str, str]` を持つ新しい設定値。
 
-**機能説明**　タイムアウトの既定値は30.0秒。ヘッダーは空。設定フィールドを変更して HTTP 関数へ渡せる。
+**機能説明**　渡した辞書と `options.headers` は変更を共有する。設定のフィールドは後から変更できる。HTTP 関数はリクエスト時に設定を検査する。
 
 **サンプルコード**
 
@@ -3696,11 +3699,12 @@ http.default_options() -> http.Options
 import http
 
 func main()
-    let options = http.default_options()
-    print(options.timeout, len(options.headers))
-    options.headers["X-Example"] = "value"
-    options.timeout = 5.0
-    print(options.timeout, len(options.headers))
+    let defaults = http.default_options()
+    let quick = http.default_options(timeout=10.0)
+    let custom = http.default_options(timeout=5.0, headers={"Accept": "application/json"})
+    print(defaults.timeout, len(defaults.headers))
+    print(quick.timeout, len(quick.headers))
+    print(custom.timeout, custom.headers["Accept"])
 endfunc
 ```
 
@@ -3708,7 +3712,8 @@ endfunc
 
 ```text
 30.0 0
-5.0 1
+10.0 0
+5.0 application/json
 ```
 
 ### `http.get`

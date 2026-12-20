@@ -12,10 +12,13 @@ use url::Url;
 
 pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     if op == Operation::HttpOptions {
-        return Ok(record(vec![
-            Value::Word(30.0f64.to_bits() as Word),
-            managed(Object::Dict(Dict::strings(Vec::new()))),
-        ]));
+        let timeout = args.0.first().copied().unwrap_or(30.0f64.to_bits() as Word);
+        let headers = match args.0.get(1) {
+            // The signature supplies a live dictionary; retain it as for field assignment.
+            Some(&word) => unsafe { Value::copy_from(word, 1) },
+            None => managed(Object::Dict(Dict::strings(Vec::new()))),
+        };
+        return Ok(record(vec![Value::Word(timeout), headers]));
     }
     let (method, payload) = match op {
         Operation::HttpGet => (Method::GET, false),

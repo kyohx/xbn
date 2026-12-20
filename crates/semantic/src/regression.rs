@@ -18,6 +18,26 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn http_options_reject_invalid_names_types_and_arity() {
+    let compile = |args: &str| {
+        check(&format!(
+            "import http\nfunc main()\nlet options = http.default_options({args})\nendfunc"
+        ))
+    };
+    for args in [
+        r#"headers={"X": "one"}"#,
+        r#"headers={"X": "one"}, timeout=1.0"#,
+        r#"timeout=1.0, timeout={}"#,
+    ] {
+        let error = compile(args).unwrap_err();
+        assert!(error.message.contains("引数名"), "{args}: {error:?}");
+    }
+    for args in [r#""slow""#, r#"1.0, {"X": 1}"#, r#"1.0, {}, {}"#] {
+        assert!(compile(args).is_err(), "{args}");
+    }
+}
+
+#[test]
 fn explicit_argument_names_check_the_resolved_declaration() {
     let declarations = "func show(text: str, newline: bool = true)\nendfunc\n\
                         func pick(number: int)\nendfunc\nfunc pick(flag: bool)\nendfunc\n";

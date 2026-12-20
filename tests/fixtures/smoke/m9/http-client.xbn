@@ -6,9 +6,8 @@ func main()
     let args = env.args()
     let base = args[0]
     let secure = args[1]
-    let options: http.Options = http.default_options()
+    let options: http.Options = http.default_options(timeout=30.0, headers={"X-Test": "private"})
     print(options.timeout)
-    options.headers["X-Test"] = "private"
     let response: http.Response = http.get(base + "/same", options)
     print(response.status, response.body, response.headers["set-cookie"][0], response.headers["set-cookie"][1])
     print(http.get(base + "/cross", options).body)
@@ -35,9 +34,9 @@ func main()
     catch error: NetworkError
         print("redirect timeout")
     endtry
-    options.timeout = 0
+    let invalid_timeout = http.default_options(timeout=0.0)
     try
-        print(http.get(base, options).status)
+        print(http.get(base, invalid_timeout).status)
     catch error: ValueError
         print("invalid timeout")
     endtry
