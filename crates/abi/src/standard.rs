@@ -246,6 +246,8 @@ functions! {
     String.charat(text: String, index: Int) -> String => CharAt;
     String.substr(text: String, start: Int, count: Int) -> String => Substr;
     Http.default_options() -> Public(Options) => HttpOptions;
+    Http.default_options(timeout: Float) -> Public(Options) => HttpOptions;
+    Http.default_options(timeout: Float, headers: StringDict) -> Public(Options) => HttpOptions;
     Http.get(url: String) -> Public(Response) => HttpGet;
     Http.get(url: String, options: Public(Options)) -> Public(Response) => HttpGet;
     Http.delete(url: String) -> Public(Response) => HttpDelete;

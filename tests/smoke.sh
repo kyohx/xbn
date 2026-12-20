@@ -239,6 +239,7 @@ printf 'Continue smoke tests passed\n'
 . ./tests/linux-language.sh
 
 check_xbn_test "$fixtures/m9/test_integer_arithmetic.xbn"
+check_xbn_test "$fixtures/m9/test_http_options.xbn"
 TZ=UTC check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
 TZ=Asia/Tokyo check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
 

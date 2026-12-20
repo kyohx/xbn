@@ -1,0 +1,29 @@
+import http
+import test
+
+func test_http_options()
+    let defaults = http.default_options()
+    let second = http.default_options()
+    let quick = http.default_options(timeout=10.0)
+    let positional = http.default_options(10.0)
+    test.assert_equal(defaults.timeout, 30.0)
+    test.assert_equal(quick.timeout, 10.0)
+    test.assert_equal(positional.timeout, quick.timeout)
+    defaults.headers["X"] = "first"
+    quick.headers["X"] = "quick"
+    test.assert_equal(defaults.headers["X"], "first")
+    test.assert_equal(len(second.headers), 0)
+    test.assert_equal(len(positional.headers), 0)
+
+    let headers: dict[str, str] = {"X": "before"}
+    let custom = http.default_options(timeout=2.5, headers=headers)
+    let shared = http.default_options(2.5, headers)
+    test.assert_equal(custom.timeout, 2.5)
+    test.assert_equal(shared.timeout, custom.timeout)
+    headers["X"] = "after"
+    test.assert_equal(custom.headers["X"], "after")
+    shared.headers["X"] = "updated"
+    test.assert_equal(headers["X"], "updated")
+    let temporary = http.default_options(1.0, headers={"X": "literal"})
+    test.assert_equal(temporary.headers["X"], "literal")
+endfunc

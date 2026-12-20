@@ -444,7 +444,9 @@ print(json.stringify(output))
 
 `get()` と `delete()` は URL の後に `options` を渡せる。`post()`、`put()`、`patch()` の引数は URL、本文、省略可能な `options` の順。本文には `str` または `bytes` を渡す。`str` は UTF-8 に変換し、`bytes` はそのまま送信する。`options` を省略すると既定の設定を使う。リクエストのヘッダー名と値は `options.headers` に文字列で指定する。
 
-タイムアウトは `http.default_options()` が返す設定の `timeout` に、秒単位の `float` で指定する。既定値は `30.0`。たとえば `options.timeout = 10.0` と設定し、`http.get(url, options)` に渡す。タイムアウトはリクエスト全体に適用する。接続開始から本文をすべて受信するまでを計測し、リダイレクトも含める。`0` 以下や非有限の設定値には `ValueError`、時間切れには `NetworkError` を送出する。
+`http.default_options()` はタイムアウトが30.0秒で、ヘッダーが空の設定を返す。引数を渡す場合は `timeout: float`（秒）、`headers: dict[str, str]` の順に指定する。引数名を書いても順番は変わらず、ヘッダーだけは指定できない。ヘッダーを省くと呼び出しごとに新しい空の辞書を作る。辞書を渡すと `options.headers` はその辞書を共有する。設定のフィールドは作成後も変更できる。
+
+タイムアウトはリクエスト全体に適用する。接続開始から本文をすべて受信するまでを計測し、リダイレクトも含める。`0` 以下や非有限の設定値には `ValueError`、時間切れには `NetworkError` を送出する。
 
 `GET` では、応答が `301`、`302`、`303`、`307`、`308` のいずれかで `Location` があれば、最大10回、自動で追跡する。`POST`、`PUT`、`PATCH`、`DELETE` はリダイレクト応答をそのまま返す。11回目の追跡が必要な場合や、追跡先が HTTPS から HTTP に切り替わる場合は `NetworkError` を送出する。
 
@@ -457,9 +459,7 @@ HTTPS では TLS 証明書を検証する。初期版では検証を無効化す
 `headers` のキーは小文字のヘッダー名。同名のヘッダーの値は受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取得できる。`body_bytes` は本文のバイト列。`body` は有効な UTF-8 の本文ならその文字列、空の本文なら `""`、不正な UTF-8 を含む本文なら `null`。
 
 ```basic
-let options = http.default_options()
-options.headers["Content-Type"] = "application/json"
-options.timeout = 10.0
+let options = http.default_options(timeout=10.0, headers={"Content-Type": "application/json"})
 
 let response = http.post(url, json.stringify(data), options)
 ```
