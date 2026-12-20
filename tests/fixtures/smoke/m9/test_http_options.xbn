@@ -17,12 +17,12 @@ func test_http_options()
 
     let headers: dict[str, str] = {"X": "before"}
     let custom = http.default_options(timeout=2.5, headers=headers)
-    let alias = http.default_options(2.5, headers)
+    let shared = http.default_options(2.5, headers)
     test.assert_equal(custom.timeout, 2.5)
-    test.assert_equal(alias.timeout, custom.timeout)
+    test.assert_equal(shared.timeout, custom.timeout)
     headers["X"] = "after"
     test.assert_equal(custom.headers["X"], "after")
-    alias.headers["X"] = "updated"
+    shared.headers["X"] = "updated"
     test.assert_equal(headers["X"], "updated")
     let temporary = http.default_options(1.0, headers={"X": "literal"})
     test.assert_equal(temporary.headers["X"], "literal")
