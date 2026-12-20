@@ -239,6 +239,8 @@ printf 'Continue smoke tests passed\n'
 . ./tests/linux-language.sh
 
 check_xbn_test "$fixtures/m9/test_integer_arithmetic.xbn"
+TZ=UTC check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
+TZ=Asia/Tokyo check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
 
 build "$fixtures/m9/files-json.xbn"
 printf '{"value":9007199254740993}\n' > "$workdir/document.json"

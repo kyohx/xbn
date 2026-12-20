@@ -1648,6 +1648,80 @@ endfunc
 10:30 %
 ```
 
+### `datetime.parse_rfc3339`
+
+**関数名**　`parse_rfc3339`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.parse_rfc3339(text: str) -> datetime.DateTime
+```
+
+**引数**
+
+- `text` — `Z` または数値オフセット付きの RFC 3339 日時文字列。
+
+**戻り値**　入力が表す時点。元のオフセットは保持しない。
+
+**機能説明**　小数秒は9桁まで受け付ける。不正な入力には `ValueError` を送出する。[対応範囲](XBN-STANDARD-LIBRARY.md#rfc-3339-の読み書き)を参照。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.parse_rfc3339("2026-12-20T00:30:00+09:00")
+    print(datetime.format(stamp, "%Y-%m-%d %H:%M", datetime.Zone.Utc))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2026-12-19 15:30
+```
+
+### `datetime.format_rfc3339`
+
+**関数名**　`format_rfc3339`
+
+**モジュール名**　`datetime`
+
+**関数の書式**
+
+```text
+datetime.format_rfc3339(value: datetime.DateTime) -> str
+```
+
+**引数**
+
+- `value` — 書き出す時点。
+
+**戻り値**　UTC オフセット `+00:00` 付きの日時文字列。
+
+**機能説明**　元の時点のナノ秒精度を保つ。小数部がゼロなら省略する。
+
+**サンプルコード**
+
+```basic
+import datetime
+
+func main()
+    let stamp = datetime.parse_rfc3339("2026-12-20T09:00:00.125+09:00")
+    print(datetime.format_rfc3339(stamp))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2026-12-20T00:00:00.125+00:00
+```
+
 ### `datetime.days`
 
 **関数名**　`days`
