@@ -118,13 +118,48 @@ fn indexed_and_local_function_values_reject_names_only_on_the_indirect_call() {
         let bad = source.replace("fs[0](id(x=1))", &format!("{target}(x=id(x=1))"));
         let err = check(&bad).unwrap_err();
         assert_eq!(err.message, "関数値を呼び出すときは引数名を指定できません");
-        let (call, prefixes) = *err.positional_call.unwrap();
+        let Some(xb_syntax::ArgumentNameError::Indirect(example)) = err.argument_name else {
+            panic!("expected the indirect call's positional fix")
+        };
+        let (call, prefixes) = *example;
         assert_eq!(&bad[call.start..call.end], format!("{target}(x=id(x=1))"));
         assert_eq!(prefixes.len(), 1);
         let p = prefixes[0];
         assert_eq!(p.start, err.span.start);
         assert_eq!(&bad[p.start..p.end], "x=");
     }
+}
+
+#[test]
+fn overloaded_outer_calls_preserve_only_a_shared_inner_name_error() {
+    let source = "func id(x: int) -> int\nreturn x\nendfunc\n\
+                  func outer(i: int)\nendfunc\nfunc outer(b: bool)\nendfunc\n\
+                  func main()\nlet f: func(int) -> int = id\nouter(f(x=1))\nendfunc";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.span.start, source.rfind("x=1").unwrap());
+    assert_eq!(
+        error.message,
+        "関数値を呼び出すときは引数名を指定できません"
+    );
+    let Some(xb_syntax::ArgumentNameError::Indirect(example)) = error.argument_name else {
+        panic!("missing positional fix")
+    };
+    assert_eq!(&source[example.0.start..example.0.end], "f(x=1)");
+    check(&source.replace("f(x=1)", "f(1)")).unwrap();
+
+    let direct = source.replace("f(x=1)", "id(typo=1)");
+    let error = check(&direct).unwrap_err();
+    assert_eq!(error.span.start, direct.find("typo=").unwrap());
+    assert!(error.message.contains("`x`"));
+
+    // First overload fails on the first argument; only the second sees the bad name.
+    let split = source
+        .replace("i: int", "i: int, j: int")
+        .replace("b: bool", "b: bool, j: int")
+        .replace("outer(f(x=1))", "outer(true, f(x=1))");
+    let error = check(&split).unwrap_err();
+    assert_eq!(error.span.start, split.rfind("outer(true").unwrap());
+    assert!(error.message.contains("型に一致する定義がありません"));
 }
 
 #[test]

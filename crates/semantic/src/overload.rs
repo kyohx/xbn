@@ -65,6 +65,14 @@ pub(super) fn resolve<C, T>(
             .any(|(other_index, other)| other_index != *index && preferred(other, candidate))
     });
     let Some((index, _)) = best.next() else {
+        // A bad name in a nested call may have made every outer candidate fail.
+        // Keep its caret and positional fix only if all candidates agree exactly.
+        if let Some(first) = rejected.first()
+            && first.argument_name.is_some()
+            && rejected.iter().all(|other| other == first)
+        {
+            return Err(rejected.swap_remove(0));
+        }
         let details = rejected
             .iter()
             .map(|error| format!("  - {}", error.message))

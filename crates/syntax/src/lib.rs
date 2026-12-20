@@ -26,14 +26,20 @@ impl Span {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgumentNameError {
+    Mismatch,
+    /// The call span and the name prefixes to omit from its positional example.
+    Indirect(Box<(Span, Vec<Span>)>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub hint: Option<String>,
     pub related: Option<Span>,
     pub limit: Option<limits::Limit>,
-    /// A source-preserving fix for an indirect call: remove only its name prefixes.
-    pub positional_call: Option<Box<(Span, Vec<Span>)>>,
+    pub argument_name: Option<ArgumentNameError>,
 }
 
 impl Diagnostic {
@@ -44,8 +50,13 @@ impl Diagnostic {
             hint: None,
             related: None,
             limit: None,
-            positional_call: None,
+            argument_name: None,
         }
+    }
+
+    pub fn with_argument_name_error(mut self, error: ArgumentNameError) -> Self {
+        self.argument_name = Some(error);
+        self
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -59,7 +70,10 @@ impl Diagnostic {
     }
 
     pub fn in_context(mut self, context: impl std::fmt::Display) -> Self {
-        self.message = format!("{context}: {}", self.message);
+        // An outer call does not own a nested argument-name error or its correction.
+        if self.argument_name.is_none() {
+            self.message = format!("{context}: {}", self.message);
+        }
         self
     }
 }

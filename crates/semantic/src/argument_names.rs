@@ -1,5 +1,6 @@
 //! Argument names check a positional call. They never reorder values or affect overload selection.
 use super::*;
+use xb_syntax::ArgumentNameError;
 
 pub(super) fn check(
     actual: &CallArguments,
@@ -24,6 +25,7 @@ pub(super) fn check_positions<'a>(
                 name.span,
                 format!("{} 番目の引数には名前を指定できません", index + 1),
             )
+            .with_argument_name_error(ArgumentNameError::Mismatch)
             .with_hint("引数名を外し、位置順に値を渡してください"));
         };
         if name.text == expected {
@@ -44,14 +46,16 @@ pub(super) fn check_positions<'a>(
         } else {
             format!("この位置には `{expected}=` を指定するか、引数名を省いてください")
         };
-        return Err(Diagnostic::new(name.span, message).with_hint(hint));
+        return Err(Diagnostic::new(name.span, message)
+            .with_argument_name_error(ArgumentNameError::Mismatch)
+            .with_hint(hint));
     }
     Ok(())
 }
 
 pub(super) fn require_positional(actual: &CallArguments, span: Span) -> Result<(), Diagnostic> {
     if let Some(first) = actual.names.first() {
-        let mut error = Diagnostic::new(
+        let error = Diagnostic::new(
             first.name.span,
             "関数値を呼び出すときは引数名を指定できません".into(),
         )
@@ -64,8 +68,9 @@ pub(super) fn require_positional(actual: &CallArguments, span: Span) -> Result<(
                 end: n.equal.end,
             })
             .collect();
-        error.positional_call = Some(Box::new((span, prefixes)));
-        return Err(error);
+        return Err(
+            error.with_argument_name_error(ArgumentNameError::Indirect(Box::new((span, prefixes))))
+        );
     }
     Ok(())
 }

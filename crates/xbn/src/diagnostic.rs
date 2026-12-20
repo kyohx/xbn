@@ -26,7 +26,7 @@ pub(crate) fn render(path: &Path, source: &str, error: &Diagnostic) -> String {
     if let Some(hint) = &error.hint {
         write!(output, "\nヒント: {hint}").unwrap();
     }
-    if let Some(example) = &error.positional_call {
+    if let Some(xb_syntax::ArgumentNameError::Indirect(example)) = &error.argument_name {
         let (call, prefixes) = example.as_ref();
         let mut start = call.start;
         output.push_str("。例: `");
