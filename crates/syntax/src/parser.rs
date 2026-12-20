@@ -1,8 +1,9 @@
 use crate::lexer::{Kind, Token, lex, lex_with_nesting};
 use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
-    BinaryOp, Case, Catch, Comparison, Declaration, Diagnostic, Expr, ExprKind, Function, IfBranch,
-    InterpolationPart, Item, Name, Parameter, Program, Span, Stmt, StmtKind, Type, UnaryOp,
+    ArgumentName, BinaryOp, CallArguments, Case, Catch, Comparison, Declaration, Diagnostic, Expr,
+    ExprKind, Function, IfBranch, InterpolationPart, Item, Name, Parameter, Program, Span, Stmt,
+    StmtKind, Type, UnaryOp,
 };
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
@@ -263,6 +264,31 @@ impl Parser<'_> {
         }
     }
 
+    fn call_arguments(
+        &mut self,
+        mut value: impl FnMut(&mut Self) -> Result<Expr, Diagnostic>,
+    ) -> Result<CallArguments, Diagnostic> {
+        let mut names = Vec::new();
+        let mut index = 0;
+        let values = self.parenthesized_list(|parser| {
+            // Only the top level of an actual argument accepts a name prefix.
+            // A few standard parameters (e.g. net.tcp_read's stream) are type keywords.
+            if parser
+                .tokens
+                .get(parser.cursor + 1)
+                .is_some_and(|token| token.kind == Kind::Equal)
+                && matches!(parser.current().kind, Kind::Ident | Kind::Stream)
+            {
+                let name = parser.member_name()?;
+                let equal = parser.expect(Kind::Equal, "`=`")?.span;
+                names.push(ArgumentName { index, name, equal });
+            }
+            index += 1;
+            value(parser)
+        })?;
+        Ok(CallArguments { values, names })
+    }
+
     fn parenthesized_list<T>(
         &mut self,
         mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
@@ -503,7 +529,7 @@ impl Parser<'_> {
             }
             Kind::Print => {
                 self.cursor += 1;
-                StmtKind::Print(self.parenthesized_list(|parser| parser.expression(0))?)
+                StmtKind::Print(self.call_arguments(|parser| parser.expression(0))?)
             }
             Kind::If => {
                 let mut branches = Vec::new();
@@ -662,7 +688,7 @@ impl Parser<'_> {
             }
             let kind = if self.current().kind == Kind::LeftParen {
                 let args =
-                    self.parenthesized_list(|parser| parser.child(|parser| parser.expression(0)))?;
+                    self.call_arguments(|parser| parser.child(|parser| parser.expression(0)))?;
                 ExprKind::Call {
                     target: Box::new(lhs),
                     args,
@@ -1434,7 +1460,7 @@ mod tests {
         let StmtKind::Print(args) = &main_body(&program)[0].kind else {
             panic!("expected print")
         };
-        let ExprKind::Binary(BinaryOp::Add, lhs, rhs) = &args[0].kind else {
+        let ExprKind::Binary(BinaryOp::Add, lhs, rhs) = &args.values[0].kind else {
             panic!("expected addition")
         };
         assert!(matches!(lhs.kind, ExprKind::Binary(BinaryOp::Add, ..)));

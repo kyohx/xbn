@@ -32,6 +32,8 @@ pub struct Diagnostic {
     pub hint: Option<String>,
     pub related: Option<Span>,
     pub limit: Option<limits::Limit>,
+    /// A source-preserving fix for an indirect call: remove only its name prefixes.
+    pub positional_call: Option<Box<(Span, Vec<Span>)>>,
 }
 
 impl Diagnostic {
@@ -42,6 +44,7 @@ impl Diagnostic {
             hint: None,
             related: None,
             limit: None,
+            positional_call: None,
         }
     }
 
@@ -155,7 +158,7 @@ pub enum StmtKind {
         value: Expr,
         operator: Option<BinaryOp>,
     },
-    Print(Vec<Expr>),
+    Print(CallArguments),
     If {
         branches: Vec<IfBranch>,
         else_body: Vec<Stmt>,
@@ -347,6 +350,20 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallArguments {
+    pub values: Vec<Expr>,
+    /// Position and source spelling of explicit names only; empty for positional calls.
+    pub names: Vec<ArgumentName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgumentName {
+    pub index: usize,
+    pub name: Name,
+    pub equal: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
     Float(u64),
@@ -369,7 +386,7 @@ pub enum ExprKind {
     },
     Call {
         target: Box<Expr>,
-        args: Vec<Expr>,
+        args: CallArguments,
     },
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),

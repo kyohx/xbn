@@ -37,6 +37,9 @@ func main()
     print(55)
     print(first_case(1))
     print(first_case(2))
+    print(shared.sum(a=mark(n=2), b=mark(3)))
+    print(pick(b=true))
+    print(pick(n=7))
 endfunc
 
 func add(a: int, b: int) -> int

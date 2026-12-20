@@ -18,6 +18,116 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 }
 
 #[test]
+fn explicit_argument_names_check_the_resolved_declaration() {
+    let declarations = "func show(text: str, newline: bool = true)\nendfunc\n\
+                        func pick(number: int)\nendfunc\nfunc pick(flag: bool)\nendfunc\n";
+    let compile = |call: &str| {
+        let source = format!("{declarations}func main()\n{call}\nendfunc");
+        let result = check(&source);
+        (source, result)
+    };
+    for call in [
+        r#"show("ok", newline=false)"#,
+        r#"show(text="ok", false)"#,
+        r#"show(text="ok")"#,
+        "pick(number=1)",
+        "pick(flag=true)",
+    ] {
+        compile(call).1.unwrap();
+    }
+    for (call, wrong, expected, hint) in [
+        (r#"show("ok", newlin=false)"#, "newlin", "newline", "省いて"),
+        (
+            r#"show(newline=false, text="ok")"#,
+            "newline",
+            "text",
+            "2 番目",
+        ),
+        ("show(newline=false)", "newline", "text", "順番"),
+        ("pick(number=true)", "number", "flag", "省いて"),
+    ] {
+        let (src, result) = compile(call);
+        let err = result.unwrap_err();
+        assert_eq!(&src[err.span.start..err.span.end], wrong);
+        assert!(err.message.contains(&format!("`{expected}`")), "{err:?}");
+        assert!(err.hint.unwrap().contains(hint));
+    }
+    let err = compile(r#"pick(number="foo")"#).1.unwrap_err();
+    assert!(
+        err.message.contains("型に一致する定義がありません"),
+        "{err:?}"
+    );
+    let err = check(
+        "func f(a:int,b:float)\nendfunc\nfunc f(x:float,y:int)\nendfunc\n\
+                     func main()\nf(a=1,b=1)\nendfunc",
+    )
+    .unwrap_err();
+    assert!(err.message.contains("曖昧"), "{err:?}");
+}
+
+#[test]
+fn named_calls_cover_standard_special_generic_and_struct_signatures() {
+    let source = r#"import json
+import string
+import net
+import test
+struct Box[T]
+value: T
+endstruct
+func identity[T](value: T) -> T
+return value
+endfunc
+func read(s: net.TcpStream)
+let data = net.tcp_read(stream=s, count=4)
+endfunc
+func main()
+let box = Box[int](value=identity[int](value=2))
+let text = format(pattern="{}{}", value=box.value, value=identity(value=3))
+let obj = json.object()
+json.set(target=obj, key="n", value=json.number(value=2))
+let arr = json.parse(text="[0]")
+json.set(target=arr, index=0, value=json.number(value=3))
+let items = json.decode[int[]](text="[1,2]")
+let encoded = json.encode(value=items)
+let d: dict[str,int] = {"x":1}
+let s: set[int] = {1}
+test.assert(condition=contains(target=d, key="x"))
+test.assert_equal(actual=contains(target=s,value=1), expected=true)
+print(value=string.substr(text=text,start=0,count=1), value=int(value="3"))
+endfunc"#;
+    check(source).unwrap();
+    for (before, after, expected) in [
+        ("key=\"n\"", "index=\"n\"", "key"),
+        ("index=0", "key=0", "index"),
+        ("target=s,value=1", "target=s,key=1", "value"),
+        ("text=text,start=0", "start=0,text=text", "text"),
+        ("value=box.value", "typo=box.value", "value"),
+    ] {
+        let err = check(&source.replace(before, after)).unwrap_err();
+        assert!(err.message.contains(&format!("`{expected}`")), "{err:?}");
+    }
+}
+
+#[test]
+fn indexed_and_local_function_values_reject_names_only_on_the_indirect_call() {
+    let source = "func id(x: int) -> int\nreturn x\nendfunc\nfunc main()\n\
+                  let f: func(int) -> int = id\nlet fs = [f]\n\
+                  print(fs[0](id(x=1)))\nendfunc";
+    check(source).unwrap();
+    for target in ["f", "fs[0]"] {
+        let bad = source.replace("fs[0](id(x=1))", &format!("{target}(x=id(x=1))"));
+        let err = check(&bad).unwrap_err();
+        assert_eq!(err.message, "関数値を呼び出すときは引数名を指定できません");
+        let (call, prefixes) = *err.positional_call.unwrap();
+        assert_eq!(&bad[call.start..call.end], format!("{target}(x=id(x=1))"));
+        assert_eq!(prefixes.len(), 1);
+        let p = prefixes[0];
+        assert_eq!(p.start, err.span.start);
+        assert_eq!(&bad[p.start..p.end], "x=");
+    }
+}
+
+#[test]
 fn regex_patterns_preserve_argument_diagnostics() {
     for call in [
         r#"regex.is_match(42, "abc")"#,

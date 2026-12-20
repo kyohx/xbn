@@ -346,10 +346,11 @@ impl Analyzer<'_, '_> {
     pub(super) fn collection_builtin(
         &self,
         name: &Name,
-        args: &[Expr],
+        actual: &CallArguments,
         span: Span,
         expected: Option<&Type>,
     ) -> Result<Option<HirExpr>, Diagnostic> {
+        let args = actual.values.as_slice();
         let wrong_arity = || {
             let expected = match name.text.as_str() {
                 "array" => "2 個以上",
@@ -463,6 +464,16 @@ impl Analyzer<'_, '_> {
                     return Err(wrong_arity());
                 };
                 let target = self.expression(target, false, None)?;
+                if name.text == "contains" {
+                    let second = match &target.ty {
+                        Type::Dict(..) => Some("key"),
+                        Type::Set(_) => Some("value"),
+                        _ => None,
+                    };
+                    if let Some(second) = second {
+                        argument_names::check(actual, &["target", second], None)?;
+                    }
+                }
                 match (&target.ty, name.text.as_str(), tail) {
                     (Type::Dict(key, value), "get", [expr]) => {
                         let key = self.typed(expr, key.as_ref().clone())?;
@@ -635,7 +646,7 @@ pub(super) fn can_track_shapes(statement: &Stmt) -> bool {
     match &statement.kind {
         StmtKind::Declare(decl) => no_calls(&decl.value),
         StmtKind::Assign { target, value, .. } => no_calls(target) && no_calls(value),
-        StmtKind::Print(values) => values.iter().all(no_calls),
+        StmtKind::Print(args) => args.values.iter().all(no_calls),
         StmtKind::Return(value) => value.as_ref().is_none_or(no_calls),
         _ => false,
     }

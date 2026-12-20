@@ -26,6 +26,17 @@ pub(crate) fn render(path: &Path, source: &str, error: &Diagnostic) -> String {
     if let Some(hint) = &error.hint {
         write!(output, "\nヒント: {hint}").unwrap();
     }
+    if let Some(example) = &error.positional_call {
+        let (call, prefixes) = example.as_ref();
+        let mut start = call.start;
+        output.push_str("。例: `");
+        for prefix in prefixes {
+            output.push_str(&source[start..prefix.start]);
+            start = prefix.end;
+        }
+        output.push_str(&source[start..call.end]);
+        output.push('`');
+    }
     output
 }
 
