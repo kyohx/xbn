@@ -3,7 +3,7 @@
 [![Linux CI](https://github.com/kyohx/xbn/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kyohx/xbn/actions/workflows/ci.yml)
 [![macOS CI](https://github.com/kyohx/xbn/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/kyohx/xbn/actions/workflows/macos.yml)
 [![Windows CI](https://github.com/kyohx/xbn/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/kyohx/xbn/actions/workflows/windows.yml)
-[![Version](https://img.shields.io/github/v/release/kyohx/xbn?label=version&color=87ceeb)](https://github.com/kyohx/xbn/releases/latest)
+[![Version](https://img.shields.io/github/v/release/kyohx/xbn?label=version&color=2563eb)](https://github.com/kyohx/xbn/releases/latest)
 
 XBN は、[X-BASIC](https://ja.wikipedia.org/wiki/X-BASIC) からインスパイアされた、プログラミング初心者向けの静的型付けのコンパイル型プログラミング言語です。
 他のプログラミング言語からも様々な機能を取り入れていて、 XBN を一言で表現するなら、Pythonの手軽さ、TypeScriptの型安全性、Goの開発体験を備えたモダンBASIC になります。
