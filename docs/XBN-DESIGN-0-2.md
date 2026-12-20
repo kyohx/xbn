@@ -199,17 +199,17 @@ endfunc
 プロパティには暗黙の受け手 `self` だけがあり、明示引数は宣言できない。戻り値型を `-> T` で明示し、正常終了するすべての経路で値を返す。引数を宣言した場合、戻り値型を省略した場合、値を返さずに正常終了できる場合はコンパイルエラーとする。`a.名前` への代入もコンパイルエラーとする。
 
 ```basic
-pub struct Product
+struct Product
     private _price: int
 
-    pub static func new(price: int) -> Product
+    static func new(price: int) -> Product
         if price < 0 then
             throw ValueError("価格は0以上で指定してください")
         endif
         return Product(price)
     endfunc
 
-    pub property func price() -> int
+    property func price() -> int
         return self._price
     endfunc
 endstruct
