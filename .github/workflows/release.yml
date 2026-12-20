@@ -103,9 +103,27 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  macos:
+    needs: version
+    uses: ./.github/workflows/macos.yml
+    with:
+      cache-read-only: true
+    permissions:
+      contents: read
+      actions: write
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows.yml
+    with:
+      cache-read-only: true
+    permissions:
+      contents: read
+      actions: write
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -123,3 +141,56 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-linux-release.sh "$RUNNER_TEMP/xbn-release"
+
+  rollback:
+    name: Delete tag after release failure
+    needs: [version, build, macos, windows, publish]
+    if: github.event.deleted == false && failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the failed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSHED_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          : "${PUSHED_SHA:?missing pushed SHA}"
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'Unexpected release ref: %s\n' "$GITHUB_REF" >&2
+            exit 1
+          fi
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+          refs=$(git "${auth[@]}" ls-remote "$remote" "$GITHUB_REF" "$GITHUB_REF^{}")
+          tag_oid=$(awk -v ref="$GITHUB_REF" '$2 == ref {print $1}' <<< "$refs")
+          peeled_oid=$(awk -v ref="$GITHUB_REF^{}" '$2 == ref {print $1}' <<< "$refs")
+          if [[ -z "$tag_oid" ]]; then
+            printf 'Tag %s has already been deleted.\n' "$GITHUB_REF_NAME"
+            exit 0
+          fi
+          if [[ "$tag_oid" != "$PUSHED_SHA" && "$peeled_oid" != "$PUSHED_SHA" ]]; then
+            printf 'Tag %s no longer points to the failed release.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+          # A lease protects the tag OID, not a release published just before the push.
+          if ! immutable=$(gh api "repos/$GITHUB_REPOSITORY/immutable-releases" --jq '.enabled == true') ||
+             [[ "$immutable" != true ]]; then
+            printf '::warning::Release immutability is disabled or could not be verified. Tag %s was kept for manual review.\n' "$GITHUB_REF_NAME"
+            exit 0
+          fi
+
+          # Immutability is not retroactive. Keep any existing release, even a draft.
+          release_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$release_tags"; then
+            printf 'Tag %s has an existing release or draft. Keeping the tag.\n' "$GITHUB_REF_NAME"
+            exit 0
+          fi
+
+          # No checkout is needed, even if the initial checkout failed.
+          git init --bare "$RUNNER_TEMP/xbn-tag-rollback"
+          git -C "$RUNNER_TEMP/xbn-tag-rollback" "${auth[@]}" push \
+            --force-with-lease="$GITHUB_REF:$tag_oid" "$remote" ":$GITHUB_REF"

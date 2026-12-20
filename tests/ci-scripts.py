@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -613,7 +614,8 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.assertIn("SCCACHE_CACHE_SIZE: 1G", source)
                 self.assertRegex(source, r"(?m)^      SCCACHE_VERSION: v\S+$")
                 self.assertIn("version: ${{ env.SCCACHE_VERSION }}", source)
-                self.assertIn("CACHE_WRITE: ${{ inputs.restore-cache }}", source)
+                self.assertRegex(source, r"workflow_call:\n    inputs:\n      cache-read-only:\n        type: boolean\n        default: false")
+                self.assertIn("CACHE_WRITE: ${{ inputs.restore-cache && !inputs.cache-read-only }}", source)
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]
                 saves = [s for s in steps if "uses: actions/cache/save@" in s]
@@ -632,6 +634,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn("outputs.cache-hit != 'true'", step)
                 maintenance = next(s for s in steps if "ci-cache.py maintain" in s)
                 self.assertIn(f"maintain --os {system}", maintenance)
+                self.assertIn("if: always() && !inputs.cache-read-only", maintenance)
                 for token in ("CACHE_WRITE", "VERIFICATION_STATUS", "success", "--write", "--protected", "RUST_KEY", "SMOKE_KEY"):
                     self.assertIn(token, maintenance)
                 for operation in ("ci-cache.py maintain", "ci-cache.py measure", "ci-cache.py summary"):
@@ -660,7 +663,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn('tests/macos-standalone.sh "$XBN_STANDALONE_TARGET_DIR/standalone/xbn"', verify)
                 else:
                     mingw = next(s for s in steps if "uses: msys2/setup-msys2@" in s)
-                    self.assertIn("cache: ${{ inputs.restore-cache }}", mingw)
+                    self.assertIn("cache: ${{ env.CACHE_WRITE }}", mingw)
                     self.assertIn('--target-dir "$env:XBN_SMOKE_TARGET_DIR"', verify)
                     self.assertIn("--features xb-runtime/track-allocations", verify)
                     self.assertIn('$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe', verify)
@@ -688,6 +691,150 @@ class NativeWorkflowTest(unittest.TestCase):
             if "ci-cache.py maintain" in step:
                 self.assertIn('[ "$CACHE_WRITE" = true ]', step)
                 self.assertIn("= success", step)
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def test_release_waits_for_all_platforms_and_rolls_back_on_failure(self):
+        source = (ROOT / ".github/workflows/release.yml").read_text()
+        for system in ("macos", "windows"):
+            with self.subTest(system=system):
+                native = (ROOT / f".github/workflows/{system}.yml").read_text()
+                self.assertIn("  workflow_call:\n    inputs:", native)
+                job = source.split(f"  {system}:\n", 1)[1].split("\n\n", 1)[0]
+                self.assertIn("needs: version", job)
+                self.assertIn(f"uses: ./.github/workflows/{system}.yml", job)
+                self.assertIn("    with:\n      cache-read-only: true", job)
+                self.assertIn("actions: write", job)
+        publish = source.split("  publish:\n", 1)[1].split("  rollback:\n", 1)[0]
+        self.assertIn("needs: [build, macos, windows]", publish)
+        rollback = source.split("  rollback:\n", 1)[1]
+        self.assertIn("needs: [version, build, macos, windows, publish]", rollback)
+        self.assertIn("if: github.event.deleted == false && failure()", rollback)
+        self.assertIn("contents: write", rollback)
+
+
+class ReleaseRollbackTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="xbn-release-rollback-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.repo = self.root / "source"
+        self.remote = self.root / "owner" / "repo.git"
+        self.remote.parent.mkdir()
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_TERMINAL_PROMPT="0")
+        self.git("init", "--bare", "-q", str(self.remote))
+        self.git("init", "-q", str(self.repo))
+        self.git("-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "-qm", "release")
+        self.commit = self.git("-C", str(self.repo), "rev-parse", "HEAD")
+        self.ref = "refs/tags/v0.1.2"
+        self.git("-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "tag", "-a", "v0.1.2", "-m", "release")
+        self.git("-C", str(self.repo), "tag", "v0.1.3")
+        self.git("-C", str(self.repo), "push", str(self.remote), self.ref, "refs/tags/v0.1.3")
+        self.tag_oid = self.remote_oid(self.ref)
+        source = (ROOT / ".github/workflows/release.yml").read_text()
+        self.script = textwrap.dedent(source.split("  rollback:\n", 1)[1].split("        run: |\n", 1)[1])
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text("#!/bin/sh\nset -eu\n"
+                      'test "$1" = api\n'
+                      'if [ "$2" = "repos/$GITHUB_REPOSITORY/immutable-releases" ]; then\n'
+                      '  test "$3" = --jq && test "$4" = ".enabled == true" || exit 2\n'
+                      '  test "$POLICY_FAILURE" = 0\n'
+                      '  printf "%s\\n" "$IMMUTABLE"\n'
+                      '  exit 0\n'
+                      'fi\n'
+                      'test "$2" = --paginate && test "$3" = "repos/$GITHUB_REPOSITORY/releases?per_page=100" || exit 2\n'
+                      'test "$4" = --jq && test "$5" = ".[].tag_name" || exit 2\n'
+                      'if [ -n "$REPLACEMENT_OID" ]; then\n'
+                      '  git --git-dir="$REMOTE_DIR" update-ref "$GITHUB_REF" "$REPLACEMENT_OID"\n'
+                      'fi\n'
+                      'test "$API_FAILURE" = 0\n'
+                      'printf "%s\\n" "$RELEASE_TAGS"\n')
+        gh.chmod(0o755)
+        self.env.update(PATH=f"{bin_dir}:{self.env['PATH']}",
+                        GITHUB_SERVER_URL=self.root.as_uri(), GITHUB_REPOSITORY="owner/repo",
+                        GITHUB_REF=self.ref, GITHUB_REF_NAME="v0.1.2", PUSHED_SHA=self.tag_oid,
+                        RUNNER_TEMP=str(self.root), REMOTE_DIR=str(self.remote),
+                        REPLACEMENT_OID="", POLICY_FAILURE="0", IMMUTABLE="true", API_FAILURE="0", RELEASE_TAGS="")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], env=self.env, check=True, text=True,
+                              capture_output=True).stdout.strip()
+
+    def remote_oid(self, ref):
+        refs = self.git("ls-remote", "--refs", str(self.remote), ref)
+        return refs.split()[0] if refs else None
+
+    def rollback(self, **overrides):
+        return subprocess.run(["bash", "-c", self.script], env=dict(self.env, **overrides),
+                              cwd=self.root, text=True, capture_output=True)
+
+    def test_deletes_failed_annotated_tag_for_raw_or_peeled_oid(self):
+        for oid in (self.tag_oid, self.commit):
+            with self.subTest(oid=oid):
+                result = self.rollback(PUSHED_SHA=oid)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(self.remote_oid(self.ref))
+                self.assertEqual(self.remote_oid("refs/tags/v0.1.3"), self.commit)
+                self.git("-C", str(self.repo), "push", str(self.remote), self.ref)
+
+    def test_deletes_failed_lightweight_tag(self):
+        ref = "refs/tags/v0.1.3"
+        result = self.rollback(GITHUB_REF=ref, GITHUB_REF_NAME="v0.1.3", PUSHED_SHA=self.commit)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.remote_oid(ref))
+        self.assertEqual(self.remote_oid(self.ref), self.tag_oid)
+
+    def test_already_deleted_tag_is_success(self):
+        self.git("-C", str(self.repo), "push", str(self.remote), f":{self.ref}")
+        result = self.rollback()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.remote_oid(self.ref))
+
+    def test_unconfirmed_immutability_keeps_unpublished_tag(self):
+        for args in ({"IMMUTABLE": "false"}, {"IMMUTABLE": ""}, {"POLICY_FAILURE": "1"}):
+            with self.subTest(args=args):
+                result = self.rollback(**args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("kept for manual review", result.stdout)
+                self.assertEqual(self.remote_oid(self.ref), self.tag_oid)
+
+    def test_existing_release_or_draft_keeps_tag(self):
+        result = self.rollback(RELEASE_TAGS="v0.1.1\nv0.1.2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_oid(self.ref), self.tag_oid)
+
+    def test_changed_tag_kept(self):
+        self.git("--git-dir", str(self.remote), "update-ref", self.ref, self.commit)
+        result = self.rollback()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_oid(self.ref), self.commit)
+
+    def test_tag_changed_after_lookup_is_protected_by_lease(self):
+        result = self.rollback(REPLACEMENT_OID=self.commit)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_oid(self.ref), self.commit)
+
+    def test_release_list_failure_keeps_tag(self):
+        result = self.rollback(API_FAILURE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_oid(self.ref), self.tag_oid)
+
+    def test_missing_pushed_sha_keeps_lightweight_tag(self):
+        ref = "refs/tags/v0.1.3"
+        result = self.rollback(GITHUB_REF=ref, GITHUB_REF_NAME="v0.1.3", PUSHED_SHA="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.remote_oid(ref), self.commit)
+
+    def test_non_release_ref_is_rejected(self):
+        result = self.rollback(GITHUB_REF="refs/heads/main", GITHUB_REF_NAME="main")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected release ref", result.stderr)
+        self.assertEqual(self.remote_oid(self.ref), self.tag_oid)
 
 
 class CiScriptsTest(unittest.TestCase):
