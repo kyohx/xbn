@@ -191,9 +191,12 @@ git push origin refs/tags/v0.2.0
 
 ### 失敗した実行を再実行する
 
-リリースワークフローのジョブが失敗すると、対象のリモートタグを削除します。公開済みのリリースのタグや、別のコミットを指すようになったタグは保護します。ロールバックの成否は `Delete tag after release failure` のログで確認できます。
+失敗したタグの扱いは `Delete tag after release failure` のログで確認します。
 
-一時的な失敗から復旧したら、タグを再度 push してリリースワークフローを起動します。アップロード途中の下書きが残っていれば、同じコミットの実行がその下書きを再利用し、添付ファイルを入れ直します。
+- [不変リリース](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)が有効で、タグの参照先に変更がなく、同じタグのリリースや下書きもない場合に限り、自動削除します。
+- 設定が無効な場合や、ワークフローのトークンで設定を確認できない場合は、タグを残します。[設定の確認](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)には管理設定の読み取り権限が必要です。自動削除のために権限を追加する必要はありません。
+
+一時的な失敗でタグが残っていれば、公開状態と参照先を確認してから、GitHub Actions で元の実行を再実行します。タグが自動削除された場合は、同じタグを再度 push します。同じコミットで作成した下書きは再利用できます。
 
 タグと Cargo のバージョンが不一致の場合やソースの修正が必要な場合は、修正をコミットして新しいバージョンタグを作成します。
 

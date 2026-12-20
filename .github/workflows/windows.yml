@@ -14,6 +14,9 @@ on:
         default: true
   workflow_call:
     inputs:
+      cache-read-only:
+        type: boolean
+        default: false
       restore-cache:
         type: boolean
         default: true
@@ -33,7 +36,7 @@ jobs:
       actions: write
     timeout-minutes: 30
     env:
-      CACHE_WRITE: ${{ inputs.restore-cache }}
+      CACHE_WRITE: ${{ inputs.restore-cache && !inputs.cache-read-only }}
       STANDALONE_CACHE_ENABLED: ${{ inputs.restore-cache && inputs.standalone-cache }}
       CARGO_INCREMENTAL: '0'
       RUSTC_WRAPPER: sccache
@@ -55,7 +58,8 @@ jobs:
         with:
           msystem: UCRT64
           install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lld
-          cache: ${{ inputs.restore-cache }}
+          # setup-msys2 has no restore-only mode.
+          cache: ${{ env.CACHE_WRITE }}
       - name: Identify compatible caches
         id: cache-identity
         env:
@@ -167,7 +171,7 @@ jobs:
             ${{ env.XBN_STANDALONE_TARGET_DIR }}/standalone-inputs
           key: ${{ steps.cache-identity.outputs.standalone-key }}
       - name: Record cache inventory and retain useful generations
-        if: always()
+        if: always() && !inputs.cache-read-only
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

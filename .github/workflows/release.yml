@@ -106,6 +106,8 @@ jobs:
   macos:
     needs: version
     uses: ./.github/workflows/macos.yml
+    with:
+      cache-read-only: true
     permissions:
       contents: read
       actions: write
@@ -113,6 +115,8 @@ jobs:
   windows:
     needs: version
     uses: ./.github/workflows/windows.yml
+    with:
+      cache-read-only: true
     permissions:
       contents: read
       actions: write
@@ -172,11 +176,17 @@ jobs:
             exit 1
           fi
 
-          # A retry or an interrupted publish must not remove a published release's tag.
-          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | select(.draft == false) | .tag_name')
-          if grep -Fxq "$GITHUB_REF_NAME" <<< "$published_tags"; then
-            printf 'Release %s is already published.\n' "$GITHUB_REF_NAME"
+          # A lease protects the tag OID, not a release published just before the push.
+          if ! immutable=$(gh api "repos/$GITHUB_REPOSITORY/immutable-releases" --jq '.enabled == true') ||
+             [[ "$immutable" != true ]]; then
+            printf '::warning::Release immutability is disabled or could not be verified. Tag %s was kept for manual review.\n' "$GITHUB_REF_NAME"
+            exit 0
+          fi
+
+          # Immutability is not retroactive. Keep any existing release, even a draft.
+          release_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$release_tags"; then
+            printf 'Tag %s has an existing release or draft. Keeping the tag.\n' "$GITHUB_REF_NAME"
             exit 0
           fi
 
