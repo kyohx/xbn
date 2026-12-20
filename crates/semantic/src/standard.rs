@@ -40,18 +40,21 @@ impl Analyzer<'_, '_> {
         &self,
         module: Module,
         name: &Name,
-        args: &[Expr],
+        actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
+        let args = actual.values.as_slice();
         let mut entries = module.functions(&name.text).peekable();
         if entries.peek().is_none() {
             return Err(unknown(name));
         }
         let entries: Vec<_> = entries.collect();
-        if !entries
+        let mut eligible = entries
             .iter()
-            .any(|entry| entry.parameters.len() == args.len())
-        {
+            .copied()
+            .filter(|entry| entry.parameters.len() == args.len())
+            .peekable();
+        let Some(first) = eligible.next() else {
             return Err(argument_count(
                 span,
                 &format!("{}.{}", module.name(), name.text),
@@ -60,10 +63,13 @@ impl Analyzer<'_, '_> {
                     .iter()
                     .map(|entry| (entry.parameters.len(), entry.parameters.len())),
             ));
+        };
+        if !actual.names.is_empty() && eligible.peek().is_none() {
+            argument_names::check(actual, first.parameter_names, None)?;
         }
         // Both regex overloads have the same operation and result. Check the
         // pattern once and preserve the original argument diagnostics.
-        let entry = entries[0];
+        let entry = first;
         if matches!(
             entry.operation,
             Operation::RegexIsMatch | Operation::RegexFind
@@ -83,6 +89,15 @@ impl Analyzer<'_, '_> {
                 }
                 values.push(value);
             }
+            // The pattern type now identifies the signature. Never replace a type
+            // error with a name error for an overload that would not be selected.
+            if !actual.names.is_empty() {
+                let selected = std::iter::once(first)
+                    .chain(eligible)
+                    .find(|candidate| language_type(candidate.parameters[0]) == values[0].ty)
+                    .expect("regex overload for the checked pattern type");
+                argument_names::check(actual, selected.parameter_names, None)?;
+            }
             return Ok(collections::builtin(
                 entry.operation,
                 values,
@@ -91,9 +106,7 @@ impl Analyzer<'_, '_> {
             ));
         }
         let resolved = overload::resolve(
-            entries
-                .into_iter()
-                .filter(|entry| entry.parameters.len() == args.len()),
+            std::iter::once(first).chain(eligible),
             |entry| {
                 let parameters = entry.parameters.iter().copied().map(language_type);
                 Ok(overload::Match {
@@ -117,6 +130,7 @@ impl Analyzer<'_, '_> {
             },
             span,
         )?;
+        argument_names::check(actual, resolved.candidate.parameter_names, None)?;
         Ok(collections::builtin(
             resolved.candidate.operation,
             resolved.arguments.values,

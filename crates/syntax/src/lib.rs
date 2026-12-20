@@ -26,12 +26,20 @@ impl Span {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgumentNameError {
+    Mismatch,
+    /// The call span and the name prefixes to omit from its positional example.
+    Indirect(Box<(Span, Vec<Span>)>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
     pub hint: Option<String>,
     pub related: Option<Span>,
     pub limit: Option<limits::Limit>,
+    pub argument_name: Option<ArgumentNameError>,
 }
 
 impl Diagnostic {
@@ -42,7 +50,13 @@ impl Diagnostic {
             hint: None,
             related: None,
             limit: None,
+            argument_name: None,
         }
+    }
+
+    pub fn with_argument_name_error(mut self, error: ArgumentNameError) -> Self {
+        self.argument_name = Some(error);
+        self
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -56,7 +70,10 @@ impl Diagnostic {
     }
 
     pub fn in_context(mut self, context: impl std::fmt::Display) -> Self {
-        self.message = format!("{context}: {}", self.message);
+        // An outer call does not own a nested argument-name error or its correction.
+        if self.argument_name.is_none() {
+            self.message = format!("{context}: {}", self.message);
+        }
         self
     }
 }
@@ -155,7 +172,7 @@ pub enum StmtKind {
         value: Expr,
         operator: Option<BinaryOp>,
     },
-    Print(Vec<Expr>),
+    Print(CallArguments),
     If {
         branches: Vec<IfBranch>,
         else_body: Vec<Stmt>,
@@ -347,6 +364,20 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallArguments {
+    pub values: Vec<Expr>,
+    /// Position and source spelling of explicit names only; empty for positional calls.
+    pub names: Vec<ArgumentName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgumentName {
+    pub index: usize,
+    pub name: Name,
+    pub equal: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExprKind {
     Int(i64),
     Float(u64),
@@ -369,7 +400,7 @@ pub enum ExprKind {
     },
     Call {
         target: Box<Expr>,
-        args: Vec<Expr>,
+        args: CallArguments,
     },
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),

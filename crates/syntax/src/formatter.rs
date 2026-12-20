@@ -36,6 +36,8 @@ struct Formatter {
     line_start: bool,
     previous: Option<Kind>,
     previous_prefix: bool,
+    argument_start: bool,
+    after_argument_equal: bool,
     after_comment: bool,
 }
 
@@ -70,6 +72,7 @@ impl Formatter {
         let prefix = matches!(kind, Kind::Plus | Kind::Minus | Kind::BitNot)
             && !self.previous.is_some_and(ends_expression);
 
+        let argument_equal = kind == Kind::Equal && self.argument_start;
         if self.line_start {
             let depth = if self.statement_start {
                 self.block_depth
@@ -81,9 +84,11 @@ impl Formatter {
             }
         } else if comment
             || self.after_comment
-            || self
-                .previous
-                .is_some_and(|previous| needs_space(previous, kind, self.previous_prefix))
+            || (!argument_equal
+                && !self.after_argument_equal
+                && self
+                    .previous
+                    .is_some_and(|previous| needs_space(previous, kind, self.previous_prefix)))
         {
             self.output.push(' ');
         }
@@ -107,6 +112,9 @@ impl Formatter {
         if matches!(kind, Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace) {
             self.delimiter_depth += 1;
         }
+        self.argument_start = matches!(kind, Kind::Ident | Kind::Stream)
+            && matches!(self.previous, Some(Kind::Comma | Kind::LeftParen));
+        self.after_argument_equal = argument_equal;
         self.previous = Some(kind);
         self.previous_prefix = prefix;
     }
@@ -142,6 +150,8 @@ impl Formatter {
         }
         self.statement_start = false;
         self.previous = None;
+        self.argument_start = false;
+        self.after_argument_equal = false;
     }
 }
 
@@ -192,6 +202,18 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
 mod tests {
     use super::*;
     use crate::lexer::lex;
+
+    #[test]
+    fn separates_argument_names_from_assignments_defaults_and_equality() {
+        assert_format(
+            "func f(x:int=0)\nx=f(x = -1)\nprint(value = f(x=x==1))\nendfunc\n",
+            "func f(x: int = 0)\n    x = f(x=-1)\n    print(value=f(x=x == 1))\nendfunc\n",
+        );
+        assert_format(
+            "func main()\nnet.tcp_read(stream = socket,count = 1)\nendfunc\n",
+            "func main()\n    net.tcp_read(stream=socket, count=1)\nendfunc\n",
+        );
+    }
 
     #[test]
     fn formats_local_imports_without_changing_member_access() {

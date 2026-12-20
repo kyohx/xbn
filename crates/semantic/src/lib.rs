@@ -1,5 +1,6 @@
 pub use xb_abi::numeric::Binary as NumericBinary;
 
+mod argument_names;
 mod collections;
 mod conditional;
 mod flow;
@@ -29,7 +30,9 @@ pub use project::{
 };
 use std::collections::HashMap;
 pub use xb_syntax::{BinaryOp, Comparison, ExceptionKind, Span, Type, UnaryOp};
-use xb_syntax::{Declaration, Diagnostic, Expr, ExprKind, Name, Program, Stmt, StmtKind};
+use xb_syntax::{
+    CallArguments, Declaration, Diagnostic, Expr, ExprKind, Name, Program, Stmt, StmtKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalId(pub u32);
@@ -544,7 +547,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 };
                 HirStmt::Return(value)
             }
-            StmtKind::Print(args) => self.print(args, stmt.span)?,
+            StmtKind::Print(args) => {
+                argument_names::check(args, &[], Some("value"))?;
+                self.print(&args.values, stmt.span)?
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -1199,10 +1205,11 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     fn call(
         &self,
         target: &Expr,
-        args: &[Expr],
+        actual: &CallArguments,
         span: Span,
         expected: Option<&Type>,
     ) -> Result<HirExpr, Diagnostic> {
+        let args = actual.values.as_slice();
         let (base, explicit) = match &target.kind {
             ExprKind::Index {
                 target, type_args, ..
@@ -1242,9 +1249,21 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if standard == xb_abi::standard::Module::Json
                     && matches!(name.text.as_str(), "decode" | "encode")
                 {
+                    argument_names::check(
+                        actual,
+                        &[if name.text == "decode" {
+                            "text"
+                        } else {
+                            "value"
+                        }],
+                        None,
+                    )?;
                     return self.json_codec_call(name, args, explicit.as_deref(), span);
                 }
                 if standard == xb_abi::standard::Module::Test {
+                    if let Some(formals) = argument_names::test(&name.text) {
+                        argument_names::check(actual, formals, None)?;
+                    }
                     return self.test_call(name, args, explicit.as_deref(), span);
                 }
                 if explicit.is_some() {
@@ -1253,7 +1272,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         "標準関数に型引数は指定できません".into(),
                     ));
                 }
-                return self.standard_call(standard, name, args, span);
+                return self.standard_call(standard, name, actual, span);
             }
             if module.is_none()
                 && let Some(kind) = ExceptionKind::named(&name.text)
@@ -1264,6 +1283,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         "例外の生成には文字列が1つ必要です".into(),
                     ));
                 };
+                argument_names::check(actual, &["message"], None)?;
                 let message = self.typed(message, Type::String)?;
                 return Ok(collections::builtin(
                     Operation::ExceptionNew,
@@ -1282,6 +1302,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 id.arguments = supplied.to_vec();
                 let fields = self.world.fields(&id);
+                argument_names::check_positions(actual, fields.len(), |i| {
+                    fields.get(i).map(|(n, _)| n.text.as_str())
+                })?;
                 if let Some(constructor) = self.world.constructor(&id) {
                     if !(constructor.required..=fields.len()).contains(&args.len()) {
                         return Err(argument_count(
@@ -1335,13 +1358,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 ));
             }
             if module.is_none() && !self.world.has_function(self.module, name) {
+                if !actual.names.is_empty()
+                    && let Some((formals, rest)) = argument_names::builtin(&name.text)
+                {
+                    argument_names::check(actual, formals, rest)?;
+                }
                 if name.text == "format" {
                     return self.format_call(args, span);
                 }
                 if let Some(builtin) = self.standard_builtin(name, args, span)? {
                     return Ok(builtin);
                 }
-                if let Some(builtin) = self.collection_builtin(name, args, span, expected)? {
+                if let Some(builtin) = self.collection_builtin(name, actual, span, expected)? {
                     return Ok(builtin);
                 }
             }
@@ -1357,6 +1385,28 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     functions.iter().map(|f| (f.required, f.ast.params.len())),
                 ));
             };
+            // Never use a supplied name to select a candidate. When arity alone
+            // identifies a declaration, its names are known even if types fail.
+            let check_names = |function: &project::DeclaredFunction<'_>| {
+                let params = &function.ast.params;
+                argument_names::check_positions(actual, params.len(), |i| {
+                    params.get(i).map(|p| p.name.text.as_str())
+                })
+            };
+            if !actual.names.is_empty() {
+                let mut possible = std::iter::once(first)
+                    .chain(candidates.clone())
+                    .filter(|f| {
+                        explicit
+                            .as_ref()
+                            .is_none_or(|types| types.len() == f.ast.type_params.len())
+                    });
+                if let Some(only) = possible.next()
+                    && possible.next().is_none()
+                {
+                    check_names(only)?;
+                }
+            }
             let resolved = overload::resolve(
                 std::iter::once(first).chain(candidates),
                 |function| {
@@ -1404,6 +1454,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 target.span,
             )?;
             let (function, inferred) = resolved.candidate;
+            check_names(function)?;
             let arguments = resolved.arguments.values;
             let result = generics::substitute(&function.result(), &inferred);
             generics::validate(&result, span)?;
@@ -1422,6 +1473,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     "呼び出しには関数が必要です".into(),
                 ));
             };
+            argument_names::require_positional(actual, span)?;
             if args.len() != params.len() {
                 return Err(argument_count(
                     span,

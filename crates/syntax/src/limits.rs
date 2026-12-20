@@ -85,7 +85,7 @@ fn check<'a>(root: Node<'a>, depth: usize, span: Span) -> Result<(), Diagnostic>
                 }
                 ExprKind::Call { target, args } => {
                     expr(target);
-                    for value in args {
+                    for value in &args.values {
                         expr(value);
                     }
                 }

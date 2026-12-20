@@ -31,6 +31,12 @@ cat > "$workdir/expected" <<'OUTPUT'
 55
 61
 62
+2
+3
+4
+9
+42
+7
 OUTPUT
 cmp "$workdir/expected" "$workdir/stdout"
 

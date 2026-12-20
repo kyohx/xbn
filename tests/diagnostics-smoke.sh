@@ -105,4 +105,33 @@ XBN
 check_rejects "$check_dir/diagnostic-escape.xbn" '文字列リテラルのエスケープが不正です'
 grep -Fxq 'ヒント: エスケープのつづりを確認してください。改行は `\n`、タブは `\t`、バックスラッシュは `\\` と書きます' "$workdir/stderr"
 
+cat > "$check_dir/diagnostic-argument-name.xbn" <<'XBN'
+func show_message(text: str, newline: bool)
+endfunc
+func main()
+    let f: func(str, bool) = show_message
+    f("保存しました", newline=false)
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-argument-name.xbn" '関数値を呼び出すときは引数名を指定できません'
+grep -Fq "$check_dir/diagnostic-argument-name.xbn:5:17: エラー:" "$workdir/stderr"
+grep -Fq '例: `f("保存しました", false)`' "$workdir/stderr"
+
+cat > "$check_dir/diagnostic-nested-name.xbn" <<'XBN'
+func id(x: int) -> int
+    return x
+endfunc
+func outer(i: int)
+endfunc
+func outer(b: bool)
+endfunc
+func main()
+    let f: func(int) -> int = id
+    outer(f(x=1))
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-nested-name.xbn" '関数値を呼び出すときは引数名を指定できません'
+grep -Fq "$check_dir/diagnostic-nested-name.xbn:10:13: エラー:" "$workdir/stderr"
+grep -Fq '例: `f(1)`' "$workdir/stderr"
+
 printf 'Friendly diagnostic smoke tests passed\n'
