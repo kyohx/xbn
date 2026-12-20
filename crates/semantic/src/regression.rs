@@ -21,7 +21,7 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
 fn http_options_reject_invalid_names_types_and_arity() {
     let compile = |args: &str| {
         check(&format!(
-            "import http\nfunc main()\nlet options = http.default_options({args})\nendfunc"
+            "import http\nfunc main()\nlet options = http.request_options({args})\nendfunc"
         ))
     };
     for args in [
@@ -35,6 +35,24 @@ fn http_options_reject_invalid_names_types_and_arity() {
     for args in [r#""slow""#, r#"1.0, {"X": 1}"#, r#"1.0, {}, {}"#] {
         assert!(compile(args).is_err(), "{args}");
     }
+}
+
+#[test]
+fn http_request_options_fields_are_read_only() {
+    let source = |statement: &str| {
+        format!("import http\nfunc main()\nlet opts = http.request_options()\n{statement}\nendfunc")
+    };
+    for (statement, field) in [
+        ("opts.timeout = 3.0", "timeout"),
+        ("opts.timeout += 1.0", "timeout"),
+        (r#"opts.headers = {"X": "one"}"#, "headers"),
+    ] {
+        let src = source(statement);
+        let err = check(&src).unwrap_err();
+        assert_eq!(&src[err.span.start..err.span.end], field);
+        assert!(err.message.contains("代入できません"), "{err:?}");
+    }
+    assert!(check(&source("let old = http.default_options()")).is_err());
 }
 
 #[test]

@@ -157,14 +157,11 @@ impl Analyzer<'_, '_> {
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
         let mut receiver = self.expression(target, false, None)?;
         if let Type::Standard(ty) = receiver.ty {
-            if borrow && ty != xb_abi::standard::PublicType::Options {
+            if borrow {
                 return Err(Diagnostic::new(
                     name.span,
                     "この標準型のフィールドには代入できません".into(),
                 ));
-            }
-            if borrow {
-                self.borrow_record(target, &mut receiver)?;
             }
             let (index, (_, ty)) = ty
                 .fields()

@@ -3670,18 +3670,18 @@ with HTTPServer(("127.0.0.1", 8000), Handler) as server:
 ```
 
 
-### `http.default_options`
+### `http.request_options`
 
-**関数名**　`default_options`
+**関数名**　`request_options`
 
 **モジュール名**　`http`
 
 **関数の書式**
 
 ```text
-http.default_options() -> http.Options
-http.default_options(timeout: float) -> http.Options
-http.default_options(timeout: float, headers: dict[str, str]) -> http.Options
+http.request_options() -> http.Options
+http.request_options(timeout: float) -> http.Options
+http.request_options(timeout: float, headers: dict[str, str]) -> http.Options
 ```
 
 **引数**
@@ -3691,7 +3691,7 @@ http.default_options(timeout: float, headers: dict[str, str]) -> http.Options
 
 **戻り値**　`timeout: float` と `headers: dict[str, str]` を持つ新しい設定値。
 
-**機能説明**　渡した辞書と `options.headers` は変更を共有する。設定のフィールドは後から変更できる。HTTP 関数はリクエスト時に設定を検査する。
+**機能説明**　作成後は `options.timeout` と `options.headers` に再代入できない。渡した辞書と `options.headers` は同じ辞書を指す。どちらからも要素を更新でき、次のリクエストは更新後のヘッダーを使う。HTTP 関数はリクエスト時に設定を検査する。
 
 **サンプルコード**
 
@@ -3699,9 +3699,9 @@ http.default_options(timeout: float, headers: dict[str, str]) -> http.Options
 import http
 
 func main()
-    let defaults = http.default_options()
-    let quick = http.default_options(timeout=10.0)
-    let custom = http.default_options(timeout=5.0, headers={"Accept": "application/json"})
+    let defaults = http.request_options()
+    let quick = http.request_options(timeout=10.0)
+    let custom = http.request_options(timeout=5.0, headers={"Accept": "application/json"})
     print(defaults.timeout, len(defaults.headers))
     print(quick.timeout, len(quick.headers))
     print(custom.timeout, custom.headers["Accept"])
