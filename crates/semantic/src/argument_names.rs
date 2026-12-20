@@ -1,50 +1,92 @@
-//! Argument names check a positional call. They never reorder values or affect overload selection.
+//! Argument and field names check a positional call. They never reorder values or affect overload selection.
 use super::*;
 use xb_syntax::ArgumentNameError;
+
+#[derive(Clone, Copy)]
+pub(super) enum Position {
+    Argument,
+    Field,
+}
+
+impl Position {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Argument => "引数",
+            Self::Field => "フィールド",
+        }
+    }
+}
 
 pub(super) fn check(
     actual: &CallArguments,
     fixed: &[&str],
     rest: Option<&str>,
 ) -> Result<(), Diagnostic> {
-    check_positions(actual, fixed.len() + usize::from(rest.is_some()), |i| {
-        fixed.get(i).copied().or(rest)
-    })
+    check_positions(
+        actual,
+        Position::Argument,
+        fixed.len() + usize::from(rest.is_some()),
+        |i| fixed.get(i).copied().or(rest),
+    )
 }
 
 pub(super) fn check_positions<'a>(
     actual: &CallArguments,
+    position: Position,
     count: usize,
     formal: impl Fn(usize) -> Option<&'a str>,
 ) -> Result<(), Diagnostic> {
+    let noun = position.noun();
     for supplied in &actual.names {
         let index = supplied.index;
         let name = &supplied.name;
+        let declared_position = || {
+            (0..count)
+                .find(|&i| formal(i) == Some(name.text.as_str()))
+                .map(|i| i + 1)
+        };
         let Some(expected) = formal(index) else {
-            return Err(Diagnostic::new(
-                name.span,
-                format!("{} 番目の引数には名前を指定できません", index + 1),
-            )
-            .with_argument_name_error(ArgumentNameError::Mismatch)
-            .with_hint("引数名を外し、位置順に値を渡してください"));
+            let (message, hint) = match position {
+                Position::Argument => (
+                    format!("{} 番目の引数には名前を指定できません", index + 1),
+                    "引数名を外し、位置順に値を渡してください".to_owned(),
+                ),
+                Position::Field => (
+                    format!(
+                        "{} 番目のフィールドはありません（指定: `{}`）",
+                        index + 1,
+                        name.text
+                    ),
+                    match declared_position() {
+                        Some(other) => format!(
+                            "`{}` は {other} 番目のフィールドです。余分な値を取り除いてください",
+                            name.text
+                        ),
+                        None => {
+                            format!("フィールドは {count} 個です。余分な値を取り除いてください")
+                        }
+                    },
+                ),
+            };
+            return Err(Diagnostic::new(name.span, message)
+                .with_argument_name_error(ArgumentNameError::Mismatch)
+                .with_hint(hint));
         };
         if name.text == expected {
             continue;
         }
         let message = format!(
-            "{} 番目の引数名は `{expected}` です（指定: `{}`）",
+            "{} 番目の{noun}名は `{expected}` です（指定: `{}`）",
             index + 1,
             name.text
         );
-        let hint = if let Some(other) = (0..count).find(|&i| formal(i) == Some(name.text.as_str()))
-        {
+        let hint = if let Some(other) = declared_position() {
             format!(
-                "`{}` は {} 番目の引数です。引数名の指定で順番は変更できません",
-                name.text,
-                other + 1
+                "`{}` は {other} 番目の{noun}です。{noun}名の指定で順番は変更できません",
+                name.text
             )
         } else {
-            format!("この位置には `{expected}=` を指定するか、引数名を省いてください")
+            format!("この位置には `{expected}=` を指定するか、{noun}名を省いてください")
         };
         return Err(Diagnostic::new(name.span, message)
             .with_argument_name_error(ArgumentNameError::Mismatch)

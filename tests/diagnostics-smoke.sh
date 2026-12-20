@@ -117,6 +117,19 @@ check_rejects "$check_dir/diagnostic-argument-name.xbn" '関数値を呼び出�
 grep -Fq "$check_dir/diagnostic-argument-name.xbn:5:17: エラー:" "$workdir/stderr"
 grep -Fq '例: `f("保存しました", false)`' "$workdir/stderr"
 
+cat > "$check_dir/diagnostic-field-name.xbn" <<'XBN'
+struct Size
+    width: int = 10
+    height: int = width * 2
+endstruct
+func main()
+    let s = Size(height=40)
+endfunc
+XBN
+check_rejects "$check_dir/diagnostic-field-name.xbn" '1 番目のフィールド名は `width` です（指定: `height`）'
+grep -Fq "$check_dir/diagnostic-field-name.xbn:6:18: エラー:" "$workdir/stderr"
+grep -Fq '`height` は 2 番目のフィールドです' "$workdir/stderr"
+
 cat > "$check_dir/diagnostic-nested-name.xbn" <<'XBN'
 func id(x: int) -> int
     return x
