@@ -17,6 +17,7 @@ true
 OUTPUT
 
 gc_case auto 2 64 0 <<'OUTPUT'
+20000 false
 true
 20000 false
 OUTPUT

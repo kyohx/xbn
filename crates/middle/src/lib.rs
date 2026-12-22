@@ -330,6 +330,55 @@ pub struct MirFunction {
 }
 
 impl MirFunction {
+    /// Only this bounded subset may enter an unpolled body when its thread has
+    /// no pending collection. Calls, managed owners, streams, globals, and new
+    /// instructions are excluded unless proven incapable of creating work.
+    pub fn can_skip_idle_gc_in_loop(&self) -> bool {
+        if !self.managed_slots.is_empty()
+            || self.yield_kind.is_some()
+            || self.blocks.len() > 64
+            || self
+                .blocks
+                .iter()
+                .map(|b| b.instructions.len())
+                .sum::<usize>()
+                > 192
+        {
+            return false;
+        }
+        let mut seen = vec![false; self.blocks.len()];
+        let mut has_back_edge = false;
+        for id in self.reverse_postorder() {
+            let block = &self.blocks[id.0];
+            let term = block.terminator.as_ref().unwrap();
+            if !matches!(
+                term,
+                Terminator::Jump(_)
+                    | Terminator::Branch { .. }
+                    | Terminator::CheckedBinary { .. }
+                    | Terminator::CheckedNegate { .. }
+                    | Terminator::Return(_)
+                    | Terminator::Signal
+                    | Terminator::Unreachable
+            ) || !block.instructions.iter().all(|inst| {
+                matches!(
+                    inst,
+                    Instruction::Safepoint | Instruction::ConstInt { .. } | Instruction::Load { .. }
+                    | Instruction::Store { .. } | Instruction::Compare { .. }
+                    | Instruction::IntegerBinary { .. } | Instruction::BitNot { .. }
+                    | Instruction::Select { .. }
+                    // Checked arithmetic can record a leaf exception and read its kind.
+                    | Instruction::RecordFailure { .. } | Instruction::PendingKind { .. }
+                )
+            }) {
+                return false;
+            }
+            seen[id.0] = true;
+            has_back_edge |= term.successors().into_iter().flatten().any(|to| seen[to.0]);
+        }
+        has_back_edge
+    }
+
     /// Orders reachable blocks so that definitions in dominating blocks precede uses.
     pub fn reverse_postorder(&self) -> Vec<BlockId> {
         let mut order = Vec::new();

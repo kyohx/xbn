@@ -11,6 +11,7 @@ func count() -> int
 endfunc
 
 func main()
+    print(count(), gc.pending())
     support.discard_cycle()
     print(gc.pending())
     let total = count()

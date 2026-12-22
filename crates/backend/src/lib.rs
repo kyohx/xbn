@@ -197,6 +197,17 @@ fn call_slot(
     id
 }
 
+fn load_gc_work(
+    builder: &mut FunctionBuilder,
+    pointer: cranelift_codegen::ir::Type,
+    has_work: cranelift_codegen::ir::GlobalValue,
+) -> Value {
+    let address = builder.ins().symbol_value(pointer, has_work);
+    builder
+        .ins()
+        .atomic_load(pointer, MemFlagsData::trusted(), address)
+}
+
 fn define_body<'a>(
     module: &mut ObjectModule,
     func: &mut cranelift_codegen::ir::Function,
@@ -208,6 +219,7 @@ fn define_body<'a>(
     literals: &mut HashMap<&'a [u8], DataId>,
     print_ref: cranelift_codegen::ir::FuncRef,
     runtime_ids: &RuntimeIds,
+    busy_fallback: Option<FuncId>,
     mut locations: Option<&mut Locations<'_>>,
 ) -> BackendResult<()> {
     let retain = module.declare_func_in_func(runtime_ids.retain, func);
@@ -218,6 +230,7 @@ fn define_body<'a>(
             module.declare_func_in_func(gc.safe_point, func),
         )
     });
+    let busy_fallback = busy_fallback.map(|id| module.declare_func_in_func(id, func));
     let record_failure = module.declare_func_in_func(runtime_ids.record_failure, func);
     let raise = module.declare_func_in_func(runtime_ids.raise, func);
     let pending_kind = module.declare_func_in_func(runtime_ids.pending_kind, func);
@@ -269,7 +282,21 @@ fn define_body<'a>(
     } else {
         builder.append_block_params_for_function_params(blocks[0]);
         builder.switch_to_block(blocks[0]);
-        let mut params = builder.block_params(blocks[0]).to_vec().into_iter();
+        let params = builder.block_params(blocks[0]).to_vec();
+        if let Some(busy) = busy_fallback {
+            let (has_work, _) = gc.expect("versioned loop must have GC hooks");
+            let pending = load_gc_work(&mut builder, target_config.pointer_type(), has_work);
+            let call_busy = builder.create_block();
+            let idle = builder.create_block();
+            builder.set_cold_block(call_busy);
+            builder.ins().brif(pending, call_busy, &[], idle, &[]);
+            builder.switch_to_block(call_busy);
+            let call = builder.ins().call(busy, &params);
+            let results = builder.inst_results(call).to_vec();
+            builder.ins().return_(&results);
+            builder.switch_to_block(idle);
+        }
+        let mut params = params.into_iter();
         let transfer = params
             .next()
             .expect("language function has a transfer pointer");
@@ -296,16 +323,12 @@ fn define_body<'a>(
         for instruction in &block.instructions {
             let (dst, value) = match *instruction {
                 Instruction::Safepoint => {
-                    if let Some((has_work, safe_point)) = gc {
+                    if let Some((has_work, safe_point)) = gc.filter(|_| busy_fallback.is_none()) {
                         // The flag is mutable (retain/release and GC calls may
                         // change it). An empty queue skips the call and does
                         // not touch thread-local collector state.
                         let pointer = target_config.pointer_type();
-                        let address = builder.ins().symbol_value(pointer, has_work);
-                        let pending =
-                            builder
-                                .ins()
-                                .atomic_load(pointer, MemFlagsData::trusted(), address);
+                        let pending = load_gc_work(&mut builder, pointer, has_work);
                         let poll = builder.create_block();
                         let resume = builder.create_block();
                         builder.set_cold_block(poll);
@@ -776,6 +799,49 @@ fn int_condition(op: Comparison) -> IntCC {
 mod tests {
     use super::*;
     use object::{Object, ObjectSymbol};
+
+    #[test]
+    fn only_bounded_scalar_loops_get_an_idle_copy_in_a_managed_program() {
+        let program = test_program(
+            r#"func small(n: int) -> int
+    let total = 0
+    for i = 1 to n
+        total += i
+    next
+    return total
+endfunc
+func straight(n: int) -> int
+    return n + 1
+endfunc
+func calls(n: int) -> int
+    let total = 0
+    for i = 1 to n
+        total += small(i)
+    next
+    return total
+endfunc
+func main()
+    let values: int[] = [1]
+    print(small(3), straight(4), calls(2), len(values))
+endfunc"#,
+        );
+        assert_eq!(
+            program
+                .functions
+                .iter()
+                .filter(|f| f.can_skip_idle_gc_in_loop())
+                .count(),
+            1
+        );
+        let bytes = emit_object(&program).unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(
+            file.symbols()
+                .filter(|symbol| symbol.name().is_ok_and(|n| n.contains("xb_gc_busy_")))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn typed_json_record_shares_exception_cleanup_without_removing_release() {
