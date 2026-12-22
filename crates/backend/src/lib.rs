@@ -119,9 +119,7 @@ impl Storage<'_> {
                 ((index + 1) * 8) as i32,
             )
         } else if let Some((stack, offset)) = self.cleanup_slot(slot) {
-            builder
-                .ins()
-                .stack_load(types::I64, types::I64, stack, offset)
+            builder.ins().stack_load(types::I64, types::I64, stack, offset)
         } else {
             builder.use_var(self.variables[slot.0])
         }
@@ -1042,12 +1040,9 @@ endfunc
         let file = object::File::parse(bytes.as_slice()).unwrap();
 
         for name in ["xb_bytes_get", "xb_bytes_set"] {
-            assert!(
-                file.symbols().any(|symbol| {
-                    symbol.is_undefined() && symbol_name(symbol.name().ok(), name)
-                }),
-                "missing call to {name}"
-            );
+            assert!(file.symbols().any(|symbol| {
+                symbol.is_undefined() && symbol_name(symbol.name().ok(), name)
+            }), "missing call to {name}");
         }
         assert!(
             !file
@@ -1079,8 +1074,7 @@ endfunc
             );
         }
         assert!(
-            !file
-                .symbols()
+            !file.symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
         );
     }
