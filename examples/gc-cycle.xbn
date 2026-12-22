@@ -1,0 +1,19 @@
+' 外部参照のない循環を作り、保留した回収を終わらせる。
+import gc
+
+struct Node
+    links: Node[]
+endstruct
+
+func make_cycle()
+    let links: Node[] = []
+    append(links, Node(links))
+endfunc
+
+func main()
+    make_cycle()
+    while gc.pending()
+        gc.collect()
+    endwhile
+    print(gc.pending(), gc.collect())
+endfunc

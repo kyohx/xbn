@@ -12,6 +12,7 @@
 - [フィボナッチ数](fibonacci.xbn)は再帰で計算し、計算時間をナノ秒で表示します。`xbn run examples/fibonacci.xbn -- 10` のように0〜47の整数を指定します。
 - [チンチロリン](ccr.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。各ラウンド後にスコアを表示します。`xbn run examples/ccr.xbn -- 10` で遊べます。
 - [TCP チャット](tcp-chat.xbn)は、同じ PC の端末2つで交互にメッセージを送れます。
+- [循環参照の回収](gc-cycle.xbn)は、v0.2 の `gc` を使います。`xbn run examples/gc-cycle.xbn` は保留作業を終え、`false 0` と表示します。
 
 ### エラトステネスのふるいの実行
 

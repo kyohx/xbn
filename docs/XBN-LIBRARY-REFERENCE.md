@@ -22,6 +22,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - [system](#system)
 - [http](#http)
 - [net](#net)
+- [gc（v0.2）](#gc)
 - [test](#test)
 
 ## 組み込み
@@ -4416,6 +4417,20 @@ endfunc
 ```text
 closed
 ```
+
+## `gc`
+
+v0.2 の循環回収を手動で進めるモジュール。`import gc` で使う。[仕様と例外](XBN-STANDARD-LIBRARY.md#214-gc--循環参照の回収)
+
+### `gc.collect`
+
+`gc.collect() -> int` は、1回分の作業中に解放を終えた追跡対象の個数を返す。作業の途中でも `0` になり得る。
+
+### `gc.pending`
+
+`gc.pending() -> bool` は、処理を待つ候補や進行中の回収が残っているかを返す。
+
+[手動回収のサンプル](../examples/gc-cycle.xbn)では、配列とその要素で循環を作った後、保留作業がなくなるまで回収する。最後の出力は `false 0`。
 
 ## `test`
 
