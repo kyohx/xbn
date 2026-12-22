@@ -168,6 +168,43 @@ impl PublicType {
         }
     }
 
+    /// Whether this native layout is statically known not to participate in a
+    /// reference cycle. Owning handles (such as a dictionary of strings) is
+    /// different from owning a path that can lead back to this record.
+    pub fn gc_leaf(self) -> bool {
+        match self {
+            Self::File
+            | Self::TcpStream
+            | Self::TcpListener
+            | Self::UdpSocket
+            | Self::Json
+            | Self::DateTime
+            | Self::Zone
+            | Self::Duration
+            | Self::Regex => true,
+            Self::ProcessResult
+            | Self::Datagram
+            | Self::Date
+            | Self::Time
+            | Self::Options
+            | Self::Response => self.fields().iter().all(|(_, field)| {
+                matches!(
+                    field,
+                    Type::Int
+                        | Type::Float
+                        | Type::Bool
+                        | Type::String
+                        | Type::OptionalString
+                        | Type::OptionalInt
+                        | Type::Bytes
+                        | Type::Strings
+                        | Type::StringDict
+                        | Type::StringArraysDict
+                )
+            }),
+        }
+    }
+
     pub fn fields(self) -> &'static [(&'static str, Type)] {
         match self {
             Self::ProcessResult => &[

@@ -113,11 +113,14 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                     let mut data = vec![0; 65535];
                     let (size, peer) = socket.recv_from(&mut data).map_err(network_error)?;
                     data.truncate(size);
-                    Ok(record(vec![
-                        managed(Object::Bytes(data)),
-                        managed(Object::Text(peer.ip().to_string().into())),
-                        Value::Word(peer.port().into()),
-                    ]))
+                    Ok(record(
+                        PublicType::Datagram,
+                        vec![
+                            managed(Object::Bytes(data)),
+                            managed(Object::Text(peer.ip().to_string().into())),
+                            Value::Word(peer.port().into()),
+                        ],
+                    ))
                 }
                 _ => unreachable!(),
             }

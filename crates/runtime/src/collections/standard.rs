@@ -13,6 +13,10 @@ mod system;
 mod testing;
 
 pub(super) use files::OpenFile;
+use xb_abi::standard::PublicType;
+
+#[cfg(test)]
+mod gc_resources_test;
 
 use std::{
     cell::{Ref, RefMut},
@@ -157,8 +161,9 @@ fn strings(values: Vec<String>) -> Word {
     Array::from_elements(values.collect(), vec![len], 1 | xb_abi::GC_LEAF_ELEMENT)
 }
 
-fn record(fields: Vec<Value>) -> Word {
-    object(Object::Record(fields))
+fn record(ty: PublicType, fields: Vec<Value>) -> Word {
+    debug_assert_eq!(fields.len(), ty.fields().len());
+    Handle::new_classified(Object::Record(fields), !ty.gc_leaf()).into_word()
 }
 
 fn path(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {

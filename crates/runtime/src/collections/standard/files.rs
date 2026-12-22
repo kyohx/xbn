@@ -10,6 +10,12 @@ pub(in crate::collections) struct OpenFile {
     readable: bool,
 }
 
+impl OpenFile {
+    pub(super) fn new(file: File, readable: bool) -> Self {
+        Self { file, readable }
+    }
+}
+
 pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     use Operation::*;
     let file_error = |_| FILE_ERROR;
@@ -35,10 +41,10 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 _ => return Err(VALUE_ERROR),
             };
             let file = options.open(&*args.text(0)).map_err(file_error)?;
-            Ok(object(Object::File(Some(OpenFile {
+            Ok(object(Object::File(Some(OpenFile::new(
                 file,
-                readable: &*mode == "rb",
-            }))))
+                &*mode == "rb",
+            )))))
         }
         FilesClose | FilesRead | FilesWrite => {
             let mut target = args.get_mut(0);

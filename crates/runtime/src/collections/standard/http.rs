@@ -18,7 +18,10 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             Some(&word) => unsafe { Value::copy_from(word, 1) },
             None => managed(Object::Dict(Dict::strings(Vec::new()))),
         };
-        return Ok(record(vec![Value::Word(timeout), headers]));
+        return Ok(record(
+            PublicType::Options,
+            vec![Value::Word(timeout), headers],
+        ));
     }
     let (method, payload) = match op {
         Operation::HttpGet => (Method::GET, false),
@@ -169,10 +172,13 @@ fn into_record(response: http::Response<ureq::Body>) -> Result<Word, i32> {
     let body = std::str::from_utf8(&data)
         .ok()
         .map(|text| Handle::new(Object::Optional(managed(Object::Text(text.into())))));
-    Ok(record(vec![
-        Value::Word(parts.status.as_u16().into()),
-        managed(Object::Dict(Dict::strings(headers))),
-        Value::Nullable(body),
-        managed(Object::Bytes(data)),
-    ]))
+    Ok(record(
+        PublicType::Response,
+        vec![
+            Value::Word(parts.status.as_u16().into()),
+            managed(Object::Dict(Dict::strings(headers))),
+            Value::Nullable(body),
+            managed(Object::Bytes(data)),
+        ],
+    ))
 }
