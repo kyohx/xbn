@@ -119,7 +119,9 @@ impl Storage<'_> {
                 ((index + 1) * 8) as i32,
             )
         } else if let Some((stack, offset)) = self.cleanup_slot(slot) {
-            builder.ins().stack_load(types::I64, types::I64, stack, offset)
+            builder
+                .ins()
+                .stack_load(types::I64, types::I64, stack, offset)
         } else {
             builder.use_var(self.variables[slot.0])
         }
@@ -212,6 +214,12 @@ fn define_body<'a>(
 ) -> BackendResult<()> {
     let retain = module.declare_func_in_func(runtime_ids.retain, func);
     let release = module.declare_func_in_func(runtime_ids.release, func);
+    let gc = runtime_ids.gc.as_ref().map(|gc| {
+        (
+            module.declare_data_in_func(gc.has_work, func),
+            module.declare_func_in_func(gc.safe_point, func),
+        )
+    });
     let record_failure = module.declare_func_in_func(runtime_ids.record_failure, func);
     let raise = module.declare_func_in_func(runtime_ids.raise, func);
     let pending_kind = module.declare_func_in_func(runtime_ids.pending_kind, func);
@@ -289,8 +297,28 @@ fn define_body<'a>(
         }
         for instruction in &block.instructions {
             let (dst, value) = match *instruction {
-                // Bookkeeping for a future runtime poll. v0.1.1 emits no machine instruction.
-                Instruction::Safepoint => continue,
+                Instruction::Safepoint => {
+                    if let Some((has_work, safe_point)) = gc {
+                        // The flag is mutable (retain/release and GC calls may
+                        // change it). An empty queue skips the call and does
+                        // not touch thread-local collector state.
+                        let pointer = target_config.pointer_type();
+                        let address = builder.ins().symbol_value(pointer, has_work);
+                        let pending =
+                            builder
+                                .ins()
+                                .atomic_load(pointer, MemFlagsData::trusted(), address);
+                        let poll = builder.create_block();
+                        let resume = builder.create_block();
+                        builder.set_cold_block(poll);
+                        builder.ins().brif(pending, poll, &[], resume, &[]);
+                        builder.switch_to_block(poll);
+                        builder.ins().call(safe_point, &[]);
+                        builder.ins().jump(resume, &[]);
+                        builder.switch_to_block(resume);
+                    }
+                    continue;
+                }
                 Instruction::RecordFailure { code, span, caller } => {
                     let status = match code {
                         FailureCode::Immediate(code) => {
@@ -1014,9 +1042,12 @@ endfunc
         let file = object::File::parse(bytes.as_slice()).unwrap();
 
         for name in ["xb_bytes_get", "xb_bytes_set"] {
-            assert!(file.symbols().any(|symbol| {
-                symbol.is_undefined() && symbol_name(symbol.name().ok(), name)
-            }), "missing call to {name}");
+            assert!(
+                file.symbols().any(|symbol| {
+                    symbol.is_undefined() && symbol_name(symbol.name().ok(), name)
+                }),
+                "missing call to {name}"
+            );
         }
         assert!(
             !file
@@ -1048,7 +1079,8 @@ endfunc
             );
         }
         assert!(
-            !file.symbols()
+            !file
+                .symbols()
                 .any(|symbol| symbol_name(symbol.name().ok(), "xb_collection_op"))
         );
     }

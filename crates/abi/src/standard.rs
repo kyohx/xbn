@@ -16,6 +16,7 @@ pub enum Module {
     Datetime,
     Http,
     Test,
+    Gc,
 }
 
 impl Module {
@@ -33,6 +34,7 @@ impl Module {
         Self::Datetime,
         Self::Http,
         Self::Test,
+        Self::Gc,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -57,6 +59,7 @@ impl Module {
             Self::Datetime => "datetime",
             Self::Http => "http",
             Self::Test => "test",
+            Self::Gc => "gc",
         }
     }
 
@@ -312,6 +315,8 @@ functions! {
     Random.seed(seed: Int) -> Void => RandomSeed;
     Random.int(min: Int, max: Int) -> Int => RandomInt;
     Random.float() -> Float => RandomFloat;
+    Gc.collect() -> Int => GcCollect;
+    Gc.pending() -> Bool => GcPending;
     System.exit(code: Int) -> Void => SystemExit;
     System.os() -> String => SystemOs;
     System.monotonic_ns() -> Int => SystemMonotonic;

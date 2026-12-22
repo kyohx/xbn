@@ -1350,7 +1350,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 let mut resolved = Vec::with_capacity(fields.len() * 2);
                 for ((_, ty), expr) in fields.iter().zip(args) {
                     generics::validate(ty, expr.span)?;
-                    resolved.push(collections::integer(ty.storage_kind(), expr.span));
+                    resolved.push(collections::integer(
+                        self.world.collection_storage_kind(ty),
+                        expr.span,
+                    ));
                     resolved.push(self.typed(expr, ty.clone())?);
                 }
                 return Ok(collections::builtin(

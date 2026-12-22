@@ -236,6 +236,8 @@ printf 'Continue smoke tests passed\n'
 
 . ./tests/linux-collections.sh
 
+. ./tests/gc-smoke.sh
+
 . ./tests/linux-language.sh
 
 check_xbn_test "$fixtures/m9/test_integer_arithmetic.xbn"

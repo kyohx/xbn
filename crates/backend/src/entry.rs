@@ -18,6 +18,10 @@ pub(super) fn define(
         let start_clock = runtime
             .start_clock
             .map(|id| module.declare_func_in_func(id, &mut context.func));
+        let exit_step = runtime
+            .gc
+            .as_ref()
+            .map(|gc| module.declare_func_in_func(gc.exit_step, &mut context.func));
         let check = runtime
             .check_allocations
             .map(|id| module.declare_func_in_func(id, &mut context.func));
@@ -38,6 +42,11 @@ pub(super) fn define(
         let status = builder.inst_results(call)[0];
         let report = builder.ins().call(report_ref, &[status, address]);
         let status = builder.inst_results(report)[0];
+        // Language cleanup and diagnostic rendering are complete. Keep the
+        // final status, and never turn program exit into a full GC drain.
+        if let Some(exit_step) = exit_step {
+            builder.ins().call(exit_step, &[]);
+        }
         let status = if let Some(check) = check {
             let call = builder.ins().call(check, &[]);
             let leaked = builder.inst_results(call)[0];

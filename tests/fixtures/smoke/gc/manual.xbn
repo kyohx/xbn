@@ -1,0 +1,11 @@
+' A one-unit manual step can return zero even though work remains.
+import .support
+import gc
+
+func main()
+    support.discard_cycle()
+    print(gc.pending())
+    let first = gc.collect()
+    print(first, gc.pending())
+    print(support.drain(), gc.pending(), gc.collect())
+endfunc

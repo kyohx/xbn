@@ -1,0 +1,30 @@
+' A cycle consists of the shared array and the record stored inside it.
+import gc
+
+pub struct Node
+    value: int
+    links: Node[]
+endstruct
+
+pub func cycle(value: int) -> Node[]
+    let links: Node[] = []
+    append(links, Node(value, links))
+    return links
+endfunc
+
+pub func discard_cycle()
+    let links = cycle(7)
+endfunc
+
+pub func drain() -> int
+    let total = 0
+    let steps = 0
+    while gc.pending()
+        total += gc.collect()
+        steps += 1
+        if steps > 20000 then
+            throw AssertionError("GC did not finish")
+        endif
+    endwhile
+    return total
+endfunc

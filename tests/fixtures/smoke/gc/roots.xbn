@@ -1,0 +1,53 @@
+' Protect return values, globals, argument temporaries and both running and suspended stream frames.
+import .support
+import gc
+
+let current: support.Node[] = []
+
+func saved() -> support.Node[]
+    try
+        return support.cycle(41)
+    finally
+        support.drain()
+    endtry
+endfunc
+
+func read_after_drain(items: support.Node[], ignored: int) -> int
+    support.drain()
+    return items[0].value
+endfunc
+
+func numbers() -> stream[int]
+    let held = saved()
+    support.drain()
+    yield held[0].value
+    support.drain()
+    yield held[0].value + 1
+endfunc
+
+func exercise()
+    current = saved()
+    support.drain()
+    print(current[0].value)
+    print(read_after_drain(support.cycle(99), support.drain()))
+    for value in numbers()
+        support.drain()
+        print(value)
+    next
+    try
+        try
+            throw ValueError("kept")
+        finally
+            support.drain()
+        endtry
+    catch err: ValueError
+        print("kept")
+    endtry
+    current = []
+endfunc
+
+func main()
+    exercise()
+    support.drain()
+    print(gc.pending())
+endfunc

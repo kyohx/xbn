@@ -576,7 +576,10 @@ impl<'a> World<'a> {
             let mut args = Vec::with_capacity(function.ast.params.len() * 2);
             for (index, parameter) in function.ast.params.iter().enumerate() {
                 generics::validate(&parameter.ty, parameter.name.span)?;
-                args.push(collections::integer(parameter.ty.storage_kind(), span));
+                args.push(collections::integer(
+                    self.collection_storage_kind(&parameter.ty),
+                    span,
+                ));
                 args.push(HirExpr {
                     span: parameter.name.span,
                     ty: parameter.ty.clone(),
@@ -756,6 +759,33 @@ impl<'a> World<'a> {
         self.structs[&(id.module, id.item)]
             .constructor
             .map(|index| &self.functions[index])
+    }
+
+    pub(super) fn collection_storage_kind(&self, element: &Type) -> i64 {
+        let kind = element.storage_kind();
+        if kind != 0 && self.is_gc_leaf(element) {
+            kind | xb_abi::GC_LEAF_ELEMENT
+        } else {
+            kind
+        }
+    }
+
+    // Prove the common acyclic shapes without expanding a recursive record
+    // definition. Unknown layouts keep the conservative managed tag.
+    fn is_gc_leaf(&self, ty: &Type) -> bool {
+        match ty {
+            Type::String | Type::Bytes | Type::Exception(_) | Type::Set(_) => true,
+            Type::Array(inner, _) | Type::Dict(_, inner) | Type::Optional(inner) => {
+                self.is_gc_leaf(inner)
+            }
+            Type::Struct(id) => self.fields(id).iter().all(|(_, field)| !field.is_managed()),
+            Type::Standard(id) => id
+                .fields()
+                .iter()
+                .all(|(_, field)| !standard::language_type(*field).is_managed()),
+            Type::Named { .. } | Type::Param(_) => false,
+            _ => !ty.is_managed(),
+        }
     }
 
     pub(super) fn fields(&self, id: &Nominal) -> Vec<(&'a Name, Type)> {

@@ -1,0 +1,11 @@
+' Rendering an unhandled exception after GC keeps the original message and location.
+import .support
+
+func main()
+    try
+        throw ValueError("preserved across collection")
+    finally
+        support.discard_cycle()
+        support.drain()
+    endtry
+endfunc
