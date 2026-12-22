@@ -55,14 +55,23 @@ impl Handle {
     pub(super) fn new_classified(value: Object, tracked: bool) -> Self {
         #[cfg(feature = "track-allocations")]
         LIVE.with(|count| count.set(count.get() + 1));
-        let allocation = Allocation {
-            value: RefCell::new(value),
-            tracked,
-            ticket: Cell::new(tracked.then(gc::Ticket::new)),
-            trial: Cell::new(None),
-            next_drop: Cell::new(0),
-        };
-        let pointer = NonNull::new(Rc::into_raw(Rc::new(allocation)).cast_mut())
+        // Allocate uncommon collector storage before assembling the payload.
+        // Initialize in the final Rc allocation rather than copying a large
+        // Object through two stack temporaries (notably in typed JSON decode).
+        let ticket = tracked.then(gc::Ticket::new);
+        let mut allocation = Rc::<Allocation>::new_uninit();
+        Rc::get_mut(&mut allocation)
+            .expect("a fresh Rc is unique")
+            .write(Allocation {
+                value: RefCell::new(value),
+                tracked,
+                ticket: Cell::new(ticket),
+                trial: Cell::new(None),
+                next_drop: Cell::new(0),
+            });
+        // The unique slot above was initialized exactly once.
+        let allocation = unsafe { allocation.assume_init() };
+        let pointer = NonNull::new(Rc::into_raw(allocation).cast_mut())
             .expect("Rc allocates a nonnull pointer");
         Self {
             pointer,
