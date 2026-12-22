@@ -157,7 +157,7 @@ fn into_record(response: http::Response<ureq::Body>) -> Result<Word, i32> {
                 managed(Object::Array(Array {
                     elements: values,
                     shape: vec![len],
-                    managed_elements: 1,
+                    managed_elements: 1 | xb_abi::GC_LEAF_ELEMENT,
                 })),
             )
         })

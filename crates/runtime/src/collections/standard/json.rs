@@ -13,6 +13,57 @@ pub(in crate::collections) enum Json {
     Object(BTreeMap<String, Json>),
 }
 
+// The detached child leaves a vacant slot in its parent. Store the previous
+// parent in that slot; no stack, recursion, or new allocation is needed. Only
+// unreachable native JSON trees ever temporarily take this representation.
+pub(in crate::collections) struct JsonDrain {
+    current: Json,
+    parent: Json,
+}
+
+impl JsonDrain {
+    pub(in crate::collections) fn new(current: Json) -> Self {
+        Self {
+            current,
+            parent: Json::Null,
+        }
+    }
+
+    pub(in crate::collections) fn step(&mut self) -> bool {
+        use std::mem::replace;
+        let child = match &mut self.current {
+            Json::Array(items) => items.last_mut(),
+            Json::Object(entries) => entries.last_entry().map(|e| e.into_mut()),
+            _ => None,
+        };
+        if let Some(child) = child {
+            let next = replace(child, replace(&mut self.parent, Json::Null));
+            self.parent = replace(&mut self.current, next);
+            return true;
+        }
+        let previous = match &mut self.parent {
+            Json::Array(items) => items.pop().expect("the parent's last slot is a link"),
+            Json::Object(entries) => {
+                entries
+                    .pop_last()
+                    .expect("the parent's last slot is a link")
+                    .1
+            }
+            Json::Null => return false,
+            _ => unreachable!("a parent is a container"),
+        };
+        self.current = replace(&mut self.parent, previous);
+        true
+    }
+}
+
+impl Json {
+    pub(in crate::collections) fn has_children(&self) -> bool {
+        matches!(self, Self::Array(a) if !a.is_empty())
+            || matches!(self, Self::Object(o) if !o.is_empty())
+    }
+}
+
 fn json(value: Json) -> Word {
     object(Object::Json(value))
 }
@@ -322,6 +373,33 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod string_tests {
     use super::*;
+
+    #[test]
+    fn gc_drains_nested_native_trees_one_descent_or_ascent_at_a_time() {
+        let mut value = Json::Text("leaf".into());
+        let depth = 4096;
+        // Each level has a sibling on both sides. Losing the saved parent or
+        // draining a branch in one step changes the exact traversal length.
+        for i in 0..depth {
+            value = if i % 2 == 0 {
+                Json::Array(vec![Json::Null, value, Json::Bool(false)])
+            } else {
+                Json::Object(BTreeMap::from([
+                    ("a".into(), Json::Int(1)),
+                    ("b".into(), value),
+                    ("c".into(), Json::Null),
+                ]))
+            };
+        }
+        let mut object = Object::Json(value);
+        let mut work = 0;
+        while let Some(edge) = object.gc_pop() {
+            assert_eq!(edge, 0); // Native JSON never produces a raw XBN word.
+            work += 1;
+        }
+        assert_eq!(work, 1 + 2 * 3 * depth);
+        assert_eq!(object.gc_pop(), None);
+    }
 
     #[test]
     fn strings_advance_over_source_bytes_not_decoded_characters() {

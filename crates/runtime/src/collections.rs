@@ -1,5 +1,6 @@
 mod associative;
 mod exceptions;
+mod gc;
 mod ownership;
 mod standard;
 mod streams;
@@ -34,6 +35,7 @@ enum Object {
     Exit(u8),
     File(Option<standard::OpenFile>),
     Json(standard::Json),
+    DrainingJson(standard::JsonDrain),
     Regex(regex::Regex),
     DateTime(chrono::DateTime<chrono::Utc>),
     Duration(chrono::TimeDelta),
@@ -50,11 +52,65 @@ impl Object {
     // Published containers change their owned slots through this boundary. Literal
     // builders fill their slots before creating the object.
     fn edit_container(
-        cell: &RefCell<Self>,
-        edit: impl FnOnce(&mut Self) -> Result<(), i32>,
+        cell: &ownership::Allocation,
+        edit: impl FnOnce(&mut Self) -> Result<bool, i32>,
     ) -> Result<Word, i32> {
-        edit(&mut cell.borrow_mut())?;
+        // Numeric writes need no barrier, even in a record with managed siblings.
+        if edit(&mut cell.borrow_mut())? {
+            cell.changed();
+        }
         Ok(0)
+    }
+
+    /// Eligibility depends on storage, not on the current number of children.
+    fn gc_candidate(&self) -> bool {
+        match self {
+            Self::Array(a) => can_hold_cycle(a.managed_elements),
+            Self::Dict(d) => d.gc_candidate(),
+            // Set keys can only be immediate words or immutable strings.
+            Self::Set(_) => false,
+            Self::Record(fields) => fields.iter().any(|v| !matches!(v, Value::Word(_))),
+            Self::Optional(v) => v.owned_handle().is_some_and(|h| h.tracked),
+            Self::Stream(s) => s.has_managed_slots(),
+            _ => false,
+        }
+    }
+
+    // Some(0) consumes a physical slot but is not an owned edge. Even a
+    // noncandidate can own leaves, which the collector must dispose of in slices.
+    fn gc_slot(&self, index: usize) -> Option<Word> {
+        match self {
+            Self::Stream(s) => return s.gc_slot(index),
+            Self::Array(a) if a.managed_elements == 0 => return None,
+            Self::Set(s) if !s.has_managed_slots() => return None,
+            Self::Dict(d) if !d.has_managed_slots() => return None,
+            _ => {}
+        }
+        self.value_at(index)
+            .map(|v| v.owned_handle().map_or(0, Handle::borrowed_word))
+    }
+
+    // Only called for an unreachable payload. Move a single owner out before
+    // releasing it; decrements must run after the payload borrow is closed.
+    fn gc_pop(&mut self) -> Option<Word> {
+        match self {
+            Self::Array(a) => a.elements.pop().map(Value::into_edge),
+            Self::Record(f) => f.pop().map(Value::into_edge),
+            Self::Optional(v) if v.owned_handle().is_some() => {
+                Some(std::mem::replace(v, Value::Word(0)).into_edge())
+            }
+            Self::Dict(d) => d.gc_pop(),
+            Self::Set(s) => s.items.pop().map(Value::into_edge),
+            Self::Stream(s) => s.gc_pop(),
+            Self::Exception(e) => e.gc_pop(),
+            Self::Json(v) if v.has_children() => {
+                let root = std::mem::replace(v, standard::Json::Null);
+                *self = Self::DrainingJson(standard::JsonDrain::new(root));
+                Some(0)
+            }
+            Self::DrainingJson(d) => d.step().then_some(0),
+            _ => None,
+        }
     }
 
     // Positional access permits traversing a large container from a saved index.
@@ -96,18 +152,18 @@ impl Clone for Value {
     }
 }
 
-fn copy_record(value: &RefCell<Object>) -> Handle {
+fn copy_record(value: &ownership::Allocation) -> Handle {
     let record = value.borrow();
     let Object::Record(fields) = &*record else {
         unreachable!("the compiler supplies a record pointer")
     };
-    Handle::new(Object::Record(fields.clone()))
+    Handle::new_classified(Object::Record(fields.clone()), value.tracked)
 }
 
 impl Value {
     // The compiler supplies the storage kind of the element.
     unsafe fn copy_from(value: Word, kind: Word) -> Self {
-        match kind {
+        match kind & !xb_abi::GC_LEAF_ELEMENT {
             0 => Self::Word(value),
             1 => Self::Ref(unsafe { Handle::acquire(value) }.expect("a reference is nonnull")),
             2 => Self::Record(copy_record(unsafe { object_at(&value) })),
@@ -146,6 +202,13 @@ impl Value {
         }
     }
 
+    fn into_edge(self) -> Word {
+        match self {
+            Self::Word(_) => 0,
+            v => v.into_word(),
+        }
+    }
+
     fn into_word(self) -> Word {
         match self {
             Self::Word(value) => value,
@@ -155,6 +218,11 @@ impl Value {
             Self::Nullable(None) => 0,
         }
     }
+}
+
+// Legacy object code has no leaf bit; unknown managed storage is conservative.
+fn can_hold_cycle(kind: Word) -> bool {
+    kind != 0 && kind & xb_abi::GC_LEAF_ELEMENT == 0
 }
 
 impl Array {
@@ -249,7 +317,7 @@ pub unsafe extern "C" fn xb_bytes_set(receiver: Word, value: Word, index: Word) 
         let Object::Bytes(bytes) = object else {
             return Err(VALUE_ERROR);
         };
-        write_byte(bytes, index, value)
+        write_byte(bytes, index, value).map(|()| false)
     }) {
         Ok(_) => 0,
         Err(status) => status,
@@ -296,7 +364,7 @@ pub unsafe extern "C" fn xb_array_set(receiver: Word, value: Word, index: Word) 
         };
         let index = checked_index(index, array.elements.len())?;
         unsafe { array.set(index, value) };
-        Ok(())
+        Ok(array.managed_elements != 0)
     }) {
         Ok(_) => 0,
         Err(status) => status,
@@ -364,10 +432,11 @@ pub unsafe extern "C" fn xb_array_update(
                 let args = [lhs.borrowed_word(), rhs];
                 let result = unsafe { text_bytes::execute(Operation::Concat, &args) }?;
                 *lhs = unsafe { Handle::from_owned_word(result) }.expect("concat returns text");
+                return Ok(true);
             }
             _ => return Err(VALUE_ERROR),
         }
-        Ok(())
+        Ok(false)
     }) {
         Ok(_) => 0,
         Err(status) => status,
@@ -450,7 +519,8 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
                 .chunks_exact(2)
                 .map(|pair| unsafe { Value::copy_from(pair[1], pair[0]) })
                 .collect();
-            return Ok(object(Object::Record(fields)));
+            let tracked = args.chunks_exact(2).any(|pair| can_hold_cycle(pair[0]));
+            return Ok(Handle::new_classified(Object::Record(fields), tracked).into_word());
         }
         Operation::CopyStruct => {
             return Ok(copy_record(unsafe { object_at(&args[0]) }).into_word());
@@ -566,41 +636,38 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             let index = checked_index(args[1], fields.len())?;
             let kind = fields[index].kind();
             fields[index] = unsafe { Value::copy_from(args[2], kind) };
-            Ok(())
+            Ok(kind != 0)
         }),
         Operation::CheckIndex => match &*receiver.borrow() {
             Object::Array(array) => array.index(&args[1..]).map(|_| 0),
             Object::Bytes(bytes) => checked_index(args[1], bytes.len()).map(|_| 0),
             _ => Err(VALUE_ERROR),
         },
-        Operation::Set => Object::edit_container(receiver, |object| {
-            match object {
-                Object::Dict(dict) => unsafe { dict.set(args[2], args[1]) }?,
-                Object::Array(array) => {
-                    let index = array.index(&args[2..])?;
-                    unsafe { array.set(index, args[1]) };
-                }
-                Object::Bytes(bytes) => write_byte(bytes, args[2], args[1])?,
-                _ => return Err(VALUE_ERROR),
+        Operation::Set => Object::edit_container(receiver, |object| match object {
+            Object::Dict(dict) => unsafe { dict.set(args[2], args[1]) },
+            Object::Array(array) => {
+                let index = array.index(&args[2..])?;
+                unsafe { array.set(index, args[1]) };
+                Ok(array.managed_elements != 0)
             }
-            Ok(())
+            Object::Bytes(bytes) => write_byte(bytes, args[2], args[1]).map(|()| false),
+            _ => Err(VALUE_ERROR),
         }),
-        Operation::Append => Object::edit_container(receiver, |object| {
-            match object {
-                Object::Array(array) => {
-                    array.elements.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
-                    array
-                        .elements
-                        .push(unsafe { Value::copy_from(args[1], array.managed_elements) });
-                }
-                Object::Bytes(bytes) => {
-                    let value = byte(args[1])?;
-                    bytes.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
-                    bytes.push(value);
-                }
-                _ => return Err(VALUE_ERROR),
+        Operation::Append => Object::edit_container(receiver, |object| match object {
+            Object::Array(array) => {
+                array.elements.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+                array
+                    .elements
+                    .push(unsafe { Value::copy_from(args[1], array.managed_elements) });
+                Ok(array.managed_elements != 0)
             }
-            Ok(())
+            Object::Bytes(bytes) => {
+                let value = byte(args[1])?;
+                bytes.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
+                bytes.push(value);
+                Ok(false)
+            }
+            _ => Err(VALUE_ERROR),
         }),
         Operation::Remove => Object::edit_container(receiver, |object| {
             let Object::Array(array) = object else {
@@ -608,7 +675,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             };
             let index = checked_index(args[1], array.elements.len())?;
             array.elements.remove(index);
-            Ok(())
+            Ok(array.managed_elements != 0)
         }),
         Operation::Len => collection_len(&receiver.borrow()),
         Operation::Dimension => {
@@ -642,8 +709,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             let Object::Dict(dict) = object else {
                 return Err(VALUE_ERROR);
             };
-            unsafe { dict.remove(args[1]) };
-            Ok(())
+            Ok(unsafe { dict.remove(args[1]) })
         }),
         Operation::Keys | Operation::Values => {
             let receiver = receiver.borrow();
@@ -732,6 +798,31 @@ mod tests {
         .filter_map(Value::owned_handle)
         .map(Handle::borrowed_word)
         .collect()
+    }
+
+    #[test]
+    fn leaf_storage_and_typed_record_copy_do_not_become_candidates() {
+        let text = Handle::new(Object::Text("name".into()));
+        let kind = 1 | xb_abi::GC_LEAF_ELEMENT;
+        let mut pending = 0;
+        let make = |op, args: &[Word], pending: &mut Word| unsafe {
+            Handle::from_owned_word(execute(op, args, pending).unwrap()).unwrap()
+        };
+        let rec = make(
+            Operation::StructLiteral,
+            &[kind, text.borrowed_word()],
+            &mut pending,
+        );
+        assert!(!rec.tracked);
+        assert_eq!(rec.borrow().gc_slot(0), Some(text.borrowed_word()));
+        let copy = make(Operation::CopyStruct, &[rec.borrowed_word()], &mut pending);
+        assert!(!copy.tracked);
+        let a = make(Operation::ArrayLiteral, &[kind], &mut pending);
+        assert!(!a.tracked);
+        let dict = make(Operation::DictLiteral, &[1, kind], &mut pending);
+        assert!(!dict.tracked);
+        let uncertain = make(Operation::ArrayLiteral, &[1], &mut pending);
+        assert!(uncertain.tracked);
     }
 
     #[test]
