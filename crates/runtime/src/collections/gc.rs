@@ -187,6 +187,11 @@ pub(super) fn pending() -> bool {
     WAKE.with(|wake| wake.0.get())
 }
 
+// gc_slot returns either zero or a borrowed, live, owned child pointer.
+fn is_tracked(child: Word) -> bool {
+    child != 0 && unsafe { &*(child as *const Allocation) }.tracked
+}
+
 type Link = Option<NonNull<Entry>>;
 /// Stable scratch record. There is exactly one protection (the raw Rc word)
 /// per enrolled node; owned strong counts exclude it.
@@ -380,7 +385,10 @@ impl State {
                 if let Some(child) = edge {
                     self.slot += 1;
                     metric!(m, m.slots += 1);
-                    if child != 0 {
+                    // A known leaf cannot lead back into the cycle. Its
+                    // parent slot is charged, but aliasing the leaf must not
+                    // invalidate the trial (nor require a scratch entry).
+                    if is_tracked(child) {
                         match self.enroll(child) {
                             Ok(mut dest) => unsafe { dest.as_mut().incoming += 1 },
                             Err(err) => {
@@ -421,7 +429,7 @@ impl State {
                 if let Some(child) = edge {
                     self.slot += 1;
                     metric!(m, m.slots += 1);
-                    if child != 0 {
+                    if is_tracked(child) {
                         let dest = unsafe { &*(child as *const Allocation) }
                             .trial
                             .get()
@@ -570,9 +578,18 @@ pub extern "C" fn xb_gc_safe_point() {
     });
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn xb_gc_exit_step() {
+// Only the terminal entry point calls this. The OS reclaims the remaining
+// allocations. Dropping these lists here (or later in TLS destructors) would
+// turn the last bounded slice into an unbounded shutdown traversal. Ordinary
+// worker-thread teardown keeps its cleanup behavior.
+fn terminal_step(abandon: impl FnOnce((Queue, State))) {
     let _ = collect();
+    if pending() {
+        let queue = QUEUE.replace(Queue::new());
+        let state = STATE.replace(State::new());
+        WAKE.with(|wake| wake.set(false));
+        abandon((queue, state));
+    }
     #[cfg(feature = "gc-metrics")]
     if std::env::var_os("XBN_GC_METRICS").is_some_and(|v| v == "1") {
         let m = METRICS.get();
@@ -591,6 +608,11 @@ pub extern "C" fn xb_gc_exit_step() {
             m.finalized
         );
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xb_gc_exit_step() {
+    terminal_step(std::mem::forget);
 }
 
 #[cfg(test)]
@@ -804,5 +826,69 @@ mod tests {
         assert!(METRICS.get().slices - before >= 500);
         #[cfg(feature = "track-allocations")]
         assert_eq!(crate::collections::ownership::xb_check_allocations(), 0);
+    }
+    #[test]
+    fn shared_leaf_aliases_do_not_restart_a_dead_cycle_trial() {
+        start();
+        let cycle = arr();
+        let text = Handle::new(Object::Text("shared leaf".into()));
+        edge(&cycle, &text, 1);
+        edge(&cycle, &cycle, 40);
+        let w = weak(&cycle);
+        drop(cycle);
+        for _ in 0..512 {
+            if !pending() {
+                break;
+            }
+            slice(1).unwrap();
+            drop(text.clone());
+        }
+        assert!(
+            !pending(),
+            "an outside alias to a leaf must not starve the trial"
+        );
+        assert_eq!(w.strong_count(), 0);
+        assert_eq!(METRICS.get().nodes, 1);
+        assert!(matches!(&*text.borrow(),Object::Text(t) if t.as_str()=="shared leaf"));
+
+        let rooted = arr();
+        edge(&rooted, &rooted, 1);
+        edge(&rooted, &text, 1);
+        drop(rooted.clone());
+        assert_eq!(finish(1), 0);
+        assert_eq!(rooted.borrow().gc_slot(1), Some(text.borrowed_word()));
+        drop(rooted);
+        assert_eq!(finish(1), 1);
+    }
+
+    #[test]
+    fn process_exit_detaches_pending_lists_after_at_most_one_slice() {
+        start();
+        let cycle = arr();
+        edge(&cycle, &cycle, BUDGET * 3);
+        let w = weak(&cycle);
+        drop(cycle);
+        for _ in 0..BUDGET * 2 {
+            let stale = arr();
+            drop(stale.clone());
+            drop(stale);
+        }
+        slice(1).unwrap();
+        let start_work = METRICS.get().work;
+        let mut residual = None;
+        terminal_step(|lists| residual = Some(lists));
+        let (queue, state) = residual.expect("the last step must not drain the pending graph");
+        assert!(queue.head.is_some() && state.first.is_some());
+        assert!(METRICS.get().work - start_work <= BUDGET);
+        assert!(QUEUE.with_borrow(|q| q.head.is_none()));
+        assert!(STATE.with_borrow(|s| s.first.is_none() && s.phase == Phase::Idle));
+        assert!(!pending());
+        // A real process abandons the returned lists. Reattach only in this
+        // test so the normal test runner can check the final reference count.
+        QUEUE.set(queue);
+        STATE.set(state);
+        WAKE.with(|wake| wake.set(true));
+        assert_eq!(finish(BUDGET), 1);
+        assert_eq!(w.strong_count(), 0);
     }
 }
