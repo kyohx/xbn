@@ -231,6 +231,9 @@ pub const KEY_ERROR: i32 = 8;
 
 // Resume and StreamPoll return -1 with an owned value, 0 at end, or an error.
 pub const STREAM_YIELDED: i32 = -1;
+/// The low bits describe the yielded value. Independently, the factory
+/// may prove that no current or future frame slot can own a cycle.
+pub const STREAM_LEAF_FRAME: i64 = 1 << 8;
 pub const EXCEPTION_SIGNAL: i32 = 9;
 pub const EXIT_SIGNAL: i32 = 10;
 pub const FILE_ERROR: i32 = 11;

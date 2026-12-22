@@ -21,6 +21,15 @@ true
 20000 false
 OUTPUT
 
+gc_case stream-classification 1 0 0 <<'OUTPUT'
+false
+hello
+record
+true
+0
+3 false
+OUTPUT
+
 gc_case roots 5 0 0 <<'OUTPUT'
 41
 99

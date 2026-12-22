@@ -26,17 +26,12 @@ impl Drop for Frame {
 pub(super) struct Stream {
     resume: Resume,
     element_kind: Word,
+    pub(super) frame_may_cycle: bool,
     frame: Option<Frame>,
     active: bool,
 }
 
 impl Stream {
-    pub(super) fn has_managed_slots(&self) -> bool {
-        self.frame
-            .as_ref()
-            .is_some_and(|f| !f.managed_slots.is_empty())
-    }
-
     pub(super) fn gc_slot(&self, index: usize) -> Option<Word> {
         let frame = self.frame.as_ref()?;
         let &slot = frame.managed_slots.get(index)?;
@@ -65,7 +60,7 @@ pub unsafe extern "C" fn xb_stream_new(
     managed_count: usize,
     args: *const Word,
     argc: usize,
-    element_kind: Word,
+    stream_kind: Word,
 ) -> Word {
     let managed_slots = unsafe { std::slice::from_raw_parts(managed_slots, managed_count) };
     let args = unsafe { std::slice::from_raw_parts(args, argc) };
@@ -76,7 +71,9 @@ pub unsafe extern "C" fn xb_stream_new(
     }
     object(Object::Stream(Stream {
         resume,
-        element_kind,
+        element_kind: stream_kind & !xb_abi::STREAM_LEAF_FRAME,
+        // Old factories have no leaf bit and keep the conservative behavior.
+        frame_may_cycle: stream_kind & xb_abi::STREAM_LEAF_FRAME == 0 && !managed_slots.is_empty(),
         frame: Some(Frame {
             words,
             managed_slots,

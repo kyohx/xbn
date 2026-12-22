@@ -461,7 +461,7 @@ impl Codec {
             parameter_count: 3,
             managed_parameters,
             returns_value: true,
-            yield_type: None,
+            stream_kind: None,
             module: self.module,
         }
     }

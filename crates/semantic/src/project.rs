@@ -770,19 +770,41 @@ impl<'a> World<'a> {
         }
     }
 
-    // Prove the common acyclic shapes without expanding a recursive record
-    // definition. Unknown layouts keep the conservative managed tag.
-    fn is_gc_leaf(&self, ty: &Type) -> bool {
+    pub(super) fn is_gc_leaf(&self, ty: &Type) -> bool {
+        // This is an optimization, not a type restriction. Stop expanding an
+        // unknown or recursive layout, including expanding generic instances.
+        self.prove_gc_leaf(ty, &mut Vec::new(), &mut 64)
+    }
+
+    fn prove_gc_leaf(
+        &self,
+        ty: &Type,
+        path: &mut Vec<(usize, usize)>,
+        remaining_records: &mut usize,
+    ) -> bool {
         match ty {
             Type::String | Type::Bytes | Type::Exception(_) | Type::Set(_) => true,
             Type::Array(inner, _) | Type::Dict(_, inner) | Type::Optional(inner) => {
-                self.is_gc_leaf(inner)
+                self.prove_gc_leaf(inner, path, remaining_records)
             }
-            Type::Struct(id) => self.fields(id).iter().all(|(_, field)| !field.is_managed()),
-            Type::Standard(id) => id
-                .fields()
-                .iter()
-                .all(|(_, field)| !standard::language_type(*field).is_managed()),
+            Type::Struct(id) => {
+                let key = (id.module, id.item);
+                if *remaining_records == 0
+                    || path.contains(&key)
+                    || self.struct_arity(id) != id.arguments.len()
+                {
+                    return false;
+                }
+                *remaining_records -= 1;
+                path.push(key);
+                let leaf = self
+                    .fields(id)
+                    .iter()
+                    .all(|(_, field)| self.prove_gc_leaf(field, path, remaining_records));
+                path.pop();
+                leaf
+            }
+            Type::Standard(id) => id.gc_leaf(),
             Type::Named { .. } | Type::Param(_) => false,
             _ => !ty.is_managed(),
         }

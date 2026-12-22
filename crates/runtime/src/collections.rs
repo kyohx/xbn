@@ -71,7 +71,7 @@ impl Object {
             Self::Set(_) => false,
             Self::Record(fields) => fields.iter().any(|v| !matches!(v, Value::Word(_))),
             Self::Optional(v) => v.owned_handle().is_some_and(|h| h.tracked),
-            Self::Stream(s) => s.has_managed_slots(),
+            Self::Stream(s) => s.frame_may_cycle,
             _ => false,
         }
     }

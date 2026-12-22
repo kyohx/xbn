@@ -395,7 +395,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
                 .map(local_slot)
                 .collect(),
             returns_value: function.returns_value,
-            yield_kind: function.yield_type.as_ref().map(Type::storage_kind),
+            yield_kind: function.stream_kind,
             module: function.module.0,
         },
         current: Some(BlockId(0)),
