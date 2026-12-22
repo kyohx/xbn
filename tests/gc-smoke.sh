@@ -58,4 +58,18 @@ grep -Fq 'preserved across collection' "$workdir/stderr"
 grep -Fq 'diagnostic.xbn:6:' "$workdir/stderr"
 test "$(grep -c '生存オブジェクト' "$workdir/stderr" || true)" = 0
 
+# Both versions of the same scalar loop must raise the same checked exception,
+# including its source and call locations. Isolate pending state in two processes.
+build "$fixtures/gc/scalar-overflow.xbn"
+for mode in idle busy; do
+    status=0
+    XBN_GC_WORK_BUDGET=2 XBN_GC_INTERVAL=0 "$workdir/program" "$mode" >"$workdir/stdout" 2>"$workdir/$mode.err" || status=$?
+    test "$status" -eq 1
+    if test "$mode" = idle; then state=false; else state=true; fi
+    printf '%s\n' "$state" | cmp - "$workdir/stdout"
+done
+cmp "$workdir/idle.err" "$workdir/busy.err"
+grep -Fq '例外型: OverflowError' "$workdir/idle.err"
+grep -Fq 'scalar-overflow.xbn:8:' "$workdir/idle.err"
+
 printf 'Bounded GC smoke tests passed\n'

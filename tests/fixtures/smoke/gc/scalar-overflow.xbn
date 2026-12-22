@@ -1,0 +1,23 @@
+import .support
+import env
+import gc
+
+func increment(value: int) -> int
+    let result = value
+    for i = 1 to 2
+        result += 1
+    next
+    return result
+endfunc
+
+func main()
+    if env.args()[0] == "busy" then
+        support.discard_cycle()
+    endif
+    print(gc.pending())
+    try
+        print(increment(9223372036854775807))
+    finally
+        support.drain()
+    endtry
+endfunc
