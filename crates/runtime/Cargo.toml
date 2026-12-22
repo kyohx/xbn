@@ -9,6 +9,7 @@ crate-type = ["staticlib"]
 
 [features]
 track-allocations = []
+gc-metrics = []
 
 [dependencies]
 hashbrown = { version = "0.17.2", default-features = false }
