@@ -95,8 +95,6 @@ endfunc
 - [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
 - [構文処理の上限と検証](docs/SYNTAX-TESTING.md)
 
-参照カウントと軽量 GC を使い、到達不能な循環参照を自動回収します。
-
 ## ベータ版の制限
 
 - **パッケージ管理**は未実装です。
