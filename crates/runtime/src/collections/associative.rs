@@ -44,6 +44,14 @@ unsafe fn own_key(word: Word, kind: Word) -> Value {
     }
 }
 
+fn key_element_kind(kind: Word) -> Word {
+    if kind == 0 {
+        0
+    } else {
+        kind | xb_abi::GC_LEAF_ELEMENT
+    }
+}
+
 impl<'a> Key<'a> {
     unsafe fn from_arg(word: &'a Word, kind: Word) -> Self {
         if kind == 0 {
@@ -218,7 +226,7 @@ impl Dict {
             entries,
             index,
             key_ref: 1,
-            value_ref: 1,
+            value_ref: 1 | xb_abi::GC_LEAF_ELEMENT,
         }
     }
 
@@ -238,6 +246,25 @@ impl Dict {
         self.entries
             .get(index / 2)
             .map(|(key, value)| if index % 2 == 0 { key } else { value })
+    }
+
+    pub(super) fn has_managed_slots(&self) -> bool {
+        self.key_ref != 0 || self.value_ref != 0
+    }
+
+    pub(super) fn gc_candidate(&self) -> bool {
+        // Managed keys are strings, so only the value can complete a cycle.
+        can_hold_cycle(self.value_ref)
+    }
+
+    pub(super) fn gc_pop(&mut self) -> Option<Word> {
+        let (_, value) = self.entries.last_mut()?;
+        if value.owned_handle().is_some() {
+            return Some(std::mem::replace(value, Value::Word(0)).into_edge());
+        }
+        // The index stores only integer positions. Nothing consults it after
+        // commit, so no hash lookup or index rebuild is necessary on this path.
+        self.entries.pop().map(|(key, _)| key.into_edge())
     }
 
     #[inline]
@@ -271,7 +298,7 @@ impl Dict {
             return 0;
         };
         let value = self.entries[index].1.clone();
-        if self.value_ref == 3 {
+        if self.value_ref & !xb_abi::GC_LEAF_ELEMENT == 3 {
             value.into_word()
         } else {
             object(Object::Optional(value))
@@ -279,14 +306,15 @@ impl Dict {
     }
 
     #[inline]
-    pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<(), i32> {
+    pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<bool, i32> {
         let value = unsafe { Value::copy_from(value, self.value_ref) };
         if let Some(index) = unsafe { self.find(key) } {
             self.entries[index].1 = value;
-            Ok(())
+            Ok(self.value_ref != 0)
         } else {
             let key = unsafe { own_key(key, self.key_ref) };
-            push(&mut self.entries, &mut self.index, (key, value))
+            push(&mut self.entries, &mut self.index, (key, value))?;
+            Ok(self.has_managed_slots())
         }
     }
 
@@ -294,13 +322,14 @@ impl Dict {
         Word::from(unsafe { self.find(key) }.is_some())
     }
 
-    pub(super) unsafe fn remove(&mut self, word: Word) {
+    pub(super) unsafe fn remove(&mut self, word: Word) -> bool {
         let needle = unsafe { Key::from_arg(&word, self.key_ref) };
         let Some(index) = &mut self.index else {
             if let Some(i) = find(&self.entries, None, needle) {
                 self.entries.remove(i);
+                return self.has_managed_slots();
             }
-            return;
+            return false;
         };
         let Ok(entry) = index
             .positions
@@ -308,7 +337,7 @@ impl Dict {
                 needle.matches(self.entries[i].stored_key())
             })
         else {
-            return;
+            return false;
         };
         let (i, _) = entry.remove();
         // Nullable keys are impossible. Clear both slots immediately to release
@@ -323,6 +352,7 @@ impl Dict {
                 index.rebuild(&self.entries);
             }
         }
+        self.has_managed_slots()
     }
 
     pub(super) fn snapshot(&self, keys: bool) -> Word {
@@ -335,12 +365,20 @@ impl Dict {
         Array::from_elements(
             selected,
             vec![self.len()],
-            if keys { self.key_ref } else { self.value_ref },
+            if keys {
+                key_element_kind(self.key_ref)
+            } else {
+                self.value_ref
+            },
         )
     }
 }
 
 impl Set {
+    pub(super) fn has_managed_slots(&self) -> bool {
+        self.key_ref != 0
+    }
+
     pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut set = Self {
             items: literal(args.len() - 1)?,
@@ -359,12 +397,13 @@ impl Set {
     }
 
     #[inline]
-    pub(super) unsafe fn add(&mut self, value: Word) -> Result<(), i32> {
+    pub(super) unsafe fn add(&mut self, value: Word) -> Result<bool, i32> {
         if !self.has(unsafe { Key::from_arg(&value, self.key_ref) }) {
             let item = unsafe { own_key(value, self.key_ref) };
             push(&mut self.items, &mut self.index, item)?;
+            return Ok(self.has_managed_slots());
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) unsafe fn contains(&self, value: Word) -> Word {
@@ -398,7 +437,11 @@ impl Set {
     }
 
     pub(super) fn snapshot(&self) -> Word {
-        Array::from_elements(self.items.clone(), vec![self.items.len()], self.key_ref)
+        Array::from_elements(
+            self.items.clone(),
+            vec![self.items.len()],
+            key_element_kind(self.key_ref),
+        )
     }
 }
 

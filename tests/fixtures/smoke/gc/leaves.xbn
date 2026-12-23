@@ -1,0 +1,27 @@
+' Born-empty containers of known leaf types do not acquire GC tickets when shared.
+import gc
+
+struct Pair
+    left: int
+    right: int
+endstruct
+
+func share()
+    let numbers = [1, 2]
+    let numbers2 = numbers
+    let strings: str[] = []
+    let strings2 = strings
+    append(strings2, "a")
+    let pairs: Pair[] = []
+    let pairs2 = pairs
+    append(pairs2, Pair(1, 2))
+    let index: dict[str, str] = {}
+    let index2 = index
+    index2["a"] = "b"
+    print(numbers2[0], strings[0], pairs[0].right, index["a"])
+endfunc
+
+func main()
+    share()
+    print(gc.pending(), gc.collect())
+endfunc

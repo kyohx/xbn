@@ -60,7 +60,8 @@ pub struct HirFunction {
     pub parameter_count: usize,
     pub managed_parameters: Vec<LocalId>,
     pub returns_value: bool,
-    pub yield_type: Option<Type>,
+    /// Factory ABI: yielded value representation plus independent frame classification.
+    pub stream_kind: Option<i64>,
     pub module: ModuleId,
 }
 
@@ -232,6 +233,7 @@ struct Analyzer<'world, 'source> {
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     yield_type: Option<Type>,
+    stream_frame_may_cycle: std::cell::Cell<bool>,
 }
 
 impl<'world, 'source> Analyzer<'world, 'source> {
@@ -241,6 +243,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             module,
             result,
             yield_type: None,
+            stream_frame_may_cycle: Default::default(),
             scopes: vec![HashMap::new()],
             local_count: 0,
             managed_locals: Vec::new(),
@@ -266,7 +269,14 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 .take_while(|id| (id.0 as usize) < parameter_count)
                 .collect(),
             returns_value: self.result != Type::Void && self.yield_type.is_none(),
-            yield_type: self.yield_type,
+            stream_kind: self.yield_type.map(|ty| {
+                let flags = if self.stream_frame_may_cycle.get() {
+                    0
+                } else {
+                    xb_abi::STREAM_LEAF_FRAME
+                };
+                ty.storage_kind() | flags
+            }),
             module: self.module,
         }
     }
@@ -860,6 +870,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     }
 
     fn allocate_local(&mut self, ty: &Type, span: Span) -> Result<LocalId, Diagnostic> {
+        self.note_stream_type(ty);
         let id = LocalId(self.local_count);
         self.local_count = self
             .local_count
@@ -942,7 +953,29 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         Ok(value)
     }
 
+    fn note_stream_type(&self, ty: &Type) {
+        if self.yield_type.is_some()
+            && !self.stream_frame_may_cycle.get()
+            && !self.world.is_gc_leaf(ty)
+        {
+            self.stream_frame_may_cycle.set(true);
+        }
+    }
+
     fn expression(
+        &self,
+        expr: &Expr,
+        constant: bool,
+        expected: Option<&Type>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let result = self.expression_inner(expr, constant, expected)?;
+        // MIR can keep an iterable or another temporary in the frame across
+        // a yield. Its type matters even if no source local names it.
+        self.note_stream_type(&result.ty);
+        Ok(result)
+    }
+
+    fn expression_inner(
         &self,
         expr: &Expr,
         constant: bool,
@@ -1350,7 +1383,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 let mut resolved = Vec::with_capacity(fields.len() * 2);
                 for ((_, ty), expr) in fields.iter().zip(args) {
                     generics::validate(ty, expr.span)?;
-                    resolved.push(collections::integer(ty.storage_kind(), expr.span));
+                    resolved.push(collections::integer(
+                        self.world.collection_storage_kind(ty),
+                        expr.span,
+                    ));
                     resolved.push(self.typed(expr, ty.clone())?);
                 }
                 return Ok(collections::builtin(

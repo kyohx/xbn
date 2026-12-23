@@ -5,7 +5,7 @@ mod files;
 mod format;
 mod http;
 mod json;
-pub(super) use json::Json;
+pub(super) use json::{Json, JsonDrain};
 mod net;
 mod number;
 pub(super) use number::display_float;
@@ -13,6 +13,10 @@ mod system;
 mod testing;
 
 pub(super) use files::OpenFile;
+use xb_abi::standard::PublicType;
+
+#[cfg(test)]
+mod gc_resources_test;
 
 use std::{
     cell::{Ref, RefMut},
@@ -47,6 +51,7 @@ macro_rules! export {
     };
 }
 
+export!(xb_gc_op, garbage_collection);
 export!(xb_path_op, path);
 export!(xb_files_op, files::dispatch);
 export!(xb_env_op, system::environment);
@@ -61,6 +66,17 @@ export!(xb_datetime_op, datetime::dispatch);
 export!(xb_http_op, http::dispatch);
 export!(xb_format_op, format::dispatch);
 export!(xb_test_op, testing::failure);
+
+fn garbage_collection(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    if !args.0.is_empty() {
+        return Err(VALUE_ERROR);
+    }
+    match op {
+        Operation::GcCollect => super::gc::collect(),
+        Operation::GcPending => Ok(Word::from(super::gc::pending())),
+        _ => Err(VALUE_ERROR),
+    }
+}
 
 fn regex(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     let pattern = args.get(0);
@@ -142,11 +158,12 @@ fn strings(values: Vec<String>) -> Word {
     let values = values
         .into_iter()
         .map(|value| managed(Object::Text(value.into())));
-    Array::from_elements(values.collect(), vec![len], 1)
+    Array::from_elements(values.collect(), vec![len], 1 | xb_abi::GC_LEAF_ELEMENT)
 }
 
-fn record(fields: Vec<Value>) -> Word {
-    object(Object::Record(fields))
+fn record(ty: PublicType, fields: Vec<Value>) -> Word {
+    debug_assert_eq!(fields.len(), ty.fields().len());
+    Handle::new_classified(Object::Record(fields), !ty.gc_leaf()).into_word()
 }
 
 fn path(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {

@@ -4,6 +4,7 @@ pub(super) struct RuntimeIds {
     pub print: FuncId,
     pub report: FuncId,
     pub check_allocations: Option<FuncId>,
+    pub gc: Option<GcHooks>,
     pub start_clock: Option<FuncId>,
     pub retain: FuncId,
     pub release: FuncId,
@@ -12,6 +13,12 @@ pub(super) struct RuntimeIds {
     pub pending_kind: FuncId,
     pub take_pending: FuncId,
     pub restore_pending: FuncId,
+}
+
+pub(super) struct GcHooks {
+    pub has_work: DataId,
+    pub safe_point: FuncId,
+    pub exit_step: FuncId,
 }
 
 impl RuntimeIds {
@@ -62,6 +69,19 @@ impl RuntimeIds {
         } else {
             None
         };
+        // A pure scalar program cannot create a candidate. Do not link the
+        // collector or penalize its loops. Decide program-wide, not per function:
+        // a scalar-only callee can make progress for a cycle left by its caller.
+        let gc = if check_allocations.is_some() {
+            let sig = module.make_signature();
+            Some(GcHooks {
+                has_work: module.declare_data("xb_gc_has_work", Linkage::Import, true, false)?,
+                safe_point: module.declare_function("xb_gc_safe_point", Linkage::Import, &sig)?,
+                exit_step: module.declare_function("xb_gc_exit_step", Linkage::Import, &sig)?,
+            })
+        } else {
+            None
+        };
         let uses_clock = program
             .functions
             .iter()
@@ -95,6 +115,7 @@ impl RuntimeIds {
             take_pending,
             restore_pending,
             check_allocations,
+            gc,
             start_clock,
         })
     }

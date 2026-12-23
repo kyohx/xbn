@@ -191,6 +191,8 @@ operations! {
     JsonFieldOrNull,
     DateParseRfc3339,
     DateFormatRfc3339,
+    GcCollect,
+    GcPending,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -207,6 +209,10 @@ pub enum JsonKind {
 }
 
 pub const JSON_MAX_DEPTH: usize = 128;
+
+/// Allocation metadata: a managed collection element or record field cannot
+/// lead back to its container. The low bits retain their original copy ABI.
+pub const GC_LEAF_ELEMENT: i64 = 4;
 
 pub const PRINT_INT: i64 = 0;
 pub const PRINT_BOOL: i64 = 1;
@@ -225,6 +231,9 @@ pub const KEY_ERROR: i32 = 8;
 
 // Resume and StreamPoll return -1 with an owned value, 0 at end, or an error.
 pub const STREAM_YIELDED: i32 = -1;
+/// The low bits describe the yielded value. Independently, the factory
+/// may prove that no current or future frame slot can own a cycle.
+pub const STREAM_LEAF_FRAME: i64 = 1 << 8;
 pub const EXCEPTION_SIGNAL: i32 = 9;
 pub const EXIT_SIGNAL: i32 = 10;
 pub const FILE_ERROR: i32 = 11;
@@ -291,6 +300,7 @@ impl Operation {
     pub fn runtime_symbol(self) -> &'static str {
         use Operation::*;
         match self {
+            GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
             SystemOs | SystemMonotonic | SystemRun => "xb_system_op",
             PathJoin | PathBasename | PathDirname | PathExtension | PathIsAbsolute => "xb_path_op",

@@ -146,14 +146,17 @@ fn run(args: Arguments<'_>) -> Result<Word, i32> {
     } else {
         child.wait_with_output().map_err(|_| PROCESS_ERROR)?
     };
-    Ok(record(vec![
-        Value::Nullable(
-            output
-                .status
-                .code()
-                .map(|code| Handle::new(Object::Optional(Value::Word(Word::from(code))))),
-        ),
-        managed(Object::Bytes(output.stdout)),
-        managed(Object::Bytes(output.stderr)),
-    ]))
+    Ok(record(
+        PublicType::ProcessResult,
+        vec![
+            Value::Nullable(
+                output
+                    .status
+                    .code()
+                    .map(|code| Handle::new(Object::Optional(Value::Word(Word::from(code))))),
+            ),
+            managed(Object::Bytes(output.stdout)),
+            managed(Object::Bytes(output.stderr)),
+        ],
+    ))
 }

@@ -93,22 +93,40 @@ impl ProgramSymbols {
                     language_signature(module, function.parameter_count, function.returns_value);
                 id
             };
-            let print_ref = module.declare_func_in_func(runtime_ids.print, &mut context.func);
-            define_body(
-                module,
-                &mut context.func,
-                builder_context,
-                function,
-                layout.as_ref().map(|(_, layout)| layout),
-                &self.functions,
-                &self.globals,
-                &mut literals,
-                print_ref,
-                runtime_ids,
-                locations.get_mut(function.module),
-            )?;
-            module.define_function(body, &mut context)?;
-            module.clear_context(&mut context);
+            // Short scalar loops need no repeated poll when entered idle. The
+            // alternate body preserves every safe point and the normal signal ABI.
+            let signature = context.func.signature.clone();
+            let polled = if runtime_ids.gc.is_some() && function.can_skip_idle_gc_in_loop() {
+                Some(module.declare_function(
+                    &format!("xb_gc_busy_{index}"),
+                    Linkage::Local,
+                    &signature,
+                )?)
+            } else {
+                None
+            };
+            for (symbol, fallback) in
+                std::iter::once((body, polled)).chain(polled.map(|busy| (busy, None)))
+            {
+                context.func.signature = signature.clone();
+                let print_ref = module.declare_func_in_func(runtime_ids.print, &mut context.func);
+                define_body(
+                    module,
+                    &mut context.func,
+                    builder_context,
+                    function,
+                    layout.as_ref().map(|(_, layout)| layout),
+                    &self.functions,
+                    &self.globals,
+                    &mut literals,
+                    print_ref,
+                    runtime_ids,
+                    fallback,
+                    locations.get_mut(function.module),
+                )?;
+                module.define_function(symbol, &mut context)?;
+                module.clear_context(&mut context);
+            }
         }
 
         Ok(())

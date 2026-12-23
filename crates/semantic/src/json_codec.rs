@@ -343,7 +343,7 @@ impl Codec {
                             json(),
                         );
                         let path = self.concat(self.path(), self.text(&format!(".{}", name.text)));
-                        values.push(self.int(ty.storage_kind()));
+                        values.push(self.int(world.collection_storage_kind(&ty)));
                         values.push(self.child(world, &ty, value, path, true));
                     }
                     self.op(O::StructLiteral, values, self.ty.clone())
@@ -372,7 +372,7 @@ impl Codec {
                     (
                         self.op(
                             O::ArrayLiteral,
-                            vec![self.int(inner.storage_kind())],
+                            vec![self.int(world.collection_storage_kind(inner))],
                             self.ty.clone(),
                         ),
                         O::JsonArrayLen,
@@ -461,7 +461,7 @@ impl Codec {
             parameter_count: 3,
             managed_parameters,
             returns_value: true,
-            yield_type: None,
+            stream_kind: None,
             module: self.module,
         }
     }

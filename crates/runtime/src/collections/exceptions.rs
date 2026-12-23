@@ -9,6 +9,12 @@ pub(super) struct Exception {
     legacy: bool,
 }
 
+impl Exception {
+    pub(super) fn gc_pop(&mut self) -> Option<Word> {
+        self.caller_locations.pop().map(|_| 0)
+    }
+}
+
 // The caller passes its initialized transfer word. A nonzero word owns one reference.
 unsafe fn pending(slot: *mut Word, value: Handle) {
     let old = unsafe { slot.replace(value.into_word()) };

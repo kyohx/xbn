@@ -1,0 +1,12 @@
+' A pending exit keeps its code through finally and the bounded termination step.
+import .support
+import system
+
+func main()
+    try
+        system.exit(23)
+    finally
+        support.discard_cycle()
+        print("cleanup")
+    endtry
+endfunc

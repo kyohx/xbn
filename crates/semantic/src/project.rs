@@ -576,7 +576,10 @@ impl<'a> World<'a> {
             let mut args = Vec::with_capacity(function.ast.params.len() * 2);
             for (index, parameter) in function.ast.params.iter().enumerate() {
                 generics::validate(&parameter.ty, parameter.name.span)?;
-                args.push(collections::integer(parameter.ty.storage_kind(), span));
+                args.push(collections::integer(
+                    self.collection_storage_kind(&parameter.ty),
+                    span,
+                ));
                 args.push(HirExpr {
                     span: parameter.name.span,
                     ty: parameter.ty.clone(),
@@ -756,6 +759,55 @@ impl<'a> World<'a> {
         self.structs[&(id.module, id.item)]
             .constructor
             .map(|index| &self.functions[index])
+    }
+
+    pub(super) fn collection_storage_kind(&self, element: &Type) -> i64 {
+        let kind = element.storage_kind();
+        if kind != 0 && self.is_gc_leaf(element) {
+            kind | xb_abi::GC_LEAF_ELEMENT
+        } else {
+            kind
+        }
+    }
+
+    pub(super) fn is_gc_leaf(&self, ty: &Type) -> bool {
+        // This is an optimization, not a type restriction. Stop expanding an
+        // unknown or recursive layout, including expanding generic instances.
+        self.prove_gc_leaf(ty, &mut Vec::new(), &mut 64)
+    }
+
+    fn prove_gc_leaf(
+        &self,
+        ty: &Type,
+        path: &mut Vec<(usize, usize)>,
+        remaining_records: &mut usize,
+    ) -> bool {
+        match ty {
+            Type::String | Type::Bytes | Type::Exception(_) | Type::Set(_) => true,
+            Type::Array(inner, _) | Type::Dict(_, inner) | Type::Optional(inner) => {
+                self.prove_gc_leaf(inner, path, remaining_records)
+            }
+            Type::Struct(id) => {
+                let key = (id.module, id.item);
+                if *remaining_records == 0
+                    || path.contains(&key)
+                    || self.struct_arity(id) != id.arguments.len()
+                {
+                    return false;
+                }
+                *remaining_records -= 1;
+                path.push(key);
+                let leaf = self
+                    .fields(id)
+                    .iter()
+                    .all(|(_, field)| self.prove_gc_leaf(field, path, remaining_records));
+                path.pop();
+                leaf
+            }
+            Type::Standard(id) => id.gc_leaf(),
+            Type::Named { .. } | Type::Param(_) => false,
+            _ => !ty.is_managed(),
+        }
     }
 
     pub(super) fn fields(&self, id: &Nominal) -> Vec<(&'a Name, Type)> {

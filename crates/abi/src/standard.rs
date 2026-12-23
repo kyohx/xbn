@@ -16,6 +16,7 @@ pub enum Module {
     Datetime,
     Http,
     Test,
+    Gc,
 }
 
 impl Module {
@@ -33,6 +34,7 @@ impl Module {
         Self::Datetime,
         Self::Http,
         Self::Test,
+        Self::Gc,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -57,6 +59,7 @@ impl Module {
             Self::Datetime => "datetime",
             Self::Http => "http",
             Self::Test => "test",
+            Self::Gc => "gc",
         }
     }
 
@@ -162,6 +165,43 @@ impl PublicType {
         match self {
             Self::Zone => Some(&[("Local", ZONE_LOCAL), ("Utc", ZONE_UTC)]),
             _ => None,
+        }
+    }
+
+    /// Whether this native layout is statically known not to participate in a
+    /// reference cycle. Owning handles (such as a dictionary of strings) is
+    /// different from owning a path that can lead back to this record.
+    pub fn gc_leaf(self) -> bool {
+        match self {
+            Self::File
+            | Self::TcpStream
+            | Self::TcpListener
+            | Self::UdpSocket
+            | Self::Json
+            | Self::DateTime
+            | Self::Zone
+            | Self::Duration
+            | Self::Regex => true,
+            Self::ProcessResult
+            | Self::Datagram
+            | Self::Date
+            | Self::Time
+            | Self::Options
+            | Self::Response => self.fields().iter().all(|(_, field)| {
+                matches!(
+                    field,
+                    Type::Int
+                        | Type::Float
+                        | Type::Bool
+                        | Type::String
+                        | Type::OptionalString
+                        | Type::OptionalInt
+                        | Type::Bytes
+                        | Type::Strings
+                        | Type::StringDict
+                        | Type::StringArraysDict
+                )
+            }),
         }
     }
 
@@ -312,6 +352,8 @@ functions! {
     Random.seed(seed: Int) -> Void => RandomSeed;
     Random.int(min: Int, max: Int) -> Int => RandomInt;
     Random.float() -> Float => RandomFloat;
+    Gc.collect() -> Int => GcCollect;
+    Gc.pending() -> Bool => GcPending;
     System.exit(code: Int) -> Void => SystemExit;
     System.os() -> String => SystemOs;
     System.monotonic_ns() -> Int => SystemMonotonic;

@@ -1,0 +1,19 @@
+' Even a scalar-only callee with no allocation advances its caller's pending cycle.
+import .support
+import gc
+
+func count() -> int
+    let total = 0
+    for i = 1 to 20000
+        total += 1
+    next
+    return total
+endfunc
+
+func main()
+    print(count(), gc.pending())
+    support.discard_cycle()
+    print(gc.pending())
+    let total = count()
+    print(total, gc.pending())
+endfunc

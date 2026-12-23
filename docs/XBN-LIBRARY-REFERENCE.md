@@ -22,6 +22,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - [system](#system)
 - [http](#http)
 - [net](#net)
+- [gc](#gc)
 - [test](#test)
 
 ## 組み込み
@@ -4415,6 +4416,110 @@ endfunc
 
 ```text
 closed
+```
+
+## `gc`
+
+`import gc` で、循環参照の自動回収と同じ作業を手動で進められる。
+
+### `gc.collect`
+
+**関数名**　`collect`
+
+**モジュール名**　`gc`
+
+**関数の書式**
+
+```text
+gc.collect() -> int
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　その回に解放を終えた追跡対象の個数。保留作業があっても `0` を返すことがある。
+
+**機能説明**　循環参照の回収を1回分進める。すべての保留作業を終わらせるには `gc.pending()` が false になるまで繰り返す。必要な作業領域を確保できない場合は OverflowError を送出する。
+
+**サンプルコード**
+
+```basic
+import gc
+
+struct Node
+    links: Node[]
+endstruct
+
+func make_cycle()
+    let links: Node[] = []
+    append(links, Node(links))
+endfunc
+
+func main()
+    make_cycle()
+    while gc.pending()
+        gc.collect()
+    endwhile
+    print(gc.pending(), gc.collect())
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+false 0
+```
+
+### `gc.pending`
+
+**関数名**　`pending`
+
+**モジュール名**　`gc`
+
+**関数の書式**
+
+```text
+gc.pending() -> bool
+```
+
+**引数**
+
+- なし。
+
+**戻り値**　回収候補や処理途中の作業が残っていれば true、なければ false。
+
+**機能説明**　回収の保留状態を確認する。ヒープの走査や解放は行わない。true でも解放できる対象があるとは限らない。
+
+**サンプルコード**
+
+```basic
+import gc
+
+struct Node
+    links: Node[]
+endstruct
+
+func make_cycle()
+    let links: Node[] = []
+    append(links, Node(links))
+endfunc
+
+func main()
+    make_cycle()
+    print(gc.pending())
+    while gc.pending()
+        gc.collect()
+    endwhile
+    print(gc.pending())
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+false
 ```
 
 ## `test`

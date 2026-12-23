@@ -1,0 +1,65 @@
+' Keeping owned strings in a stream requires RC, not a GC ticket.
+import gc
+
+struct Item
+    name: str
+endstruct
+
+struct Keeper
+    stream_value: stream[int]
+endstruct
+
+func lines(text: str, items: Item[]) -> stream[str]
+    yield text
+    yield items[0].name
+endfunc
+
+func keep_text(source: stream[str])
+endfunc
+
+func keep_numbers(source: stream[int])
+endfunc
+
+func future() -> stream[int]
+    yield 1
+    let later: Keeper[] = []
+    yield len(later)
+endfunc
+
+func length(owners: Keeper[]) -> stream[int]
+    yield len(owners)
+endfunc
+
+func make_cycle()
+    let owners: Keeper[] = []
+    let source = length(owners)
+    append(owners, Keeper(source))
+endfunc
+
+func drain() -> int
+    let reclaimed = 0
+    let steps = 0
+    while gc.pending()
+        reclaimed += gc.collect()
+        steps += 1
+        if steps > 20000 then
+            throw AssertionError("GC did not finish")
+        endif
+    endwhile
+    return reclaimed
+endfunc
+
+func main()
+    let text = lines("hello", [Item("record")])
+    keep_text(text)
+    print(gc.pending())
+    for line in text
+        print(line)
+    next
+    let waiting = future()
+    keep_numbers(waiting)
+    print(gc.pending())
+    print(drain())
+    make_cycle()
+    print(drain(), gc.pending())
+endfunc

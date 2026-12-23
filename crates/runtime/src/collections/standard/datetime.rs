@@ -22,11 +22,14 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         }
         TimeConstruct => {
             let time = time(args, 0)?;
-            Ok(record(vec![
-                Value::Word(time.hour().into()),
-                Value::Word(time.minute().into()),
-                Value::Word(time.second().into()),
-            ]))
+            Ok(record(
+                PublicType::Time,
+                vec![
+                    Value::Word(time.hour().into()),
+                    Value::Word(time.minute().into()),
+                    Value::Word(time.second().into()),
+                ],
+            ))
         }
         DateTimeLocal | DateTimeUtc | DateTimeInZone => {
             let value = date(args)?.and_time(time(args, 3)?);
@@ -132,11 +135,14 @@ fn time(args: Arguments<'_>, start: usize) -> Result<NaiveTime, i32> {
 }
 
 fn date_record(date: NaiveDate) -> Word {
-    record(vec![
-        Value::Word(date.year().into()),
-        Value::Word(date.month().into()),
-        Value::Word(date.day().into()),
-    ])
+    record(
+        PublicType::Date,
+        vec![
+            Value::Word(date.year().into()),
+            Value::Word(date.month().into()),
+            Value::Word(date.day().into()),
+        ],
+    )
 }
 
 fn instant(value: DateTime<Utc>) -> Word {
