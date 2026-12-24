@@ -12,7 +12,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{isa, settings};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule, object};
 use std::collections::{HashMap, hash_map::Entry};
@@ -526,6 +526,27 @@ fn define_body<'a>(
                     blocks[when_false.0],
                     &[],
                 );
+            }
+            Terminator::Switch {
+                value,
+                ref entries,
+                fallback,
+            } => {
+                let value = storage.read_value(&mut builder, value);
+                let (&(key, first), rest) = entries.split_first().expect("nonempty switch");
+                // Keep a single cheap comparison for a frequently first-matched case.
+                let dispatch = builder.create_block();
+                let matched = builder.ins().icmp_imm_s(IntCC::Equal, value, key);
+                builder
+                    .ins()
+                    .brif(matched, blocks[first.0], &[], dispatch, &[]);
+                builder.switch_to_block(dispatch);
+                let mut select = Switch::new();
+                for &(key, target) in rest {
+                    // The selector is an I64 bit pattern, including for negative values.
+                    select.set_entry(u128::from(key as u64), blocks[target.0]);
+                }
+                select.emit(&mut builder, value, blocks[fallback.0]);
             }
             Terminator::CheckedBinary {
                 dst,

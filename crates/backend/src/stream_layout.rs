@@ -136,57 +136,33 @@ impl StreamLayout {
             }
 
             use Terminator::*;
-            match *block
+            let term = block
                 .terminator
                 .as_ref()
-                .expect("MIR block must be terminated")
-            {
-                Jump(next) => predecessors[next.0].push(b),
-                Branch {
-                    condition,
-                    when_true,
-                    when_false,
+                .expect("MIR block must be terminated");
+            term.for_each_successor(|to| predecessors[to.0].push(b));
+            match *term {
+                Jump(_) | CheckGlobal { .. } => {}
+                Branch { condition, .. }
+                | Switch {
+                    value: condition, ..
                 } => {
                     values[condition.0].read(b);
-                    predecessors[when_true.0].push(b);
-                    predecessors[when_false.0].push(b);
                 }
-                CheckedBinary {
-                    dst,
-                    lhs,
-                    rhs,
-                    next,
-                    overflow,
-                    ..
-                } => {
+                CheckedBinary { dst, lhs, rhs, .. } => {
                     values[lhs.0].read(b);
                     values[rhs.0].read(b);
                     values[dst.0].write(b);
-                    predecessors[next.0].push(b);
-                    predecessors[overflow.0].push(b);
                 }
-                CheckedNegate {
-                    dst,
-                    operand,
-                    next,
-                    overflow,
-                } => {
+                CheckedNegate { dst, operand, .. } => {
                     values[operand.0].read(b);
                     values[dst.0].write(b);
-                    predecessors[next.0].push(b);
-                    predecessors[overflow.0].push(b);
-                }
-                CheckGlobal { next, failure, .. } => {
-                    predecessors[next.0].push(b);
-                    predecessors[failure.0].push(b);
                 }
                 Call {
                     target,
                     ref args,
                     result,
                     status,
-                    next,
-                    failure,
                     ..
                 } => {
                     if let CallTarget::Indirect(value) = target {
@@ -199,19 +175,8 @@ impl StreamLayout {
                         values[dst.0].write(b);
                     }
                     values[status.0].write(b);
-                    predecessors[next.0].push(b);
-                    predecessors[failure.0].push(b);
                 }
-                Yield {
-                    value,
-                    resume,
-                    close,
-                } => {
-                    values[value.0].read(b);
-                    predecessors[resume.0].push(b);
-                    predecessors[close.0].push(b);
-                }
-                Return(Some(value)) => values[value.0].read(b),
+                Yield { value, .. } | Return(Some(value)) => values[value.0].read(b),
                 Return(None) | Signal | Unreachable => {}
             }
         }
