@@ -92,6 +92,11 @@ build "$fixtures/methods/main.xbn"
 test ! -s "$workdir/stderr"
 printf '%s\n' '323 1' 'true false' '3 2 8' '9 10 9' '4' | cmp - "$workdir/stdout"
 
+build "$fixtures/methods/places.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '13 12 70' '26 123 80' '32 100' '8910' '72 10' '70 9' '7 9' '5 6 4' '5 7' '109 100' '7 4' '8 4' '71 70' '4' '82' '71' '123' | cmp - "$workdir/stdout"
+
 build "$fixtures/methods/exit.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
