@@ -169,16 +169,50 @@ fn into_record(response: http::Response<ureq::Body>) -> Result<Word, i32> {
     body.into_reader()
         .read_to_end(&mut data)
         .map_err(|_| NETWORK_ERROR)?;
-    let body = std::str::from_utf8(&data)
-        .ok()
-        .map(|text| Handle::new(Object::Optional(managed(Object::Text(text.into())))));
     Ok(record(
         PublicType::Response,
         vec![
             Value::Word(parts.status.as_u16().into()),
             managed(Object::Dict(Dict::strings(headers))),
-            Value::Nullable(body),
             managed(Object::Bytes(data)),
         ],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn response_copy_keeps_headers_and_bytes_alive_until_the_last_copy_drops() {
+        let response = http::Response::builder()
+            .status(404)
+            .header("x-test", "one")
+            .body(ureq::Body::builder().data([0xff]))
+            .unwrap();
+        let raw = into_record(response).unwrap();
+        let original = unsafe { Handle::from_owned_word(raw) }.unwrap();
+        let (headers, bytes) = {
+            let fields = original.borrow();
+            let Object::Record(fields) = &*fields else {
+                panic!("expected a response record");
+            };
+            let [Value::Word(404), Value::Ref(headers), Value::Ref(bytes)] = fields.as_slice()
+            else {
+                panic!("expected status, headers, and body bytes");
+            };
+            assert!(matches!(&*headers.borrow(), Object::Dict(_)));
+            assert!(matches!(&*bytes.borrow(), Object::Bytes(data) if data == &[0xff]));
+            let weak = |handle: &Handle| {
+                Rc::downgrade(&*unsafe { ownership::observe(handle.borrowed_word()) })
+            };
+            (weak(headers), weak(bytes))
+        };
+        let copy = copy_record(&original);
+        drop(original);
+        assert_eq!((headers.strong_count(), bytes.strong_count()), (1, 1));
+        drop(copy);
+        assert_eq!((headers.strong_count(), bytes.strong_count()), (0, 0));
+    }
 }

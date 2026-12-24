@@ -231,7 +231,6 @@ impl PublicType {
             Self::Response => &[
                 ("status", Type::Int),
                 ("headers", Type::StringArraysDict),
-                ("body", Type::OptionalString),
                 ("body_bytes", Type::Bytes),
             ],
             _ => &[],

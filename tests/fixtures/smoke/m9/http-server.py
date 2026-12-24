@@ -39,7 +39,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = self.headers.get("X-Test", "absent").encode()
             self.reply(200, body, [("Set-Cookie", "one"), ("Set-Cookie", "two")])
         elif self.path == "/invalid":
-            self.reply(404, b"\xff")
+            self.reply(404, b"\x00\xff\x80")
         elif self.path == "/empty":
             self.reply(200)
         elif self.path == "/slow":

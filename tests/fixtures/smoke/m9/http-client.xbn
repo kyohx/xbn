@@ -11,16 +11,23 @@ func main()
     headers["X-Test"] = "private"
     print(options.timeout)
     let response: http.Response = http.get(base + "/same", options)
-    print(response.status, response.body, response.headers["set-cookie"][0], response.headers["set-cookie"][1])
+    print(response.status, decode(response.body_bytes), response.headers["set-cookie"][0], response.headers["set-cookie"][1])
     options.headers["X-Test"] = "updated"
-    print(http.get(base + "/headers", options).body)
-    print(http.get(base + "/headers").body)
-    print(http.get(base + "/cross", options).body)
+    print(decode(http.get(base + "/headers", options).body_bytes))
+    print(decode(http.get(base + "/headers").body_bytes))
+    print(decode(http.get(base + "/cross", options).body_bytes))
     let invalid = http.get(base + "/invalid")
-    print(invalid.status, invalid.body, len(invalid.body_bytes))
-    print((http.get(base + "/empty").body ?? "absent") == "")
-    print(http.post(base + "/echo", "日本").body, http.put(base + "/echo", b"put").body)
-    print(http.patch(base + "/echo", "patch").body, http.delete(base + "/echo").body)
+    let data = invalid.body_bytes
+    print(invalid.status, len(data), data[0], data[1], data[2])
+    try
+        print(decode(data))
+    catch error: ValueError
+        print("invalid UTF-8")
+    endtry
+    let empty = http.get(base + "/empty").body_bytes
+    print(len(empty), decode(empty) == "")
+    print(decode(http.post(base + "/echo", "日本").body_bytes), decode(http.put(base + "/echo", b"put").body_bytes))
+    print(decode(http.patch(base + "/echo", "patch").body_bytes), decode(http.delete(base + "/echo").body_bytes))
     print(http.post(base + "/same", b"body").status)
     print(http.get(base + "/chain/10").status)
     try
