@@ -4,7 +4,19 @@ use crate::{Diagnostic, parse};
 
 /// Formats a single syntactically valid source file without resolving imports.
 pub fn format_source(source: &str) -> Result<String, Diagnostic> {
-    parse(source)?;
+    let program = parse(source)?;
+    let mut boundaries = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            crate::Item::Struct {
+                constructor: Some(c),
+                ..
+            } => Some([c.body.name.span.start, c.end.start]),
+            _ => None,
+        })
+        .flatten()
+        .peekable();
     let mut formatter = Formatter {
         output: String::with_capacity(source.len()),
         statement_start: true,
@@ -15,7 +27,16 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
     for token in lex_for_format(source)? {
         formatter.whitespace(&source[end..token.span.start]);
         if token.kind != Kind::Eof {
-            formatter.token(token.kind, &source[token.span.start..token.span.end]);
+            let boundary = if boundaries.next_if_eq(&token.span.start).is_some() {
+                Some(&source[token.span.start..token.span.end] == "constructor")
+            } else {
+                None
+            };
+            formatter.token(
+                token.kind,
+                &source[token.span.start..token.span.end],
+                boundary,
+            );
         }
         if formatter.output.len() > MAX_SOURCE_BYTES {
             return Err(Limit::FormattedBytes.diagnostic(token.span));
@@ -57,13 +78,19 @@ impl Formatter {
         }
     }
 
-    fn token(&mut self, kind: Kind, text: &str) {
+    fn token(&mut self, kind: Kind, text: &str, constructor: Option<bool>) {
         let comment = matches!(kind, Kind::LineComment | Kind::BlockComment);
         let method_prefix = kind == Kind::Ident
             && ((self.statement_start && matches!(text, "property" | "private"))
                 || (self.method_prefix && text == "property"));
         if self.statement_start && !comment {
+            if constructor == Some(false) {
+                self.block_depth -= 1;
+            }
             self.start_statement(kind);
+            if constructor == Some(true) {
+                self.block_depth += 1;
+            }
         }
 
         let closes_delimiter = matches!(

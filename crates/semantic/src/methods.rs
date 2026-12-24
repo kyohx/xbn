@@ -55,6 +55,18 @@ impl<'w, 's> Analyzer<'w, 's> {
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
+        if self.initializing_receiver
+            && let ExprKind::Name(n) = &source.kind
+            && self.is_self_name(n)
+        {
+            return Err(Diagnostic::new(
+                name.span,
+                format!(
+                    "初期化中の `self` でメソッド `{}` は呼び出せません",
+                    name.text
+                ),
+            ));
+        }
         // A narrowed Optional contains a *copy* of its payload on ordinary reads.
         // Do not silently mutate that copy as though it were a stored receiver.
         let mut base = source;

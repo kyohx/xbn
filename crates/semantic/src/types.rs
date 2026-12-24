@@ -40,6 +40,7 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                 Item::Struct {
                     fields,
                     methods,
+                    constructor,
                     type_params,
                     ..
                 } => {
@@ -65,6 +66,16 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                         resolver
                             .ty(index, &mut field.ty, type_params, &mut Vec::new())
                             .map_err(check)?;
+                    }
+                    if let Some(c) = constructor {
+                        if !type_params.is_empty() {
+                            return Err(check(Diagnostic::new(
+                                c.body.name.span,
+                                "ジェネリック構造体のコンストラクターにはまだ対応していません"
+                                    .into(),
+                            )));
+                        }
+                        resolver.function(index, &mut c.body).map_err(check)?;
                     }
                     for method in methods.iter() {
                         if !type_params.is_empty() {

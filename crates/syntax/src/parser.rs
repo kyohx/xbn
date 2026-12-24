@@ -1,9 +1,9 @@
 use crate::lexer::{Kind, Token, lex, lex_with_nesting};
 use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
-    ArgumentName, BinaryOp, CallArguments, Case, Catch, Comparison, Declaration, Diagnostic, Expr,
-    ExprKind, Function, IfBranch, InterpolationPart, Item, Name, Parameter, Program, Span, Stmt,
-    StmtKind, Type, UnaryOp,
+    ArgumentName, BinaryOp, CallArguments, Case, Catch, Comparison, Constructor, Declaration,
+    Diagnostic, Expr, ExprKind, Function, IfBranch, InterpolationPart, Item, Name, Parameter,
+    Program, Span, Stmt, StmtKind, Type, UnaryOp,
 };
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
@@ -171,6 +171,7 @@ impl Parser<'_> {
         self.line_end()?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
+        let mut constructor = None;
         while !self.take(Kind::EndStruct) {
             if self.current().kind == Kind::Eof {
                 return Err(self
@@ -189,6 +190,25 @@ impl Parser<'_> {
             let property = token.kind == Kind::Ident
                 && self.text(token) == "property"
                 && self.tokens[self.cursor + 1].kind == Kind::Func;
+            if token.kind == Kind::Ident
+                && self.text(token) == "constructor"
+                && self.tokens[self.cursor + 1].kind != Kind::Colon
+            {
+                if private || constructor.is_some() {
+                    return Err(Diagnostic::new(
+                        token.span,
+                        if private {
+                            "コンストラクターに修飾子は指定できません"
+                        } else {
+                            "コンストラクターは構造体に1つだけ宣言できます"
+                        }
+                        .into(),
+                    ));
+                }
+                constructor = Some(Box::new(self.child(Self::constructor)?));
+                self.line_end()?;
+                continue;
+            }
             if token.kind == Kind::Func || property {
                 if property {
                     self.cursor += 1;
@@ -218,7 +238,7 @@ impl Parser<'_> {
                     format!("構造体内の `{}` 宣言には対応していません", self.text(token)),
                 ));
             }
-            if !methods.is_empty() {
+            if !methods.is_empty() || constructor.is_some() {
                 return Err(Diagnostic::new(
                     token.span,
                     "フィールドはすべてのメソッドより前に宣言してください".into(),
@@ -245,6 +265,7 @@ impl Parser<'_> {
             public,
             fields,
             methods,
+            constructor,
         })
     }
 
@@ -280,21 +301,7 @@ impl Parser<'_> {
         self.expect(Kind::Func, "`func`")?;
         let name = self.name()?;
         let type_params = self.type_params()?;
-        let params = self.parenthesized_list(|parser| {
-            let name = parser.name()?;
-            parser.expect(Kind::Colon, "`:`")?;
-            let ty = parser.ty()?;
-            let default = parser
-                .take(Kind::Equal)
-                .then(|| parser.expression(0))
-                .transpose()?;
-            Ok(Parameter {
-                private: false,
-                name,
-                ty,
-                default,
-            })
-        })?;
+        let params = self.parameters()?;
         let result = self.take(Kind::Arrow).then(|| self.ty()).transpose()?;
         self.line_end()?;
         let statements = self.body(&[Kind::EndFunc])?;
@@ -308,6 +315,73 @@ impl Parser<'_> {
             params,
             result,
             statements,
+        })
+    }
+
+    fn parameters(&mut self) -> Result<Vec<Parameter>, Diagnostic> {
+        self.parenthesized_list(|parser| {
+            let name = parser.name()?;
+            parser.expect(Kind::Colon, "`:`")?;
+            let ty = parser.ty()?;
+            let default = parser
+                .take(Kind::Equal)
+                .then(|| parser.expression(0))
+                .transpose()?;
+            Ok(Parameter {
+                private: false,
+                name,
+                ty,
+                default,
+            })
+        })
+    }
+
+    fn constructor(&mut self) -> Result<Constructor, Diagnostic> {
+        let name = self.name()?;
+        if self.current().kind != Kind::LeftParen {
+            return Err(Diagnostic::new(
+                self.current().span,
+                "コンストラクターに名前は指定できません。constructor(引数) と書いてください".into(),
+            ));
+        }
+        let params = self.parameters()?;
+        if self.current().kind == Kind::Arrow {
+            return Err(Diagnostic::new(
+                self.current().span,
+                "コンストラクターに戻り値型は指定できません".into(),
+            ));
+        }
+        self.line_end()?;
+        // Both keywords are contextual: existing functions/fields may use these names.
+        self.nested(|p| {
+            let mut statements = Vec::new();
+            loop {
+                let t = p.current();
+                if t.kind == Kind::Ident
+                    && p.text(t) == "endconstructor"
+                    && matches!(p.tokens[p.cursor + 1].kind, Kind::Newline | Kind::Eof)
+                {
+                    p.cursor += 1;
+                    return Ok(Constructor {
+                        end: t.span,
+                        body: Function {
+                            name,
+                            params,
+                            statements,
+                            type_params: vec![],
+                            result: None,
+                            public: false,
+                            private: false,
+                            property: false,
+                        },
+                    });
+                }
+                if t.kind == Kind::Eof || t.kind == Kind::EndStruct || is_block_end(t.kind) {
+                    return Err(p.expected("`endconstructor`").with_related(Some(name.span)));
+                }
+                statements.push(p.statement()?);
+                p.line_end()?;
+            }
         })
     }
 

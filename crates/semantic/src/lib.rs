@@ -3,6 +3,7 @@ pub use xb_abi::numeric::Binary as NumericBinary;
 mod argument_names;
 mod collections;
 mod conditional;
+mod constructors;
 mod flow;
 mod format;
 mod generics;
@@ -28,6 +29,7 @@ mod walk;
 use project::World;
 pub use project::{
     Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project, analyze_test_project,
+    check_project,
 };
 use std::collections::HashMap;
 pub use xb_syntax::{BinaryOp, Comparison, ExceptionKind, Span, Type, UnaryOp};
@@ -178,6 +180,8 @@ pub enum HirExprKind {
 
 #[derive(Debug)]
 pub enum Callee {
+    /// Checked only; executable HIR never contains a pending constructor.
+    PendingConstructor,
     Direct(FunctionId),
     Method(FunctionId),
     Builtin(Operation),
@@ -236,6 +240,8 @@ struct Analyzer<'world, 'source> {
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     receiver: Option<LocalId>,
+    initializing_receiver: bool,
+    pending_constructor: std::cell::Cell<Option<Span>>,
     member_owner: Option<(usize, usize)>,
     yield_type: Option<Type>,
     stream_frame_may_cycle: std::cell::Cell<bool>,
@@ -248,6 +254,8 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             module,
             result,
             receiver: None,
+            initializing_receiver: false,
+            pending_constructor: Default::default(),
             member_owner: None,
             yield_type: None,
             stream_frame_may_cycle: Default::default(),
@@ -266,6 +274,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     }
 
     fn function(self, statements: Vec<HirStmt>, parameter_count: usize) -> HirFunction {
+        // Record the staging gate only for HIR retained for code generation.
+        if self.world.pending_call.get().is_none()
+            && let Some(span) = self.pending_constructor.get()
+        {
+            self.world.pending_call.set(Some((self.module, span)));
+        }
         HirFunction {
             share_signal_cleanup: false,
             statements,
@@ -567,6 +581,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 HirStmt::Yield(self.typed(value, ty)?)
             }
             StmtKind::Return(value) => {
+                if self.initializing_receiver && value.is_some() {
+                    return Err(Diagnostic::new(
+                        stmt.span,
+                        "コンストラクターの `return` には値を指定できません".into(),
+                    ));
+                }
                 if !self.finally_loops.is_empty() {
                     return Err(Diagnostic::new(
                         stmt.span,
@@ -930,10 +950,16 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 
     fn resolve(&self, name: &Name) -> Result<Option<Binding>, Diagnostic> {
         if self.unavailable_fields.contains(&name.text) {
+            if name.text == "self" {
+                return Err(Diagnostic::new(
+                    name.span,
+                    "初期化前の `self` は既定値に使えません".into(),
+                ));
+            }
             return Err(Diagnostic::new(
                 name.span,
                 format!(
-                    "初期化式から自身や後続のフィールドは参照できません: {}",
+                    "初期化式から自身や後続のフィールド、初期化前のフィールドは参照できません: {}",
                     name.text
                 ),
             ));
@@ -1084,7 +1110,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             }
             ExprKind::Name(name) => {
                 if self.is_self_name(name) {
-                    return Err(Diagnostic::new(name.span, "受け手 `self` 自体は持ち出せません。フィールドの参照かメソッドの呼び出しに使ってください".into()));
+                    let message = if self.initializing_receiver {
+                        "初期化中の `self` 自体は持ち出せません。フィールドの読み書きにだけ使えます"
+                    } else {
+                        "受け手 `self` 自体は持ち出せません。フィールドの参照かメソッドの呼び出しに使ってください"
+                    };
+                    return Err(Diagnostic::new(name.span, message.into()));
                 }
                 if constant
                     && (self.world.is_global(self.module, name)
@@ -1407,6 +1438,38 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ));
                 }
                 id.arguments = supplied.to_vec();
+                if let Some(ctor) = self.world.explicit_constructor(&id) {
+                    let params = &ctor.params;
+                    argument_names::check_positions(
+                        actual,
+                        argument_names::Position::Argument,
+                        params.len(),
+                        |i| params.get(i).map(|p| p.name.text.as_str()),
+                    )?;
+                    let required = params.iter().take_while(|p| p.default.is_none()).count();
+                    if !(required..=params.len()).contains(&args.len()) {
+                        return Err(argument_count(
+                            span,
+                            &name.text,
+                            args.len(),
+                            [(required, params.len())],
+                        ));
+                    }
+                    let arguments = self
+                        .check_arguments(args, params.iter().map(|p| p.ty.clone()))?
+                        .values;
+                    if self.pending_constructor.get().is_none() {
+                        self.pending_constructor.set(Some(span));
+                    }
+                    return Ok(HirExpr {
+                        span,
+                        ty: Type::Struct(id),
+                        kind: HirExprKind::Call {
+                            callee: Callee::PendingConstructor,
+                            args: arguments,
+                        },
+                    });
+                }
                 let declarations = self.world.field_declarations(&id);
                 let fields: Vec<_> = declarations
                     .iter()
@@ -1982,7 +2045,7 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             Ok(ConstantValue::Word(result.into()))
         }
         HirExprKind::Binary(op, lhs, rhs) => {
-            let op = numeric_binary(*op).expect("non-numeric binary operators handled above");
+            let op = numeric_binary(*op).ok_or_else(|| non_constant(expr.span))?;
             evaluate_numeric_constant(op, false, word(lhs)?, word(rhs)?, expr.span)
         }
         HirExprKind::Unary(UnaryOp::BitNot, operand) => Ok(ConstantValue::Word(!word(operand)?)),
@@ -2119,3 +2182,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod constructor_tests;
