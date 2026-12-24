@@ -215,6 +215,12 @@ pub enum Terminator {
         when_true: BlockId,
         when_false: BlockId,
     },
+    /// Integer keys are distinct and retain their first source-order match.
+    Switch {
+        value: ValueId,
+        entries: Vec<(i64, BlockId)>,
+        fallback: BlockId,
+    },
     CheckedBinary {
         dst: ValueId,
         op: CheckedArithmetic,
@@ -261,21 +267,53 @@ pub enum CallTarget {
 }
 
 impl Terminator {
-    fn successors(&self) -> [Option<BlockId>; 2] {
-        match self {
-            Self::Jump(next) => [Some(*next), None],
-            Self::Branch {
-                when_true,
-                when_false,
+    pub fn for_each_successor(&self, mut visit: impl FnMut(BlockId)) {
+        match *self {
+            Self::Jump(next) => visit(next),
+            Self::Switch {
+                ref entries,
+                fallback,
                 ..
-            } => [Some(*when_true), Some(*when_false)],
-            Self::CheckedBinary { next, overflow, .. }
-            | Self::CheckedNegate { next, overflow, .. } => [Some(*next), Some(*overflow)],
-            Self::Call { next, failure, .. } | Self::CheckGlobal { next, failure, .. } => {
-                [Some(*next), Some(*failure)]
+            } => {
+                for &(_, body) in entries {
+                    visit(body);
+                }
+                visit(fallback);
             }
-            Self::Yield { resume, close, .. } => [Some(*resume), Some(*close)],
-            Self::Return(_) | Self::Signal | Self::Unreachable => [None, None],
+            Self::Branch {
+                when_true: a,
+                when_false: b,
+                ..
+            }
+            | Self::CheckedBinary {
+                next: a,
+                overflow: b,
+                ..
+            }
+            | Self::CheckedNegate {
+                next: a,
+                overflow: b,
+                ..
+            }
+            | Self::Call {
+                next: a,
+                failure: b,
+                ..
+            }
+            | Self::CheckGlobal {
+                next: a,
+                failure: b,
+                ..
+            }
+            | Self::Yield {
+                resume: a,
+                close: b,
+                ..
+            } => {
+                visit(a);
+                visit(b);
+            }
+            Self::Return(_) | Self::Signal | Self::Unreachable => {}
         }
     }
 }
@@ -334,17 +372,21 @@ impl MirFunction {
     /// no pending collection. Calls, managed owners, streams, globals, and new
     /// instructions are excluded unless proven incapable of creating work.
     pub fn can_skip_idle_gc_in_loop(&self) -> bool {
-        if !self.managed_slots.is_empty()
-            || self.yield_kind.is_some()
-            || self.blocks.len() > 64
-            || self
-                .blocks
-                .iter()
-                .map(|b| b.instructions.len())
-                .sum::<usize>()
-                > 192
-        {
+        if !self.managed_slots.is_empty() || self.yield_kind.is_some() || self.blocks.len() > 64 {
             return false;
+        }
+        let mut blocks = self.blocks.len();
+        let mut instructions = 0;
+        for block in &self.blocks {
+            instructions += block.instructions.len();
+            if let Some(Terminator::Switch { entries, .. }) = &block.terminator {
+                // Charge the ordered comparisons represented by this compact terminator.
+                blocks += entries.len().saturating_sub(1);
+                instructions += 2 * entries.len(); // integer constant and comparison per key
+            }
+            if blocks > 64 || instructions > 192 {
+                return false;
+            }
         }
         let mut seen = vec![false; self.blocks.len()];
         let mut has_back_edge = false;
@@ -355,6 +397,7 @@ impl MirFunction {
                 term,
                 Terminator::Jump(_)
                     | Terminator::Branch { .. }
+                    | Terminator::Switch { .. }
                     | Terminator::CheckedBinary { .. }
                     | Terminator::CheckedNegate { .. }
                     | Terminator::Return(_)
@@ -374,7 +417,7 @@ impl MirFunction {
                 return false;
             }
             seen[id.0] = true;
-            has_back_edge |= term.successors().into_iter().flatten().any(|to| seen[to.0]);
+            term.for_each_successor(|to| has_back_edge |= seen[to.0]);
         }
         has_back_edge
     }
@@ -394,13 +437,7 @@ impl MirFunction {
                     .terminator
                     .as_ref()
                     .expect("MIR block must be terminated");
-                stack.extend(
-                    terminator
-                        .successors()
-                        .into_iter()
-                        .flatten()
-                        .map(|id| (id, false)),
-                );
+                terminator.for_each_successor(|id| stack.push((id, false)));
             }
         }
         order.reverse();
@@ -1073,6 +1110,15 @@ impl Builder {
     }
 
     fn switch_statement(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
+        // A few ordered comparisons are cheap. Larger integral switches give
+        // the backend the whole dispatch; strings and floats keep their existing semantics.
+        const MIN_SWITCH_KEYS: usize = 8;
+        if matches!(target.ty, Type::Int | Type::Enum(_))
+            && cases.iter().map(|c| c.candidates.len()).sum::<usize>() >= MIN_SWITCH_KEYS
+        {
+            self.integer_switch(target, cases, fallback);
+            return;
+        }
         let float = target.ty == Type::Float;
         let target = self.expression(target);
         let join = self.new_block();
@@ -1094,6 +1140,39 @@ impl Builder {
             self.finish(Terminator::Jump(join));
             self.start(next_case);
         }
+        self.statements(fallback);
+        self.finish(Terminator::Jump(join));
+        self.start(join);
+    }
+
+    fn integer_switch(&mut self, target: &HirExpr, cases: &[HirCase], fallback: &[HirStmt]) {
+        let value = self.expression(target);
+        let join = self.new_block();
+        let otherwise = self.new_block();
+        let bodies: Vec<_> = cases.iter().map(|_| self.new_block()).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut entries = Vec::new();
+        for (case, &body) in cases.iter().zip(&bodies) {
+            for candidate in &case.candidates {
+                let ConstantValue::Word(key) = *candidate else {
+                    unreachable!("integer or enum case must be a word")
+                };
+                if seen.insert(key) {
+                    entries.push((key, body));
+                }
+            }
+        }
+        self.finish(Terminator::Switch {
+            value,
+            entries,
+            fallback: otherwise,
+        });
+        for (case, body) in cases.iter().zip(bodies) {
+            self.start(body);
+            self.statements(&case.body);
+            self.finish(Terminator::Jump(join));
+        }
+        self.start(otherwise);
         self.statements(fallback);
         self.finish(Terminator::Jump(join));
         self.start(join);

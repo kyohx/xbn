@@ -219,6 +219,7 @@ test "$("$workdir/program")" = 300
 printf 'Elseif smoke tests passed\n'
 
 check_xbn_test "$fixtures/m5/test_continue.xbn"
+check_xbn_test "$fixtures/m5/test_int_switch.xbn"
 build examples/continue.xbn
 "$workdir/program" > "$workdir/stdout"
 printf '1\n3\n' > "$workdir/expected"

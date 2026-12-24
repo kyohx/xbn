@@ -1,0 +1,68 @@
+import test
+
+let visits = 0
+
+func counted(value: int) -> int
+    visits += 1
+    return value
+endfunc
+
+func classify(value: int) -> int
+    switch counted(value)
+    case -9223372036854775808
+        return 1
+    case -1, 0, 1
+        return 2
+    case -1, 2
+        return 3
+    case 3, 4, 5
+        return 4
+    case 9223372036854775807
+        return 5
+    endswitch
+    return 6
+endfunc
+
+enum Command
+    Open = 1
+    Close
+    Start
+    Stop
+    Read
+    Write
+    Check
+    Exit
+endenum
+
+func observe(command: Command) -> stream[int]
+    let saved = 13
+    yield 0
+    switch command
+    case Command.Open, Command.Close, Command.Start
+        yield 1
+    case Command.Stop, Command.Read, Command.Write
+        yield 2
+    case Command.Check
+        yield 3
+    case Command.Check, Command.Exit
+        yield saved
+    case else
+        yield -1
+    endswitch
+    yield saved + 1
+endfunc
+
+func test_int_switch()
+    test.assert_equal(classify(-9223372036854775808), 1)
+    test.assert_equal(classify(-1), 2)
+    test.assert_equal(classify(2), 3)
+    test.assert_equal(classify(5), 4)
+    test.assert_equal(classify(9223372036854775807), 5)
+    test.assert_equal(classify(6), 6)
+    test.assert_equal(visits, 6)
+    let total = 0
+    for n in observe(Command.Exit)
+        total += n
+    next
+    test.assert_equal(total, 27)
+endfunc

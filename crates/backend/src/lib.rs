@@ -12,7 +12,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{isa, settings};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule, object};
 use std::collections::{HashMap, hash_map::Entry};
@@ -527,6 +527,47 @@ fn define_body<'a>(
                     &[],
                 );
             }
+            Terminator::Switch {
+                value,
+                ref entries,
+                fallback,
+            } => {
+                let value = storage.read_value(&mut builder, value);
+                let (&(key, first), rest) = entries.split_first().expect("nonempty switch");
+                // Keep a single cheap comparison for a frequently first-matched case.
+                let dispatch = builder.create_block();
+                let matched = builder.ins().icmp_imm_s(IntCC::Equal, value, key);
+                builder
+                    .ins()
+                    .brif(matched, blocks[first.0], &[], dispatch, &[]);
+                builder.switch_to_block(dispatch);
+                let mut select = Switch::new();
+                for &(key, target) in rest {
+                    // The selector is an I64 bit pattern, including for negative values.
+                    select.set_entry(u128::from(key as u64), blocks[target.0]);
+                }
+                // A contiguous run becomes an indirect jump in Cranelift.
+                // For mixed keys on x64 that costs more than ordered branches.
+                // Leave purely sparse switches on Cranelift's comparison tree.
+                if module.isa().name() == "x64"
+                    && select
+                        .entries()
+                        .keys()
+                        .any(|key| select.entries().contains_key(&(key + 1)))
+                {
+                    for &(key, target) in rest {
+                        let next = builder.create_block();
+                        let matched = builder.ins().icmp_imm_s(IntCC::Equal, value, key);
+                        builder
+                            .ins()
+                            .brif(matched, blocks[target.0], &[], next, &[]);
+                        builder.switch_to_block(next);
+                    }
+                    builder.ins().jump(blocks[fallback.0], &[]);
+                } else {
+                    select.emit(&mut builder, value, blocks[fallback.0]);
+                }
+            }
             Terminator::CheckedBinary {
                 dst,
                 op,
@@ -841,6 +882,41 @@ endfunc"#,
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn grouped_switch_keys_count_toward_the_idle_copy_budget() {
+        for (key_count, switch_count, eligible) in [(16, 1, true), (32, 2, false), (64, 1, false)] {
+            let keys = (0..key_count)
+                .map(|i| (i * 37).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let dispatch = format!("switch i\ncase {keys}\nresult = i\nendswitch\n");
+            let program = test_program(&format!(
+                "func classify(n: int) -> int\nlet result = 0\nfor i = 1 to n\n{}\n\
+                 next\nreturn result\nendfunc\nfunc main()\nlet a = [0]\nprint(classify(len(a)))\nendfunc",
+                dispatch.repeat(switch_count)
+            ));
+            let function = &program.functions[0];
+            let entries: Vec<_> = function
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.terminator {
+                    Some(Terminator::Switch { entries, .. }) => Some(entries.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(entries, vec![key_count; switch_count]);
+            assert_eq!(function.can_skip_idle_gc_in_loop(), eligible, "{entries:?}");
+            let bytes = emit_object(&program).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            assert_eq!(
+                file.symbols()
+                    .any(|s| s.name().is_ok_and(|n| n.contains("xb_gc_busy_"))),
+                eligible,
+                "{entries:?}"
+            );
+        }
     }
 
     #[test]
