@@ -3,6 +3,7 @@
 
 import os
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.error
 
 
@@ -185,6 +186,26 @@ class CachePolicyTest(unittest.TestCase):
                 message = f"{method} {path}: {error_text}"
                 self.assertIn(f"::warning::Cache maintenance unavailable: {message}", warning.getvalue())
                 self.assertEqual(json.loads((metrics / "cache-inventory.json").read_text()), {"error": message})
+
+    def test_incomplete_inventory_response_warns_without_deleting(self):
+        wire = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n{}")
+        response = http.client.HTTPResponse(Mock(makefile=Mock(return_value=wire)))
+        response.begin()
+        with tempfile.TemporaryDirectory() as directory:
+            metrics = Path(directory)
+            args = ["ci-cache.py", "maintain", "--ref", "refs/heads/main", "--protected",
+                    self.entry(1)["key"], "--write", "--metrics", str(metrics)]
+            warning = io.StringIO()
+            with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repository"), \
+                    patch("sys.argv", args), \
+                    patch.object(CACHE.urllib.request, "urlopen", return_value=response) as requests, \
+                    contextlib.redirect_stderr(warning):
+                self.assertIsNone(CACHE.main())
+            requests.assert_called_once()
+            self.assertEqual(requests.call_args.args[0].get_method(), "GET")
+            message = f"GET actions/caches: {http.client.IncompleteRead(b'{}', 40)}"
+            self.assertIn(f"::warning::Cache maintenance unavailable: {message}", warning.getvalue())
+            self.assertEqual(json.loads((metrics / "cache-inventory.json").read_text()), {"error": message})
 
     def test_cache_inventory_pagination_and_duplicates(self):
         api = CACHE.GitHub("owner/repository")
