@@ -800,14 +800,11 @@ impl Builder {
                 .unwrap();
             self.own_temporary(result);
             result
-        } else {
-            let float = rhs.ty == Type::Float;
+        } else if rhs.ty == Type::Float {
             let rhs = self.expression(rhs);
-            if float {
-                self.generic_numeric(operator, true, lhs, rhs)
-            } else {
-                self.integer_operation(operator, lhs, rhs)
-            }
+            self.generic_numeric(operator, true, lhs, rhs)
+        } else {
+            self.integer_operation(operator, lhs, rhs)
         }
     }
 
@@ -1375,9 +1372,11 @@ impl Builder {
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     return self.short_circuit(*op, lhs, rhs);
                 }
-                let rhs = self.expression(rhs);
                 match op {
-                    BinaryOp::Compare(op) => self.compare(*op, lhs, rhs),
+                    BinaryOp::Compare(op) => {
+                        let rhs = self.expression(rhs);
+                        self.compare(*op, lhs, rhs)
+                    }
                     op => self.integer_operation(
                         numeric_binary(*op).expect("operator lowered before MIR"),
                         lhs,
@@ -1601,7 +1600,13 @@ impl Builder {
             .unwrap()
     }
 
-    fn integer_operation(&mut self, op: NumericBinary, lhs: ValueId, rhs: ValueId) -> ValueId {
+    fn integer_operation(
+        &mut self,
+        op: NumericBinary,
+        lhs: ValueId,
+        rhs_expr: &HirExpr,
+    ) -> ValueId {
+        let rhs = self.expression(rhs_expr);
         match op {
             NumericBinary::Add | NumericBinary::Subtract | NumericBinary::Multiply => {
                 let (operation, error) = match op {
@@ -1620,17 +1625,28 @@ impl Builder {
                 self.checked_binary(operation, lhs, rhs, failure)
             }
             NumericBinary::IntegerDivide | NumericBinary::Remainder => {
-                let zero = self.integer(0);
-                let zero_divisor = self.compare(Comparison::Equal, rhs, zero);
-                self.reject_if(zero_divisor, RuntimeError::ZeroDivision);
+                let divisor = match rhs_expr.kind {
+                    HirExprKind::Int(value) => Some(value),
+                    _ => None,
+                };
+                if divisor.is_none_or(|value| value == 0) {
+                    let zero = self.integer(0);
+                    let zero_divisor = self.compare(Comparison::Equal, rhs, zero);
+                    self.reject_if(zero_divisor, RuntimeError::ZeroDivision);
+                }
                 let operation = if op == NumericBinary::IntegerDivide {
-                    let min = self.integer(i64::MIN);
-                    let minus_one = self.integer(-1);
-                    let min_dividend = self.compare(Comparison::Equal, lhs, min);
-                    let minus_one_divisor = self.compare(Comparison::Equal, rhs, minus_one);
-                    let overflow =
-                        self.integer_binary(IntegerBinary::BitAnd, min_dividend, minus_one_divisor);
-                    self.reject_if(overflow, RuntimeError::IntegerOverflow);
+                    if divisor.is_none_or(|value| value == -1) {
+                        let min = self.integer(i64::MIN);
+                        let minus_one = self.integer(-1);
+                        let min_dividend = self.compare(Comparison::Equal, lhs, min);
+                        let minus_one_divisor = self.compare(Comparison::Equal, rhs, minus_one);
+                        let overflow = self.integer_binary(
+                            IntegerBinary::BitAnd,
+                            min_dividend,
+                            minus_one_divisor,
+                        );
+                        self.reject_if(overflow, RuntimeError::IntegerOverflow);
+                    }
                     IntegerBinary::Divide
                 } else {
                     IntegerBinary::Remainder
@@ -1639,9 +1655,11 @@ impl Builder {
             }
             NumericBinary::ShiftLeft | NumericBinary::ShiftRight => {
                 // A valid shift count only uses the low six bits.
-                let high_bits = self.integer(!63);
-                let invalid = self.integer_binary(IntegerBinary::BitAnd, rhs, high_bits);
-                self.reject_if(invalid, RuntimeError::InvalidShift);
+                if !matches!(rhs_expr.kind, HirExprKind::Int(0..=63)) {
+                    let high_bits = self.integer(!63);
+                    let invalid = self.integer_binary(IntegerBinary::BitAnd, rhs, high_bits);
+                    self.reject_if(invalid, RuntimeError::InvalidShift);
+                }
                 let operation = if op == NumericBinary::ShiftLeft {
                     IntegerBinary::ShiftLeft
                 } else {
@@ -1780,6 +1798,69 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    fn integer_errors(op: &str, rhs: &str) -> Vec<RuntimeError> {
+        let source = format!(
+            "func calc(x: int, n: int) -> int\nconst NEG_ONE = -1\nconst SHIFT = 13\nreturn x {op} {rhs}\nendfunc\nfunc main()\nendfunc"
+        );
+        let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+        mir.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|i| match i {
+                Instruction::RecordFailure {
+                    code: FailureCode::Immediate(error),
+                    ..
+                } => Some(*error),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_known_valid_shift_counts_omit_the_range_check() {
+        for op in ["<<", ">>"] {
+            for (count, checked) in [
+                ("0", false),
+                ("SHIFT", false),
+                ("63", false),
+                ("64", true),
+                ("-1", true),
+                ("n", true),
+            ] {
+                assert_eq!(
+                    integer_errors(op, count).contains(&RuntimeError::InvalidShift),
+                    checked,
+                    "{op} {count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_division_keeps_only_possible_errors_for_known_divisors() {
+        for (divisor, zero, overflow) in [
+            ("0", true, false),
+            ("3", false, false),
+            ("NEG_ONE", false, true),
+            ("n", true, true),
+        ] {
+            for op in ["//", "%"] {
+                let errors = integer_errors(op, divisor);
+                assert_eq!(
+                    errors.contains(&RuntimeError::ZeroDivision),
+                    zero,
+                    "{op} {divisor}"
+                );
+                assert_eq!(
+                    errors.contains(&RuntimeError::IntegerOverflow),
+                    op == "//" && overflow,
+                    "{op} {divisor}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn stream_loop_uses_the_poll_status_instead_of_unwrapping_an_envelope() {
