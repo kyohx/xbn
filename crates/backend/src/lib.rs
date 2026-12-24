@@ -885,6 +885,41 @@ endfunc"#,
     }
 
     #[test]
+    fn grouped_switch_keys_count_toward_the_idle_copy_budget() {
+        for (key_count, switch_count, eligible) in [(16, 1, true), (32, 2, false), (64, 1, false)] {
+            let keys = (0..key_count)
+                .map(|i| (i * 37).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let dispatch = format!("switch i\ncase {keys}\nresult = i\nendswitch\n");
+            let program = test_program(&format!(
+                "func classify(n: int) -> int\nlet result = 0\nfor i = 1 to n\n{}\n\
+                 next\nreturn result\nendfunc\nfunc main()\nlet a = [0]\nprint(classify(len(a)))\nendfunc",
+                dispatch.repeat(switch_count)
+            ));
+            let function = &program.functions[0];
+            let entries: Vec<_> = function
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.terminator {
+                    Some(Terminator::Switch { entries, .. }) => Some(entries.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(entries, vec![key_count; switch_count]);
+            assert_eq!(function.can_skip_idle_gc_in_loop(), eligible, "{entries:?}");
+            let bytes = emit_object(&program).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            assert_eq!(
+                file.symbols()
+                    .any(|s| s.name().is_ok_and(|n| n.contains("xb_gc_busy_"))),
+                eligible,
+                "{entries:?}"
+            );
+        }
+    }
+
+    #[test]
     fn typed_json_record_shares_exception_cleanup_without_removing_release() {
         let fields: String = (0..64).map(|i| format!("    f{i}: str\n")).collect();
         let source = format!(

@@ -372,17 +372,21 @@ impl MirFunction {
     /// no pending collection. Calls, managed owners, streams, globals, and new
     /// instructions are excluded unless proven incapable of creating work.
     pub fn can_skip_idle_gc_in_loop(&self) -> bool {
-        if !self.managed_slots.is_empty()
-            || self.yield_kind.is_some()
-            || self.blocks.len() > 64
-            || self
-                .blocks
-                .iter()
-                .map(|b| b.instructions.len())
-                .sum::<usize>()
-                > 192
-        {
+        if !self.managed_slots.is_empty() || self.yield_kind.is_some() || self.blocks.len() > 64 {
             return false;
+        }
+        let mut blocks = self.blocks.len();
+        let mut instructions = 0;
+        for block in &self.blocks {
+            instructions += block.instructions.len();
+            if let Some(Terminator::Switch { entries, .. }) = &block.terminator {
+                // Charge the ordered comparisons represented by this compact terminator.
+                blocks += entries.len().saturating_sub(1);
+                instructions += 2 * entries.len(); // integer constant and comparison per key
+            }
+            if blocks > 64 || instructions > 192 {
+                return false;
+            }
         }
         let mut seen = vec![false; self.blocks.len()];
         let mut has_back_edge = false;
