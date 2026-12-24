@@ -241,6 +241,7 @@ struct Analyzer<'world, 'source> {
     result: Type,
     receiver: Option<LocalId>,
     initializing_receiver: bool,
+    pending_constructor: std::cell::Cell<Option<Span>>,
     member_owner: Option<(usize, usize)>,
     yield_type: Option<Type>,
     stream_frame_may_cycle: std::cell::Cell<bool>,
@@ -254,6 +255,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             result,
             receiver: None,
             initializing_receiver: false,
+            pending_constructor: Default::default(),
             member_owner: None,
             yield_type: None,
             stream_frame_may_cycle: Default::default(),
@@ -272,6 +274,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     }
 
     fn function(self, statements: Vec<HirStmt>, parameter_count: usize) -> HirFunction {
+        // Record the staging gate only for HIR retained for code generation.
+        if self.world.pending_call.get().is_none()
+            && let Some(span) = self.pending_constructor.get()
+        {
+            self.world.pending_call.set(Some((self.module, span)));
+        }
         HirFunction {
             share_signal_cleanup: false,
             statements,
@@ -1450,8 +1458,8 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     let arguments = self
                         .check_arguments(args, params.iter().map(|p| p.ty.clone()))?
                         .values;
-                    if self.world.pending_call.get().is_none() {
-                        self.world.pending_call.set(Some((self.module, span)));
+                    if self.pending_constructor.get().is_none() {
+                        self.pending_constructor.set(Some(span));
                     }
                     return Ok(HirExpr {
                         span,

@@ -353,3 +353,107 @@ fn assigning_module_globals_can_throw_before_the_next_field_write() {
         check(&input(body)).unwrap_or_else(|err| panic!("{body}: {err:?}"));
     }
 }
+
+#[test]
+fn explicit_throws_distinguish_construction_from_dynamic_base_type() {
+    for (expr, handler, accepted) in [
+        ("Error(\"bad\")", "ValueError", true),
+        ("ValueError(\"bad\")", "OverflowError", false), // creating the message may fail
+        ("ValueError(\"bad\")", "ZeroDivisionError", true),
+        ("Error(\"bad\")", "Error", false),
+        ("arg", "ValueError", false),
+        ("child", "ZeroDivisionError", true),
+        ("child", "Error", false),
+    ] {
+        let body = format!("try\nthrow {expr}\ncatch e:{handler}\nreturn\nendtry");
+        let src = program("n:int", "arg:Error,child:ValueError", &body, "");
+        if accepted {
+            check(&src).unwrap();
+        } else {
+            fails(&src, "未初期化のフィールド");
+        }
+    }
+}
+
+#[test]
+fn must_throw_prunes_only_the_normal_expression_edge() {
+    for (expr, kind) in [
+        ("1 // 0", "ZeroDivisionError"),
+        ("num % (3-3)", "ZeroDivisionError"),
+        ("9223372036854775807 + 1", "OverflowError"),
+        ("num << 64", "ValueError"),
+        ("num ** -1", "ValueError"),
+        ("(1 // 0) + self.n", "ZeroDivisionError"),
+        ("true and (1 // 0 == 0)", "ZeroDivisionError"),
+    ] {
+        let src = program(
+            "n:int",
+            "num:int",
+            &format!("try\nlet v={expr}\ncatch e:{kind}\nself.n=1\nfinally\nlet ok=0\nendtry"),
+            "",
+        );
+        check(&src).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    for body in [
+        "try\nwhile 1 // 0 > 0\nprint(self.n)\nendwhile\ncatch e:ZeroDivisionError\nself.n=1\nendtry",
+        "try\nlet values=[1]\nvalues[0] += (1//0)\ncatch e:ZeroDivisionError\nself.n=1\nendtry",
+        "try\nlet pair=[1//0,self.n]\ncatch e:ZeroDivisionError\nself.n=1\nendtry",
+    ] {
+        check(&program("n:int", "", body, "")).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    }
+    for expr in [
+        "1 // num",
+        "1 // 2",
+        "flag and (1 // 0 == 0)",
+        "false and (1 // 0 == 0)",
+        "optional ?? (1 // 0)",
+    ] {
+        let body = format!("try\nlet v={expr}\ncatch e:ZeroDivisionError\nself.n=1\nendtry");
+        fails(
+            &program("n:int", "num:int,flag:bool,optional:int?", &body, ""),
+            "未初期化のフィールド",
+        );
+    }
+    fails(
+        &program(
+            "n:int",
+            "",
+            "try\nlet v=self.n+(1//0)\nfinally\nself.n=1\nendtry",
+            "",
+        ),
+        "未初期化のフィールド",
+    );
+    fails(
+        &program(
+            "n:int",
+            "",
+            "try\nlet v=1//0\nfinally\nprint(self.n)\nendtry",
+            "",
+        ),
+        "未初期化のフィールド",
+    );
+}
+
+#[test]
+fn discarded_constructor_calls_do_not_gate_executable_hir() {
+    let input = |main: &str| {
+        format!(
+            "struct Other\nval:int\nconstructor()\nself.val=1\nendconstructor\nendstruct\nstruct Existing\nval:int\nendstruct\n{}",
+            program("n:int", "v:Other=Other()", "self.n=Other().val", main)
+        )
+    };
+    let src = input("print(Existing(34).val)");
+    check(&src).unwrap();
+    analyze(&xb_syntax::parse(&src).unwrap()).unwrap();
+    fails(&src.replace("Other().val", "Other().typo"), "typo");
+    for main in ["print(Other().val)", "print(Box().n)"] {
+        let src = input(main);
+        check(&src).unwrap();
+        assert!(
+            analyze(&xb_syntax::parse(&src).unwrap())
+                .unwrap_err()
+                .message
+                .contains("実行にはまだ")
+        );
+    }
+}
