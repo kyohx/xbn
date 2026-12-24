@@ -116,6 +116,12 @@ fn register(
                 todo.push((inner.as_ref().clone(), ancestry))
             }
             Type::Struct(nominal) => {
+                if direction == Direction::Decode && world.explicit_constructor(nominal).is_some() {
+                    return Err(Diagnostic::new(
+                        span,
+                        format!("コンストラクターを持つ型 `{ty}` は JSON から直接生成できません"),
+                    ));
+                }
                 if world
                     .field_declarations(nominal)
                     .iter()

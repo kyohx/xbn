@@ -78,8 +78,7 @@ fn compiler_main() -> ExitCode {
 
 fn check(input: &Path) -> Result<(), String> {
     check_source_extension(input)?;
-    project::Project::load(input)?.analyze()?;
-    Ok(())
+    project::Project::load(input)?.check()
 }
 
 fn test(args: &[OsString]) -> Result<(), String> {

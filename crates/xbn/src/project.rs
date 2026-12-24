@@ -31,6 +31,12 @@ impl Project {
         Ok(project)
     }
 
+    pub fn check(mut self) -> Result<(), String> {
+        let modules = Self::modules(&mut self.files);
+        xb_semantic::check_project(&modules, &self.initialization_order)
+            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    }
+
     pub fn analyze(mut self) -> Result<CheckedProject, String> {
         let modules = Self::modules(&mut self.files);
         let hir = xb_semantic::analyze_project(&modules, &self.initialization_order)

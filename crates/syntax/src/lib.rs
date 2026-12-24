@@ -100,6 +100,7 @@ pub enum Item {
         public: bool,
         fields: Vec<Parameter>,
         methods: Vec<Function>,
+        constructor: Option<Box<Constructor>>,
     },
     Enum {
         name: Name,
@@ -118,6 +119,13 @@ pub struct Import {
 pub enum ImportKind {
     Standard,
     Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Constructor {
+    /// The keyword supplies the declaration span, not a callable method name.
+    pub body: Function,
+    pub end: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

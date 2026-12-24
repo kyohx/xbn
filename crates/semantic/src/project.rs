@@ -38,7 +38,12 @@ pub fn analyze_project(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
 ) -> Result<HirProgram, ProjectDiagnostic> {
-    analyze_modules(modules, initialization_order, false).map(|(program, _)| program)
+    analyze_modules(modules, initialization_order, false, false).map(|(program, _)| program)
+}
+
+/// Validate all declarations and call sites without producing executable HIR.
+pub fn check_project(modules: &[Module<'_>], order: &[ModuleId]) -> Result<(), ProjectDiagnostic> {
+    analyze_modules(modules, order, false, true).map(|_| ())
 }
 
 pub const TEST_FUNCTION_ENV: &str = "XBN_TEST_FUNCTION";
@@ -47,7 +52,7 @@ pub fn analyze_test_project(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
-    analyze_modules(modules, initialization_order, true)
+    analyze_modules(modules, initialization_order, true, false)
 }
 
 enum EntryPoint {
@@ -66,10 +71,15 @@ fn analyze_modules(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
     testing: bool,
+    check_only: bool,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
     let programs = types::resolve(modules)?;
     let (world, entry) = World::new(modules, &programs, testing)?;
     let program = world.lower(initialization_order, &entry)?;
+    if !check_only && let Some((module, span)) = world.pending_call.get() {
+        return Err(ProjectDiagnostic {module, diagnostic:Diagnostic::new(span,
+            "コンストラクターの実行にはまだ対応していません。型検査には `xbn check` を使ってください".into())});
+    }
     let tests = match entry {
         EntryPoint::Main(_) => Vec::new(),
         EntryPoint::Tests(tests) => tests.into_iter().map(|test| test.name).collect(),
@@ -84,6 +94,7 @@ enum Symbol {
 }
 
 struct Namespace<'a> {
+    explicit_structs: Vec<usize>,
     imports: &'a HashMap<String, ModuleId>,
     symbols: HashMap<&'a str, Symbol>,
     types: HashMap<&'a str, Type>,
@@ -151,7 +162,9 @@ impl DeclaredFunction<'_> {
 }
 
 struct DeclaredStruct<'a> {
+    name: &'a str,
     fields: &'a [Parameter],
+    explicit: Option<&'a Function>,
     methods: HashMap<&'a str, usize>,
     public: bool,
     type_arity: usize,
@@ -160,6 +173,8 @@ struct DeclaredStruct<'a> {
 
 pub(super) struct World<'a> {
     modules: Vec<Namespace<'a>>,
+    // Only type-checking may consume a pending constructor call. Do not expose its HIR to MIR.
+    pub(super) pending_call: Cell<Option<(ModuleId, Span)>>,
     functions: Vec<DeclaredFunction<'a>>,
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
@@ -176,6 +191,7 @@ impl<'a> World<'a> {
     ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
             modules: Vec::new(),
+            pending_call: Cell::new(None),
             functions: Vec::new(),
             globals: Vec::new(),
             constants: Vec::new(),
@@ -189,6 +205,7 @@ impl<'a> World<'a> {
         for (index, (input, program)) in modules.iter().zip(programs).enumerate() {
             let module = ModuleId(index);
             let mut namespace = Namespace {
+                explicit_structs: vec![],
                 imports: &input.imports,
                 symbols: HashMap::new(),
                 types: HashMap::new(),
@@ -208,6 +225,7 @@ impl<'a> World<'a> {
                         name,
                         fields,
                         methods,
+                        constructor: explicit,
                         type_params,
                         public,
                     } => {
@@ -222,7 +240,7 @@ impl<'a> World<'a> {
                         };
                         namespace.types.insert(&name.text, Type::Struct(id.clone()));
                         let required = fields.iter().take_while(|f| f.default.is_none()).count();
-                        let constructor = if required < fields.len() {
+                        let constructor = if explicit.is_none() && required < fields.len() {
                             let constructor = world.functions.len();
                             let function_id = if type_params.is_empty() {
                                 let id = FunctionId(concrete_count);
@@ -280,10 +298,15 @@ impl<'a> World<'a> {
                             });
                             concrete_count += 1;
                         }
+                        if explicit.is_some() {
+                            namespace.explicit_structs.push(item_index);
+                        }
                         world.structs.insert(
                             (index, item_index),
                             DeclaredStruct {
+                                name: &name.text,
                                 fields,
+                                explicit: explicit.as_ref().map(|c| &c.body),
                                 methods: member_functions,
                                 public: *public,
                                 type_arity: type_params.len(),
@@ -453,7 +476,7 @@ impl<'a> World<'a> {
     }
 
     fn lower(
-        self,
+        &self,
         initialization_order: &[ModuleId],
         entry_point: &EntryPoint,
     ) -> Result<HirProgram, ProjectDiagnostic> {
@@ -473,6 +496,26 @@ impl<'a> World<'a> {
             }
         }
 
+        for (index, module) in self.modules.iter().enumerate() {
+            // Source order, rather than hash-map order, determines the first diagnostic.
+            for &item in &module.explicit_structs {
+                let record = &self.structs[&(index, item)];
+                let module_id = ModuleId(index);
+                let ctor = record.explicit.expect("registered explicit constructor");
+                let owner = Nominal {
+                    module: index,
+                    item,
+                    name: record.name.into(),
+                    arguments: vec![],
+                };
+                super::constructors::declaration(self, &owner, record.fields, ctor).map_err(
+                    |diagnostic| ProjectDiagnostic {
+                        module: module_id,
+                        diagnostic,
+                    },
+                )?;
+            }
+        }
         let mut functions = Vec::new();
         for function in self
             .functions
@@ -868,6 +911,9 @@ impl<'a> World<'a> {
         self.structs[&(id.module, id.item)].type_arity
     }
 
+    pub(super) fn explicit_constructor(&self, id: &Nominal) -> Option<&Function> {
+        self.structs.get(&(id.module, id.item))?.explicit
+    }
     pub(super) fn constructor(&self, id: &Nominal) -> Option<&DeclaredFunction<'a>> {
         self.structs[&(id.module, id.item)]
             .constructor

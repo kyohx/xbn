@@ -1404,6 +1404,7 @@ impl Builder {
                 self.assertion(*assertion, args, expr.span);
                 return None;
             }
+            Callee::PendingConstructor => unreachable!("type-check-only HIR cannot be lowered"),
             Callee::Direct(id) | Callee::Method(id) => CallTarget::Direct(*id),
             Callee::Builtin(Operation::Get) if args[0].ty == Type::Bytes => {
                 CallTarget::Runtime(Operation::BytesGet)
