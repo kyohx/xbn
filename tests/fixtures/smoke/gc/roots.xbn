@@ -3,6 +3,7 @@ import .support
 import gc
 
 let current: support.Node[] = []
+let fallback = support.Node(0, [])
 
 func saved() -> support.Node[]
     try
@@ -34,6 +35,11 @@ endfunc
 func replace_and_throw() -> int
     replace_and_drain()
     throw ValueError("detached")
+endfunc
+
+func drop_and_collect() -> int
+    fallback = support.Node(0, [])
+    return support.drain()
 endfunc
 
 func exercise()
@@ -69,6 +75,11 @@ func exercise()
     current = []
     support.drain()
     print(returned[0].value)
+    let absent: support.Node? = null
+    fallback = support.cycle(91)[0]
+    ' The coalesced copy keeps its shared cycle alive after the source is replaced.
+    let retained = (absent ?? fallback).links_after(drop_and_collect())
+    print(retained[0].value, len(fallback.links))
 endfunc
 
 func main()

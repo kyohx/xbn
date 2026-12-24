@@ -217,7 +217,11 @@ impl Analyzer<'_, '_> {
     // Rewrite the checked projections, without analyzing a target or an index twice.
     // Borrow operations return owning aliases after releasing the runtime's RefCell guard.
     pub(super) fn borrow_record(source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
-        if let HirExprKind::Call {
+        if let HirExprKind::Binary(BinaryOp::Coalesce, _, fallback) = &mut receiver.kind {
+            // A coalesced receiver is a temporary, never a place. OptionalValue
+            // copies the present payload; the fallback may only retain a binding.
+            Self::detach_record_value(fallback);
+        } else if let HirExprKind::Call {
             callee: Callee::Builtin(op),
             args,
         } = &mut receiver.kind
@@ -234,11 +238,32 @@ impl Analyzer<'_, '_> {
                     *op = Operation::BorrowField;
                 }
                 (ExprKind::Index { .. }, Operation::Get) => *op = Operation::BorrowElement,
-                // Locals, module variables and computed results already have the right identity.
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    // A nested ?? can forward its last fallback, too. Field/index reads,
+    // constructors and function returns already produce separate records.
+    fn detach_record_value(value: &mut HirExpr) {
+        let kind = match &mut value.kind {
+            HirExprKind::Local(id) => HirExprKind::Local(*id),
+            HirExprKind::Global(id) => HirExprKind::Global(*id),
+            HirExprKind::Binary(BinaryOp::Coalesce, _, rhs) => {
+                return Self::detach_record_value(rhs);
+            }
+            _ => return,
+        };
+        let binding = HirExpr {
+            kind,
+            span: value.span,
+            ty: value.ty.clone(),
+        };
+        value.kind = HirExprKind::Call {
+            callee: Callee::Builtin(Operation::CopyStruct),
+            args: vec![binding],
+        };
     }
 
     pub(super) fn known_shape(&self, expr: &HirExpr) -> Option<Vec<Option<i64>>> {

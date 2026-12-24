@@ -64,6 +64,25 @@ func main()
     let kept = counter.Counter(50, [9]).values()
     print(shared[1], kept[0])
 
+    ' A computed receiver owns its scalar fields but still shares its array fields.
+    let alt = counter.Counter(4, [5])
+    let miss: counter.Counter? = null
+    let hit: counter.Counter? = alt
+    print((miss ?? alt).bump(1), (hit ?? alt).bump(2), alt.n)
+    (miss ?? alt).replace(7)
+    print(alt.items[0], alt.items[1])
+    print((miss ?? (miss ?? outside)).bump(9), outside.n)
+    let outer = Box(alt)
+    let absent: Box? = null
+    print((absent ?? outer).child.bump(3), outer.child.n)
+    print((miss ?? outer.child).bump(4), outer.child.n)
+    print((miss ?? seq[0].child).bump(1), seq[0].child.n)
+    try
+        (miss ?? alt).fail()
+    catch e: ValueError
+        print(alt.n)
+    endtry
+
     try
         by_name["a"].child.read(by_name["a"].child.bump(1), explode())
     catch e: ValueError
