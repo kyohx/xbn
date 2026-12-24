@@ -630,21 +630,16 @@ impl<'a> World<'a> {
         }
         if function.constructor {
             let span = function.ast.name.span;
-            let mut args = Vec::with_capacity(function.ast.params.len() * 2);
+            let mut fields = Vec::with_capacity(function.ast.params.len());
             for (index, parameter) in function.ast.params.iter().enumerate() {
                 generics::validate(&parameter.ty, parameter.name.span)?;
-                args.push(collections::integer(
-                    self.collection_storage_kind(&parameter.ty),
-                    span,
-                ));
-                args.push(HirExpr {
+                fields.push(HirExpr {
                     span: parameter.name.span,
                     ty: parameter.ty.clone(),
                     kind: HirExprKind::Local(LocalId(index as u32)),
                 });
             }
-            let value =
-                collections::builtin(Operation::StructLiteral, args, function.result(), span);
+            let value = self.construct_record(fields, function.result(), span);
             return Ok(analyzer.function(
                 vec![HirStmt::Return(Some(value))],
                 function.ast.params.len(),
@@ -662,6 +657,18 @@ impl<'a> World<'a> {
             statements,
             function.ast.params.len() + usize::from(function.receiver.is_some()),
         ))
+    }
+
+    fn construct_record(&self, fields: Vec<HirExpr>, result: Type, span: Span) -> HirExpr {
+        let mut args = Vec::with_capacity(fields.len() * 2);
+        for field in fields {
+            args.push(collections::integer(
+                self.collection_storage_kind(&field.ty),
+                span,
+            ));
+            args.push(field);
+        }
+        collections::builtin(Operation::StructLiteral, args, result, span)
     }
 
     fn with_defaults(
@@ -739,7 +746,14 @@ impl<'a> World<'a> {
                 kind: HirExprKind::Local(local),
             });
         }
-        let call = direct_call(function.id, args, function.result(), function.ast.name.span);
+        let span = function.ast.name.span;
+        let call = if function.constructor && function.ast.params.iter().any(|p| p.private) {
+            // Defaults have already produced all physical fields. Avoid a second
+            // generated call frame just to allocate the record.
+            self.construct_record(args, function.result(), span)
+        } else {
+            direct_call(function.id, args, function.result(), span)
+        };
         statements.push(if call.ty == Type::Void {
             HirStmt::Call(call)
         } else {
