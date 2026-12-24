@@ -1,0 +1,41 @@
+pub struct Counter
+    n: int
+    items: int[]
+
+    func bump(d: int) -> int
+        self.n += d
+        return self.n
+    endfunc
+
+    func read(a: int, b: int) -> int
+        return self.n * 100 + a * 10 + b
+    endfunc
+
+    func even(n: int) -> bool
+        if n == 0 then
+            return true
+        endif
+        return self.odd(n - 1)
+    endfunc
+
+    func odd(n: int) -> bool
+        if n == 0 then
+            return false
+        endif
+        return self.even(n - 1)
+    endfunc
+
+    func replace(value: int)
+        append(self.items, value)
+        self.items = [value + 1]
+    endfunc
+
+    func values() -> int[]
+        return self.items
+    endfunc
+
+    func fail() -> int
+        self.n += 1
+        throw ValueError("stop")
+    endfunc
+endstruct

@@ -170,11 +170,42 @@ impl Parser<'_> {
         let type_params = self.type_params()?;
         self.line_end()?;
         let mut fields = Vec::new();
+        let mut methods = Vec::new();
         while !self.take(Kind::EndStruct) {
             if self.current().kind == Kind::Eof {
                 return Err(self
                     .expected("`endstruct`")
                     .with_related(self.opening(Kind::EndStruct)));
+            }
+            let token = self.current();
+            if token.kind == Kind::Func {
+                methods.push(self.child(Self::function)?);
+                self.line_end()?;
+                continue;
+            }
+            if token.kind == Kind::Pub {
+                return Err(Diagnostic::new(
+                    token.span,
+                    "`pub` は構造体のメンバーに指定できません".into(),
+                ));
+            }
+            if token.kind == Kind::Ident
+                && self.tokens[self.cursor + 1].kind != Kind::Colon
+                && matches!(
+                    self.text(token),
+                    "static" | "property" | "private" | "constructor"
+                )
+            {
+                return Err(Diagnostic::new(
+                    token.span,
+                    format!("構造体内の `{}` 宣言には対応していません", self.text(token)),
+                ));
+            }
+            if !methods.is_empty() {
+                return Err(Diagnostic::new(
+                    token.span,
+                    "フィールドはすべてのメソッドより前に宣言してください".into(),
+                ));
             }
             let name = self.name()?;
             self.expect(Kind::Colon, "`:`")?;
@@ -191,6 +222,7 @@ impl Parser<'_> {
             type_params,
             public,
             fields,
+            methods,
         })
     }
 

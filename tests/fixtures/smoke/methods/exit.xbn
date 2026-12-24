@@ -1,0 +1,16 @@
+import .counter
+import system
+
+func stop() -> int
+    system.exit(23)
+    return 0
+endfunc
+
+func main()
+    let c = counter.Counter(2, [7])
+    try
+        c.read(c.bump(1), stop())
+    finally
+        print(c.n, c.items[0])
+    endtry
+endfunc

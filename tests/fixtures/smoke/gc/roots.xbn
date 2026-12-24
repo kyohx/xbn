@@ -43,7 +43,12 @@ func exercise()
     catch err: ValueError
         print("kept")
     endtry
+    let node = current[0]
+    support.discard_cycle()
+    let returned = node.links_after(support.drain())
     current = []
+    support.drain()
+    print(returned[0].value)
 endfunc
 
 func main()

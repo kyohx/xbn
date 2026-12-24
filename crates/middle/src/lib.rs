@@ -1404,7 +1404,7 @@ impl Builder {
                 self.assertion(*assertion, args, expr.span);
                 return None;
             }
-            Callee::Direct(id) => CallTarget::Direct(*id),
+            Callee::Direct(id) | Callee::Method(id) => CallTarget::Direct(*id),
             Callee::Builtin(Operation::Get) if args[0].ty == Type::Bytes => {
                 CallTarget::Runtime(Operation::BytesGet)
             }
@@ -1434,6 +1434,9 @@ impl Builder {
             .iter()
             .enumerate()
             .map(|(index, arg)| match target {
+                // Pin the receiver before the explicit arguments; normal temporary
+                // cleanup covers failure in an argument or the call, including exit.
+                _ if index == 0 && matches!(callee, Callee::Method(_)) => self.expression(arg),
                 CallTarget::Runtime(
                     Operation::ArrayLiteral
                     | Operation::ArrayFill
@@ -1893,6 +1896,46 @@ endfunc
             }
         }
         assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn method_receiver_is_pinned_but_never_copied() {
+        // The identical explicit operand of an ordinary direct call still needs a value copy.
+        let src = "struct S\nv: int\nfunc read() -> int\nreturn self.v\nendfunc\nendstruct\n\
+                   func normal(s: S) -> int\nreturn s.v\nendfunc\n\
+                   func via_method(s: S) -> int\nreturn s.read()\nendfunc\n\
+                   func via_function(s: S) -> int\nreturn normal(s)\nendfunc\nfunc main()\nendfunc";
+        let mir = lower(&analyze(&parse(src).unwrap()).unwrap());
+        for (id, expected) in [(2, 0), (3, 1)] {
+            let f = &mir.functions[id];
+            let copies = f
+                .blocks
+                .iter()
+                .filter(|b| {
+                    matches!(
+                        b.terminator,
+                        Some(Terminator::Call {
+                            target: CallTarget::Runtime(Operation::CopyStruct),
+                            ..
+                        })
+                    )
+                })
+                .count();
+            assert_eq!(copies, expected);
+            assert!(f.blocks.iter().any(|b| matches!(
+                b.terminator,
+                Some(Terminator::Call {
+                    target: CallTarget::Direct(_),
+                    ..
+                })
+            )));
+            assert!(
+                f.blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .any(|op| matches!(op, Instruction::Retain { .. }))
+            );
+        }
     }
 
     #[test]
