@@ -65,10 +65,6 @@ fn constructor_grammar_formatting_and_existing_identifiers() {
             keyword,
         );
     }
-    fails(
-        &program("n: int", "", "self.n=1", "").replace("Box\n", "Box[T]\n"),
-        "ジェネリック",
-    );
 }
 #[test]
 fn calls_use_parameters_not_physical_slots_including_alias_and_foreign_types() {

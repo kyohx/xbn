@@ -1428,15 +1428,8 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     span,
                 ));
             }
-            if let Some(Type::Struct(mut id)) = self.world.type_named(self.module, module, name) {
-                let supplied = explicit.as_deref().unwrap_or(&id.arguments);
-                if self.world.struct_arity(&id) != supplied.len() {
-                    return Err(Diagnostic::new(
-                        span,
-                        "構造体の型引数を指定してください".into(),
-                    ));
-                }
-                id.arguments = supplied.to_vec();
+            if let Some(Type::Struct(id)) = self.world.type_named(self.module, module, name) {
+                let id = self.world.bind_struct_arguments(id, name, explicit)?;
                 if let Some(ctor) = self.world.explicit_constructor(&id) {
                     let params = &ctor.ast.params;
                     argument_names::check_positions(
@@ -1455,10 +1448,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         ));
                     }
                     let arguments = self
-                        .check_arguments(args, params.iter().map(|p| p.ty.clone()))?
+                        .check_arguments(
+                            args,
+                            params
+                                .iter()
+                                .map(|p| generics::substitute(&p.ty, &id.arguments)),
+                        )?
                         .values;
                     return Ok(project::direct_call(
-                        ctor.call_id(args.len()),
+                        self.world.member_call_id(ctor, &id, args.len(), span)?,
                         arguments,
                         Type::Struct(id),
                         span,
@@ -1522,16 +1520,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     let arguments = self
                         .check_arguments(args, fields.iter().map(|(_, ty)| ty.clone()))?
                         .values;
-                    let function = if id.arguments.is_empty() {
-                        constructor.call_id(args.len())
-                    } else {
-                        self.world.instantiate(
-                            constructor,
-                            id.arguments.clone(),
-                            args.len(),
-                            span,
-                        )?
-                    };
+                    let function = self
+                        .world
+                        .member_call_id(constructor, &id, args.len(), span)?;
                     return Ok(HirExpr {
                         span,
                         ty: Type::Struct(id),
@@ -2179,3 +2170,6 @@ mod tests {
 
 #[cfg(test)]
 mod constructor_tests;
+
+#[cfg(test)]
+mod generic_method_tests;

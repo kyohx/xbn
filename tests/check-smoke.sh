@@ -116,3 +116,30 @@ XBN
 test -s "$check_dir/constructor.o"
 sed 's/self.n = value/self.n += value/' "$check_dir/constructor.xbn" > "$check_dir/incomplete.xbn"
 check_rejects "$check_dir/incomplete.xbn" '未初期化のフィールド `n`'
+
+# No object may be emitted for a concrete constructor with a missing assignment.
+cat > "$check_dir/generic-incomplete.xbn" <<'XBN'
+struct Box[T]
+    private n: T?
+    constructor(v: T, take: bool)
+        if take then
+            self.n = v
+        endif
+    endconstructor
+endstruct
+func main()
+    let a = Box[int](1, false)
+    let b = Box[str]("two", true)
+endfunc
+XBN
+check_rejects "$check_dir/generic-incomplete.xbn" '未初期化のフィールド `n`'
+if "$check_xbn" build --emit=obj "$check_dir/generic-incomplete.xbn" -o "$check_dir/incomplete.o" 2>"$workdir/stderr"; then
+    return 1
+fi
+grep -Fq '未初期化のフィールド `n`' "$workdir/stderr"
+test ! -e "$check_dir/incomplete.o"
+
+# A public alias stays concrete when called across a module boundary.
+cp "$fixtures/methods/generic_model.xbn" "$check_dir"
+printf 'import .generic_model\nfunc main()\n    let v=generic_model.IntSlot[str]("s")\nendfunc\n' > "$check_dir/fixed-alias.xbn"
+check_rejects "$check_dir/fixed-alias.xbn" '具体型を指す `IntSlot` に型引数は指定できません'

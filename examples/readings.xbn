@@ -1,0 +1,24 @@
+' 整数と文字列の最新値を同じ型で記録する。
+struct Reading[T]
+    private current: T
+
+    constructor(initial: T)
+        self.current = initial
+    endconstructor
+
+    func update(value: T)
+        self.current = value
+    endfunc
+
+    property func latest() -> T
+        return self.current
+    endfunc
+endstruct
+
+func main()
+    let temperature = Reading[int](18)
+    let status = Reading[str]("待機")
+    temperature.update(21)
+    status.update("測定中")
+    print(temperature.latest, status.latest)
+endfunc

@@ -2829,6 +2829,8 @@ func main()
 endfunc
 ```
 
+ジェネリック構造体でも、JSON に変換するのはフィールドだけである。メソッドやプロパティの値は出力しない。
+
 出力は `[true,false]`。構造体の例と対応型は[標準ライブラリ仕様の JSON](XBN-STANDARD-LIBRARY.md#27-json--json)を参照。
 
 ### `json.parse`

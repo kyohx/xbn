@@ -1,0 +1,40 @@
+import .support
+import gc
+
+struct Hold[T]
+    private value: T
+
+    constructor(input: T)
+        self.value = input
+    endconstructor
+
+    property func kept() -> T
+        support.discard_cycle()
+        support.drain()
+        return self.value
+    endfunc
+
+    func replace_then_throw(v: T)
+        self.value = v
+        throw ValueError("replaced")
+    endfunc
+endstruct
+
+func exercise()
+    let first = support.cycle(31)
+    let replacement = support.cycle(53)
+    let holder = Hold[support.Node[]](first)
+    let copy = holder
+    try
+        holder.replace_then_throw(replacement)
+    catch e: ValueError
+        print(copy.kept[0].value, holder.kept[0].value)
+    endtry
+    let from_temp = Hold[support.Node[]](first).kept
+    print(from_temp[0].value)
+endfunc
+
+func main()
+    exercise()
+    print(support.drain() > 0, gc.pending())
+endfunc
