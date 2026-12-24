@@ -82,12 +82,7 @@ func show_forecast(code: str)
     if response.status != 200 then
         throw NetworkError(f"気象庁の予報を取得できませんでした（HTTP {response.status}）")
     endif
-    let body = response.body
-    if body == null then
-        throw ValueError("気象庁の応答を UTF-8 として読み込めませんでした")
-    endif
-
-    print_forecast(body)
+    print_forecast(decode(response.body_bytes))
 endfunc
 
 func main()

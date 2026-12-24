@@ -457,9 +457,11 @@ print(json.stringify(output))
 
 HTTPS では TLS 証明書を検証する。初期版では検証を無効化する設定を提供しない。
 
-応答は `status: int`、`headers: dict[str, str[]]`、`body: str?`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトでは例外を送出する。
+応答は `status: int`、`headers: dict[str, str[]]`、`body_bytes: bytes` を持つ。404 や 500 も HTTP 応答として返し、通信失敗やタイムアウトでは例外を送出する。
 
-`headers` のキーは小文字のヘッダー名。同名のヘッダーの値は受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取得できる。`body_bytes` は本文のバイト列。`body` は有効な UTF-8 の本文ならその文字列、空の本文なら `""`、不正な UTF-8 を含む本文なら `null`。
+`headers` のキーは小文字のヘッダー名。同名のヘッダーの値は受信順の配列にまとめる。たとえば `headers["set-cookie"]` で個々の値を取得できる。
+
+`body_bytes` は受信した本文を変換せずに保持する。テキストとして読むには `decode(response.body_bytes)` を使う。空の本文は空文字列になり、不正な UTF-8 では `decode` が `ValueError` を送出する。
 
 ```basic
 let options = http.request_options(timeout=10.0, headers={"Content-Type": "application/json"})

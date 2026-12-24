@@ -3642,8 +3642,9 @@ endfunc
 | --- | --- |
 | `status: int` | HTTP ステータスコード |
 | `headers: dict[str, str[]]` | 小文字のヘッダー名と、受信順の値の配列 |
-| `body: str?` | UTF-8 の本文。本文が空なら空文字列、不正な UTF-8 なら `null` |
-| `body_bytes: bytes` | 本文の生バイト列 |
+| `body_bytes: bytes` | 受信した本文のバイト列 |
+
+テキストとして読むときは `decode(response.body_bytes)` を使う。空の本文なら空文字列を返す。不正な UTF-8 でも受信は成功し、`decode` が `ValueError` を送出する。
 
 通信例を試すときは、先に次の Python 3 コードを `server.py` に保存して `python3 server.py` で起動する。例はループバックのポート8000を使う。
 
@@ -3735,7 +3736,7 @@ http.get(url: str, options: http.Options) -> http.Response
 - `url` — 送信先の HTTP または HTTPS URL。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
-**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+**戻り値**　ステータス、ヘッダー、本文のバイト列を持つ `http.Response`。
 
 **機能説明**　GET を同期で送信する。対象のリダイレクトを最大10回追跡する。HTTPS から HTTP へのリダイレクトや上限超過には NetworkError。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
 
@@ -3746,7 +3747,7 @@ import http
 
 func main()
     let response = http.get("http://127.0.0.1:8000/")
-    print(response.status, response.body)
+    print(response.status, decode(response.body_bytes))
 endfunc
 ```
 
@@ -3779,7 +3780,7 @@ http.post(url: str, body: bytes, options: http.Options) -> http.Response
 - `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
-**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+**戻り値**　ステータス、ヘッダー、本文のバイト列を持つ `http.Response`。
 
 **機能説明**　POST を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
 
@@ -3790,7 +3791,7 @@ import http
 
 func main()
     let response = http.post("http://127.0.0.1:8000/", "hello")
-    print(response.status, response.body)
+    print(response.status, decode(response.body_bytes))
 endfunc
 ```
 
@@ -3823,7 +3824,7 @@ http.put(url: str, body: bytes, options: http.Options) -> http.Response
 - `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
-**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+**戻り値**　ステータス、ヘッダー、本文のバイト列を持つ `http.Response`。
 
 **機能説明**　PUT を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
 
@@ -3834,7 +3835,7 @@ import http
 
 func main()
     let response = http.put("http://127.0.0.1:8000/", b"hello")
-    print(response.status, response.body)
+    print(response.status, decode(response.body_bytes))
 endfunc
 ```
 
@@ -3867,7 +3868,7 @@ http.patch(url: str, body: bytes, options: http.Options) -> http.Response
 - `body` — 送信する本文。str は UTF-8、bytes はそのまま送る。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
-**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+**戻り値**　ステータス、ヘッダー、本文のバイト列を持つ `http.Response`。
 
 **機能説明**　PATCH を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
 
@@ -3878,7 +3879,7 @@ import http
 
 func main()
     let response = http.patch("http://127.0.0.1:8000/", "hello")
-    print(response.status, response.body)
+    print(response.status, decode(response.body_bytes))
 endfunc
 ```
 
@@ -3908,7 +3909,7 @@ http.delete(url: str, options: http.Options) -> http.Response
 - `url` — 送信先の HTTP または HTTPS URL。
 - `options` — 省略可能。タイムアウトとリクエストヘッダーを指定する。
 
-**戻り値**　ステータス、ヘッダー、UTF-8 の本文、バイト列の本文を持つ http.Response。
+**戻り値**　ステータス、ヘッダー、本文のバイト列を持つ `http.Response`。
 
 **機能説明**　DELETE を同期で送信する。リダイレクトは追跡せず、その応答を返す。 HTTP エラーのステータスも応答として返し、通信失敗や期限切れには NetworkError を送出する。
 
@@ -3919,7 +3920,7 @@ import http
 
 func main()
     let response = http.delete("http://127.0.0.1:8000/")
-    print(response.status, response.body)
+    print(response.status, decode(response.body_bytes))
 endfunc
 ```
 

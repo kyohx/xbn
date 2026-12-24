@@ -3,8 +3,9 @@
 updated
 absent
 absent
-404 null 1
-true
+404 3 0 255 128
+invalid UTF-8
+0 true
 POST:日本 PUT:put
 PATCH:patch DELETE:
 302
