@@ -218,3 +218,138 @@ fn self_cannot_escape_even_after_initialization_and_nested_fields_require_a_valu
     let src = program("n:int = 2", "", "", "let x=json.decode[Box](\"{}\")");
     fails(&format!("{lib}{src}"), "JSON");
 }
+
+#[test]
+fn exit_signal_is_not_a_catch_but_an_invalid_code_is() {
+    let input = |body| format!("import system\n{}", program("n:int", "code:int", body, ""));
+    for body in [
+        "try\nsystem.exit(0)\ncatch e:ValueError\nprint(self.n)\nendtry",
+        "try\nsystem.exit(255)\ncatch e:Error\nprint(self.n)\nendtry",
+        "try\nsystem.exit(code)\ncatch e:ValueError\nself.n=1\nendtry",
+        "try\nsystem.exit(-1)\ncatch e:OverflowError\nprint(self.n)\nendtry",
+    ] {
+        check(&input(body)).unwrap_or_else(|err| panic!("{body}: {err:?}"));
+    }
+    for body in [
+        "try\nsystem.exit(256)\ncatch e:ValueError\nprint(self.n)\nendtry",
+        "try\nsystem.exit(code)\ncatch e:ValueError\nreturn\nendtry",
+        "try\nsystem.exit(0)\nfinally\nprint(self.n)\nendtry",
+    ] {
+        fails(&input(body), "未初期化のフィールド");
+    }
+}
+
+#[test]
+fn switch_uses_only_reachable_values_for_constructor_paths() {
+    let run = |prefix, params, body| format!("{prefix}\n{}", program("n:int", params, body, ""));
+    for src in [
+        run(
+            "",
+            "b: bool",
+            "switch b\ncase false\nself.n=1\ncase true\nself.n=2\ncase else\nprint(self.n)\nendswitch",
+        ),
+        run(
+            "",
+            "",
+            "switch 2*3==6\ncase false\nprint(self.n)\ncase true\nself.n=2\nendswitch",
+        ),
+        run(
+            "enum E\nA=3\nB=8\nendenum",
+            "v:E",
+            "switch v\ncase E.B\nself.n=1\ncase E.A\nself.n=2\nendswitch",
+        ),
+        run(
+            "import datetime",
+            "v:datetime.Zone",
+            "switch v\ncase datetime.Zone.Utc, datetime.Zone.Local\nself.n=1\nendswitch",
+        ),
+        run("", "", "switch -0.0\ncase 0.0\nself.n=1\nendswitch"),
+        run(
+            "",
+            "",
+            "switch 0.0/0.0\ncase 0.0/0.0\nprint(self.n)\ncase else\nself.n=1\nendswitch",
+        ),
+    ] {
+        check(&src).unwrap_or_else(|err| panic!("{src}: {err:?}"));
+    }
+    for src in [
+        run("", "b:bool", "switch b\ncase true\nself.n=1\nendswitch"),
+        run(
+            "enum E\nA=3\nB=8\nendenum",
+            "v:E",
+            "switch v\ncase E.A\nself.n=2\nendswitch",
+        ),
+        run("", "v:int?", "switch v ?? 3\ncase 3\nself.n=2\nendswitch"),
+    ] {
+        fails(&src, "未初期化のフィールド");
+    }
+}
+
+#[test]
+fn typed_arithmetic_routes_only_possible_exceptions_to_handlers() {
+    for (op, catch, passes) in [
+        ("v+1", "ValueError", true),
+        ("v+1", "OverflowError", false),
+        ("v+1", "Error", false),
+        ("v//d", "ValueError", true),
+        ("v//d", "ZeroDivisionError", false),
+        ("v//d", "OverflowError", false),
+        ("v//2", "ZeroDivisionError", true),
+        ("v%d", "OverflowError", true),
+        ("v<<d", "ValueError", false),
+        ("v<<1", "ValueError", true),
+    ] {
+        let src = program(
+            "n:int",
+            "v:int,d:int",
+            &format!("try\nself.n={op}\ncatch e:{catch}\nendtry"),
+            "",
+        );
+        if passes {
+            check(&src).unwrap_or_else(|err| panic!("{op}, {catch}: {err:?}"));
+        } else {
+            fails(&src, "未初期化のフィールド");
+        }
+    }
+    let src = program(
+        "n:int",
+        "b:bool",
+        "try\nif false and self.n==0 then\nreturn\nendif\nself.n=1\ncatch e:ValueError\nendtry",
+        "",
+    );
+    check(&src).unwrap();
+    let src = format!(
+        "func f() -> int\nthrow ValueError(\"v\")\nendfunc\n{}",
+        program(
+            "n:int",
+            "",
+            "try\nself.n=f()\ncatch e:ValueError\nendtry",
+            ""
+        )
+    );
+    fails(&src, "未初期化のフィールド");
+}
+
+#[test]
+fn assigning_module_globals_can_throw_before_the_next_field_write() {
+    let input = |body| {
+        format!(
+            "let first=Box()\nlet later=1\n{}",
+            program("n:int", "", body, "")
+        )
+    };
+    for body in [
+        "try\nlater=2\nself.n=1\ncatch e:ValueError\nendtry",
+        "try\nlater=2\nself.n=1\ncatch e:Error\nprint(self.n)\nendtry",
+    ] {
+        fails(&input(body), "未初期化のフィールド");
+    }
+    for body in [
+        "try\nlater=2\nself.n=1\ncatch e:ValueError\nself.n=3\nendtry",
+        "try\nlater=2\ncatch e:ValueError\nreturn\nfinally\nself.n=3\nendtry",
+        "try\nlater=2\nself.n=1\ncatch e:FileError\nendtry",
+        "try\nlet local=2\nself.n=local\ncatch e:ValueError\nendtry",
+    ] {
+        check(&input(body)).unwrap_or_else(|err| panic!("{body}: {err:?}"));
+    }
+}

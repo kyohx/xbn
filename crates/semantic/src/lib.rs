@@ -2037,7 +2037,7 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             Ok(ConstantValue::Word(result.into()))
         }
         HirExprKind::Binary(op, lhs, rhs) => {
-            let op = numeric_binary(*op).expect("non-numeric binary operators handled above");
+            let op = numeric_binary(*op).ok_or_else(|| non_constant(expr.span))?;
             evaluate_numeric_constant(op, false, word(lhs)?, word(rhs)?, expr.span)
         }
         HirExprKind::Unary(UnaryOp::BitNot, operand) => Ok(ConstantValue::Word(!word(operand)?)),

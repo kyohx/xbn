@@ -1,5 +1,6 @@
 //! Explicit constructors are checked before allocation/lowering is enabled.
 use super::*;
+use std::collections::HashSet;
 use xb_syntax::{Function, Nominal, Parameter};
 
 pub(super) fn declaration(
@@ -60,7 +61,11 @@ pub(super) fn declaration(
         ));
     }
     let statements = body.statements(&ctor.statements)?;
-    let guard = Init { fields, this };
+    let guard = Init {
+        fields,
+        this,
+        world,
+    };
     let mut exits = guard.sequence(
         &statements,
         fields.iter().map(|f| f.default.is_some()).collect(),
@@ -113,16 +118,82 @@ impl Edges {
         let i = self.0.iter().position(|(e, _)| *e == edge)?;
         Some(self.0.swap_remove(i).1)
     }
+    fn throws(&mut self, kind: ExceptionKind, state: &State) {
+        self.join(Edge::Throw(Some(kind)), state.clone());
+    }
+
+    // Typed HIR numeric operations share the checked semantics of xb_abi::numeric.
+    fn numeric(
+        &mut self,
+        op: NumericBinary,
+        float: bool,
+        lhs: Option<&HirExpr>,
+        rhs: &HirExpr,
+        state: &State,
+    ) {
+        use ExceptionKind::{OverflowError, ValueError, ZeroDivisionError};
+        use NumericBinary::*;
+        if float {
+            // Integer-only operators on a float compound target are rejected by the ABI.
+            if matches!(
+                op,
+                IntegerDivide | Remainder | BitAnd | BitOr | BitXor | ShiftLeft | ShiftRight
+            ) {
+                self.throws(ValueError, state);
+            }
+            return;
+        }
+        let right = flow::known_int(rhs);
+        if let (Some(a), Some(b)) = (lhs.and_then(flow::known_int), right) {
+            if let Err(error) = op.evaluate(false, a, b) {
+                self.throws(
+                    match error {
+                        ZERO_DIVISION => ZeroDivisionError,
+                        VALUE_ERROR => ValueError,
+                        INTEGER_OVERFLOW => OverflowError,
+                        _ => unreachable!(),
+                    },
+                    state,
+                );
+            }
+            return;
+        }
+        match op {
+            Add | Subtract | Multiply => self.throws(OverflowError, state),
+            IntegerDivide | Remainder => {
+                if right.is_none_or(|n| n == 0) {
+                    self.throws(ZeroDivisionError, state);
+                }
+                if op == IntegerDivide && right.is_none_or(|n| n == -1) {
+                    self.throws(OverflowError, state);
+                }
+            }
+            ShiftLeft | ShiftRight if right.is_none_or(|n| !(0..64).contains(&n)) => {
+                self.throws(ValueError, state)
+            }
+            Power => {
+                if right.is_none_or(|n| n < 0) {
+                    self.throws(ValueError, state);
+                }
+                if right.is_none_or(|n| n > 1) {
+                    self.throws(OverflowError, state);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn next(state: State) -> Self {
         Self(vec![(Edge::Next, state)])
     }
 }
 
-struct Init<'a> {
+struct Init<'a, 'w> {
+    world: &'a World<'w>,
     fields: &'a [Parameter],
     this: LocalId,
 }
-impl Init<'_> {
+impl Init<'_, '_> {
     fn is_self(&self, x: &HirExpr) -> bool {
         matches!(x.kind,HirExprKind::Local(id) if id==self.this)
     }
@@ -147,14 +218,22 @@ impl Init<'_> {
         match &x.kind {
             Int(_) | Bool(_) | Function(_) => {}
             Data(_) => ex.join(Edge::Throw(Some(ExceptionKind::OverflowError)), s.clone()),
-            Global(_) => ex.join(Edge::Throw(None), s.clone()),
+            Global(_) => {
+                ex.throws(ExceptionKind::ValueError, s);
+                if matches!(x.ty, Type::Struct(_)) {
+                    ex.throws(ExceptionKind::OverflowError, s);
+                }
+            }
             Local(_) if matches!(x.ty, Type::Struct(_)) && !self.is_self(x) => {
                 ex.join(Edge::Throw(Some(ExceptionKind::OverflowError)), s.clone())
             }
             Local(_) => {}
             Unary(op, v) => {
                 self.expr(v, s, ex)?;
-                if *op == UnaryOp::Negate && x.ty == Type::Int {
+                if *op == UnaryOp::Negate
+                    && x.ty == Type::Int
+                    && flow::known_int(v).is_none_or(|n| n == i64::MIN)
+                {
                     ex.join(Edge::Throw(Some(ExceptionKind::OverflowError)), s.clone());
                 }
             }
@@ -166,8 +245,10 @@ impl Init<'_> {
                 ) {
                     self.expr(b, s, ex)?;
                 }
-                if !matches!(op, BinaryOp::Compare(_) | BinaryOp::And | BinaryOp::Or) {
-                    ex.join(Edge::Throw(None), s.clone());
+                if let Some(numeric) = numeric_binary(*op) {
+                    ex.numeric(numeric, false, Some(a), b, s);
+                } else if *op == BinaryOp::Coalesce && matches!(x.ty, Type::Struct(_)) {
+                    ex.throws(ExceptionKind::OverflowError, s);
                 }
             }
             Call { callee, args } => {
@@ -188,7 +269,32 @@ impl Init<'_> {
                             ex.join(Edge::Throw(Some(ExceptionKind::OverflowError)), s.clone());
                         }
                     }
-                    Callee::Builtin(Operation::SystemExit) => ex.join(Edge::Exit, s.clone()),
+                    Callee::Builtin(Operation::SystemExit) => {
+                        // The runtime validates the code before requesting termination.
+                        let code = known_word(&args[0]);
+                        if code.is_none_or(|n| u8::try_from(n).is_ok()) {
+                            ex.join(Edge::Exit, s.clone());
+                        }
+                        if code.is_none_or(|n| u8::try_from(n).is_err()) {
+                            ex.throws(ExceptionKind::ValueError, s);
+                        }
+                    }
+                    Callee::Builtin(Operation::Numeric) => {
+                        let Int(op) = args[0].kind else {
+                            unreachable!()
+                        };
+                        let Int(float) = args[1].kind else {
+                            unreachable!()
+                        };
+                        ex.numeric(
+                            NumericBinary::from_word(op).unwrap(),
+                            float != 0,
+                            Some(&args[2]),
+                            &args[3],
+                            s,
+                        );
+                    }
+                    Callee::Builtin(Operation::FloatNegate | Operation::IntToFloat) => {}
                     Callee::Builtin(Operation::ExceptionNew) => {
                         ex.join(Edge::Throw(Some(ExceptionKind::OverflowError)), s.clone())
                     }
@@ -229,7 +335,17 @@ impl Init<'_> {
                 Edge::Throw((kind != ExceptionKind::Error).then_some(kind))
             }
             Yield(_) => unreachable!("constructor yield rejected"),
-            Store { value, .. } | StoreGlobal { value, .. } | Print(value) | Call(value) => {
+            StoreGlobal {
+                value, initialize, ..
+            } => {
+                // MIR checks the target's initialization flag before evaluating the RHS.
+                if !initialize {
+                    ex.throws(ExceptionKind::ValueError, &s);
+                }
+                self.expr(value, &s, &mut ex)?;
+                Edge::Next
+            }
+            Store { value, .. } | Print(value) | Call(value) => {
                 self.expr(value, &s, &mut ex)?;
                 if matches!(
                     value.kind,
@@ -254,8 +370,12 @@ impl Init<'_> {
                     self.read(*field, target.span, &s)?;
                 }
                 self.expr(value, &s, &mut ex)?;
-                if operator.is_some() || matches!(value.ty, Type::Struct(_)) {
-                    ex.join(Edge::Throw(None), s.clone());
+                if matches!(value.ty, Type::Struct(_))
+                    || (operator.is_some() && value.ty == Type::String)
+                {
+                    ex.throws(ExceptionKind::OverflowError, &s);
+                } else if let Some(op) = operator {
+                    ex.numeric(*op, value.ty == Type::Float, None, value, &s);
                 }
                 if direct {
                     s[*field] = true;
@@ -299,24 +419,40 @@ impl Init<'_> {
                 fallback,
             } => {
                 self.expr(target, &s, &mut ex)?;
-                let known = if let HirExprKind::Data(b) = &target.kind {
-                    Some(ConstantValue::Text(b.clone()))
-                } else {
-                    flow::known_int(target).map(ConstantValue::Word)
-                };
-                let mut seen = std::collections::HashSet::new();
+                let known = constant_selector(target);
+                let mut seen = HashSet::new();
                 for c in cases {
-                    if let Some(value) = &known {
-                        if c.candidates.contains(value) {
-                            ex.merge(self.sequence(&c.body, s)?);
-                            return Ok(ex);
+                    if target.ty == Type::String {
+                        // A string case materializes the candidate before comparing it.
+                        ex.throws(ExceptionKind::OverflowError, &s);
+                    }
+                    let mut reachable = false;
+                    for candidate in &c.candidates {
+                        if let Some(key) = case_key(candidate, &target.ty) {
+                            if let Some(value) = &known {
+                                if Some(&key) == value.as_ref() {
+                                    ex.merge(self.sequence(&c.body, s)?);
+                                    return Ok(ex);
+                                }
+                            } else {
+                                reachable |= seen.insert(key);
+                            }
                         }
-                    } else if c.candidates.iter().any(|v| !seen.contains(v)) {
-                        seen.extend(c.candidates.iter().cloned());
+                    }
+                    if reachable {
                         ex.merge(self.sequence(&c.body, s.clone())?);
                     }
                 }
-                ex.merge(self.sequence(fallback, s)?);
+                let covered = |n| seen.contains(&ConstantValue::Word(n));
+                let exhaustive = known.is_none()
+                    && match &target.ty {
+                        Type::Bool => covered(0) && covered(1),
+                        Type::Enum(id) => self.world.enum_values_covered(id, covered),
+                        _ => false,
+                    };
+                if !exhaustive {
+                    ex.merge(self.sequence(fallback, s)?);
+                }
                 return Ok(ex);
             }
             While { condition, body } => {
@@ -346,11 +482,11 @@ impl Init<'_> {
                     flow::known_int(step),
                 );
                 if bounds.2 == Some(0) {
-                    ex.join(Edge::Throw(None), s);
+                    ex.throws(ExceptionKind::ValueError, &s);
                     return Ok(ex);
                 }
                 if bounds.2.is_none() {
-                    ex.join(Edge::Throw(None), s.clone());
+                    ex.throws(ExceptionKind::ValueError, &s);
                 }
                 let enters = match bounds {
                     (Some(a), Some(b), Some(d)) => Some(if d > 0 { a <= b } else { a >= b }),
@@ -454,5 +590,39 @@ impl Init<'_> {
             finish.merge(incoming);
         }
         Ok(finish)
+    }
+}
+
+// NaN never matches a float case; -0.0 and +0.0 compare equal in MIR.
+fn case_key(value: &ConstantValue, ty: &Type) -> Option<ConstantValue> {
+    if *ty == Type::Float
+        && let ConstantValue::Word(bits) = value
+    {
+        let value = f64::from_bits(*bits as u64);
+        if value.is_nan() {
+            return None;
+        }
+        if value == 0.0 {
+            return Some(ConstantValue::Word(0));
+        }
+    }
+    Some(value.clone())
+}
+
+// Outer None: dynamic. Inner None: known NaN.
+fn constant_selector(expr: &HirExpr) -> Option<Option<ConstantValue>> {
+    if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+        return None;
+    }
+    Some(case_key(&evaluate_constant(expr).ok()?, &expr.ty))
+}
+
+fn known_word(expr: &HirExpr) -> Option<i64> {
+    if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+        return None;
+    }
+    match evaluate_constant(expr).ok()? {
+        ConstantValue::Word(word) => Some(word),
+        ConstantValue::Text(_) => None,
     }
 }

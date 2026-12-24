@@ -1096,6 +1096,23 @@ impl<'a> World<'a> {
         })
     }
 
+    pub(super) fn enum_values_covered(
+        &self,
+        id: &Nominal,
+        mut covered: impl FnMut(i64) -> bool,
+    ) -> bool {
+        if let Some(module) = ModuleId(id.module).standard() {
+            return xb_abi::standard::PublicType::named(module, &id.name)
+                .and_then(|ty| ty.enum_members())
+                .is_some_and(|members| {
+                    !members.is_empty() && members.iter().all(|(_, n)| covered(*n))
+                });
+        }
+        self.enums
+            .get(&(id.module, id.item))
+            .is_some_and(|members| !members.is_empty() && members.values().copied().all(covered))
+    }
+
     pub(super) fn enum_value(
         &self,
         caller: ModuleId,
