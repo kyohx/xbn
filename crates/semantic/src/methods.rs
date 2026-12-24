@@ -1,0 +1,152 @@
+//! Methods live in the nominal type's namespace. Only the implicit receiver is borrowed.
+use super::*;
+
+impl Analyzer<'_, '_> {
+    pub(super) fn is_self_name(&self, name: &Name) -> bool {
+        self.receiver.is_some() && name.text == "self"
+    }
+
+    pub(super) fn receiver_value(&self, source: &Expr) -> Result<HirExpr, Diagnostic> {
+        if let ExprKind::Name(name) = &source.kind
+            && self.is_self_name(name)
+        {
+            let binding = self.resolve(name)?.expect("declared implicit receiver");
+            return Ok(self.resolved_value(binding, source.span, None));
+        }
+        self.expression(source, false, None)
+    }
+
+    pub(super) fn method_call(
+        &self,
+        source: &Expr,
+        receiver: HirExpr,
+        name: &Name,
+        method: &project::DeclaredFunction<'_>,
+        actual: &CallArguments,
+        span: Span,
+    ) -> Result<HirExpr, Diagnostic> {
+        // A loop binding is read-only, and narrowing an Optional unwraps a value.
+        // Neither is a plain local struct receiver.
+        if !matches!(&source.kind, ExprKind::Name(n) if matches!(self.resolve(n)?,
+            Some(Binding { value: BindingValue::Local { writable: true, .. }, ty: Type::Struct(_)})))
+        {
+            return Err(Diagnostic::new(source.span, "この受け手にはまだ対応していません。構造体型のローカル変数、仮引数、または `self` を指定してください".into()));
+        }
+        let params = &method.ast.params;
+        argument_names::check_positions(
+            actual,
+            argument_names::Position::Argument,
+            params.len(),
+            |i| params.get(i).map(|p| p.name.text.as_str()),
+        )?;
+        if actual.values.len() != params.len() {
+            return Err(argument_count(
+                span,
+                &name.text,
+                actual.values.len(),
+                [(params.len(), params.len())],
+            ));
+        }
+        let mut args = vec![receiver];
+        args.extend(
+            self.check_arguments(&actual.values, params.iter().map(|p| p.ty.clone()))
+                .map_err(|error| error.in_context(format!("メソッド `{}`", name.text)))?
+                .values,
+        );
+        Ok(HirExpr {
+            span,
+            ty: method.result(),
+            kind: HirExprKind::Call {
+                callee: Callee::Method(method.id),
+                args,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rejected(source: &str, expected: &str) {
+        let error = xb_syntax::parse(source)
+            .and_then(|p| analyze(&p))
+            .unwrap_err();
+        assert!(error.message.contains(expected), "{source}: {error:?}");
+        assert!(error.span.start < error.span.end);
+    }
+
+    #[test]
+    fn method_declarations_and_receiver_borrows_are_checked() {
+        let src =
+            |method: &str| format!("struct S\nx: int\n{method}\nendstruct\nfunc main()\nendfunc");
+        for (member, expected) in [
+            ("func x()\nendfunc", "重複"),
+            ("func m()\nendfunc\nfunc m(x: int)\nendfunc", "重複"),
+            ("func m(self: int)\nendfunc", "再宣言"),
+            (
+                "func m()\nif true then\nlet self = 1\nendif\nendfunc",
+                "再宣言",
+            ),
+            ("func m()\nself = S(1)\nendfunc", "全体"),
+            ("func m() -> S\nreturn self\nendfunc", "持ち出せません"),
+            ("func m() -> stream[int]\nyield self.x\nendfunc", "yield"),
+            ("pub func m()\nendfunc", "pub"),
+            ("pub x2: int", "pub"),
+            ("static func m()\nendfunc", "static"),
+            ("func m[T](a: T)\nendfunc", "型パラメータ"),
+            ("func m(a: int = 1)\nendfunc", "既定値"),
+            ("func m()\nendfunc\ny: int", "フィールドは"),
+        ] {
+            rejected(&src(member), expected);
+        }
+        rejected(
+            "struct S[T]\nx: T\nfunc m()\nendfunc\nendstruct\nfunc main()\nendfunc",
+            "ジェネリック",
+        );
+    }
+
+    #[test]
+    fn method_calls_reject_unsupported_forms_and_keep_function_field_calls() {
+        let src = |body: &str| {
+            format!(
+                "struct S\nx: int\nfunc m(n: int)\nendfunc\nendstruct\nlet g = S(0)\nfunc main()\nlet s = S(1)\n{body}\nendfunc"
+            )
+        };
+        for (stmt, expected) in [
+            ("let fnref = s.m", "関数値"),
+            ("s.m(true)", "メソッド"),
+            ("s.m(wrong=1)", "引数名"),
+            ("s.m()", "引数"),
+            ("S(1).m(0)", "受け手"),
+            ("g.m(0)", "受け手"),
+            ("let a = [s]\na[0].m(0)", "受け手"),
+            ("for item in [s]\nitem.m(0)\nnext", "受け手"),
+        ] {
+            rejected(&src(stmt), expected);
+        }
+        let callable = "struct Holder\nf: func(int) -> int\nendstruct\nfunc inc(n: int) -> int\nreturn n+1\nendfunc\nfunc main()\nlet item = Holder(inc)\nprint(item.f(2))\nendfunc";
+        analyze(&xb_syntax::parse(callable).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn nonpublic_nominal_types_do_not_export_methods_via_inference() {
+        let lib = xb_syntax::parse("struct Hidden\nx: int\nfunc read() -> int\nreturn self.x\nendfunc\nendstruct\npub func expose() -> Hidden\nreturn Hidden(1)\nendfunc").unwrap();
+        let main = xb_syntax::parse(
+            "import .lib\nfunc main()\nlet x = lib.expose()\nprint(x.read())\nendfunc",
+        )
+        .unwrap();
+        let modules = [
+            Module {
+                program: &main,
+                imports: HashMap::from([("lib".into(), ModuleId(1))]),
+            },
+            Module {
+                program: &lib,
+                imports: HashMap::new(),
+            },
+        ];
+        let err = analyze_project(&modules, &[ModuleId(1), ModuleId(0)]).unwrap_err();
+        assert!(err.diagnostic.message.contains("非公開"), "{err:?}");
+    }
+}

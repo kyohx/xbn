@@ -39,6 +39,7 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                     .map_err(check)?,
                 Item::Struct {
                     fields,
+                    methods,
                     type_params,
                     ..
                 } => {
@@ -65,27 +66,41 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                             .ty(index, &mut field.ty, type_params, &mut Vec::new())
                             .map_err(check)?;
                     }
+                    for method in methods.iter() {
+                        if !type_params.is_empty() {
+                            return Err(check(Diagnostic::new(
+                                method.name.span,
+                                "ジェネリック構造体のメソッドにはまだ対応していません".into(),
+                            )));
+                        }
+                        if !seen.insert(method.name.text.as_str()) {
+                            return Err(check(Diagnostic::new(
+                                method.name.span,
+                                format!(
+                                    "フィールドまたはメソッドの名前が重複しています: {}",
+                                    method.name.text
+                                ),
+                            )));
+                        }
+                        if let Some(param) = method.type_params.first() {
+                            return Err(check(Diagnostic::new(
+                                param.span,
+                                "メソッド独自の型パラメータは指定できません".into(),
+                            )));
+                        }
+                        if let Some(param) = method.params.iter().find(|p| p.default.is_some()) {
+                            return Err(check(Diagnostic::new(
+                                param.name.span,
+                                "メソッドの仮引数に既定値は指定できません".into(),
+                            )));
+                        }
+                    }
+                    for method in methods {
+                        resolver.function(index, method).map_err(check)?;
+                    }
                 }
                 Item::Function(function) => {
-                    check_params(&function.type_params).map_err(check)?;
-                    for parameter in &mut function.params {
-                        resolver
-                            .ty(
-                                index,
-                                &mut parameter.ty,
-                                &function.type_params,
-                                &mut Vec::new(),
-                            )
-                            .map_err(check)?;
-                    }
-                    if let Some(ty) = &mut function.result {
-                        resolver
-                            .ty(index, ty, &function.type_params, &mut Vec::new())
-                            .map_err(check)?;
-                    }
-                    resolver
-                        .body(index, &mut function.statements, &function.type_params)
-                        .map_err(check)?;
+                    resolver.function(index, function).map_err(check)?;
                 }
                 Item::Declaration(decl) => resolver.declaration(index, decl, &[]).map_err(check)?,
                 _ => {}
@@ -151,6 +166,23 @@ struct Resolver<'a, 'b> {
 }
 
 impl Resolver<'_, '_> {
+    fn function(&self, index: usize, function: &mut xb_syntax::Function) -> Result<(), Diagnostic> {
+        check_params(&function.type_params)?;
+        for parameter in &mut function.params {
+            self.ty(
+                index,
+                &mut parameter.ty,
+                &function.type_params,
+                &mut Vec::new(),
+            )?;
+        }
+        if let Some(ty) = &mut function.result {
+            self.ty(index, ty, &function.type_params, &mut Vec::new())?;
+        }
+        self.body(index, &mut function.statements, &function.type_params)?;
+        Ok(())
+    }
+
     fn ty(
         &self,
         caller: usize,

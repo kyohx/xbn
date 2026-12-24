@@ -112,6 +112,7 @@ pub(super) struct DeclaredFunction<'a> {
     applied: Vec<Type>,
     yields: bool,
     constructor: bool,
+    receiver: Option<Type>,
 }
 
 impl DeclaredFunction<'_> {
@@ -137,6 +138,8 @@ impl DeclaredFunction<'_> {
 
 struct DeclaredStruct<'a> {
     fields: &'a [Parameter],
+    methods: HashMap<&'a str, usize>,
+    public: bool,
     type_arity: usize,
     constructor: Option<usize>,
 }
@@ -190,6 +193,7 @@ impl<'a> World<'a> {
                     Item::Struct {
                         name,
                         fields,
+                        methods,
                         type_params,
                         public,
                     } => {
@@ -213,7 +217,7 @@ impl<'a> World<'a> {
                             } else {
                                 FunctionId(usize::MAX)
                             };
-                            let mut result = id;
+                            let mut result = id.clone();
                             result.arguments = (0..type_params.len()).map(Type::Param).collect();
                             // Keep constructors out of the function namespace, but reuse
                             // default-argument wrappers and generic specialization.
@@ -233,15 +237,39 @@ impl<'a> World<'a> {
                                 applied: Vec::new(),
                                 yields: false,
                                 constructor: true,
+                                receiver: None,
                             });
                             Some(constructor)
                         } else {
                             None
                         };
+                        let mut member_functions = HashMap::new();
+                        for method in methods {
+                            if let Some(span) = flow::first_yield(&method.statements) {
+                                return Err(ProjectDiagnostic { module, diagnostic: Diagnostic::new(span,
+                                    "メソッドは受け手の借用を stream に持ち出せないため、`yield` は使えません".into()) });
+                            }
+                            member_functions
+                                .insert(method.name.text.as_str(), world.functions.len());
+                            world.functions.push(DeclaredFunction {
+                                ast: Cow::Borrowed(method),
+                                id: FunctionId(concrete_count),
+                                module,
+                                required: method.params.len(),
+                                first_default: 0,
+                                applied: Vec::new(),
+                                yields: false,
+                                constructor: false,
+                                receiver: Some(Type::Struct(id.clone())),
+                            });
+                            concrete_count += 1;
+                        }
                         world.structs.insert(
                             (index, item_index),
                             DeclaredStruct {
                                 fields,
+                                methods: member_functions,
+                                public: *public,
                                 type_arity: type_params.len(),
                                 constructor,
                             },
@@ -377,6 +405,7 @@ impl<'a> World<'a> {
                             applied: Vec::new(),
                             yields: yields.is_some(),
                             constructor: false,
+                            receiver: None,
                         });
                     }
                 }
@@ -513,6 +542,7 @@ impl<'a> World<'a> {
                 applied: instance.args,
                 yields: flow::first_yield(&instance.ast.statements).is_some(),
                 constructor: instance.constructor,
+                receiver: None,
             };
             assert_eq!(functions.len(), concrete.id.0);
             functions.push(self.function(&concrete).map_err(diagnostic)?);
@@ -568,6 +598,14 @@ impl<'a> World<'a> {
             .zip(&function.applied)
             .map(|(name, ty)| (name.text.clone(), ty.clone()))
             .collect();
+        if let Some(ty) = &function.receiver {
+            let name = Name {
+                text: "self".into(),
+                span: function.ast.name.span,
+            };
+            let id = analyzer.declare_local(&name, ty.clone(), true)?;
+            analyzer.receiver = Some(id);
+        }
         for parameter in &function.ast.params {
             analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
         }
@@ -601,7 +639,10 @@ impl<'a> World<'a> {
                 "値を返さずに関数の末尾に到達する経路があります".into(),
             ));
         }
-        Ok(analyzer.function(statements, function.ast.params.len()))
+        Ok(analyzer.function(
+            statements,
+            function.ast.params.len() + usize::from(function.receiver.is_some()),
+        ))
     }
 
     fn with_defaults(
@@ -749,6 +790,28 @@ impl<'a> World<'a> {
             &self.modules[caller.0]
         };
         namespace.types.get(name.text.as_str()).cloned()
+    }
+
+    pub(super) fn method(
+        &self,
+        caller: ModuleId,
+        id: &Nominal,
+        name: &Name,
+    ) -> Result<Option<&DeclaredFunction<'a>>, Diagnostic> {
+        let record = &self.structs[&(id.module, id.item)];
+        let Some(&index) = record.methods.get(name.text.as_str()) else {
+            return Ok(None);
+        };
+        if caller.0 != id.module && !record.public {
+            return Err(Diagnostic::new(
+                name.span,
+                format!(
+                    "非公開の構造体 `{}` のメソッドは別モジュールから呼び出せません",
+                    id.name
+                ),
+            ));
+        }
+        Ok(Some(&self.functions[index]))
     }
 
     pub(super) fn struct_arity(&self, id: &Nominal) -> usize {

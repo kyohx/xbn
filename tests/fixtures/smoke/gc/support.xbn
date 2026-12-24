@@ -4,6 +4,10 @@ import gc
 pub struct Node
     value: int
     links: Node[]
+
+    func links_after(ignored: int) -> Node[]
+        return self.links
+    endfunc
 endstruct
 
 pub func cycle(value: int) -> Node[]

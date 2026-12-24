@@ -86,4 +86,17 @@ for output in "$protected_dir/shared.xbn" "$protected_dir/shared.o"; do
     cmp "$fixtures/m6/modules/shared.xbn" "$output"
 done
 
+# The tracking runtime reports nonzero live handles on stderr at termination.
+build "$fixtures/methods/main.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '323 1' 'true false' '3 2 8' '9 10 9' '4' | cmp - "$workdir/stdout"
+
+build "$fixtures/methods/exit.xbn"
+status=0
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+test "$status" -eq 23
+test ! -s "$workdir/stderr"
+printf '%s\n' '3 7' | cmp - "$workdir/stdout"
+
 printf 'M6 function and module smoke tests passed\n'

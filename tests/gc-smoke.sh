@@ -37,6 +37,7 @@ gc_case roots 5 0 0 <<'OUTPUT'
 41
 42
 kept
+41
 false
 OUTPUT
 

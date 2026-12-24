@@ -14,6 +14,7 @@ pub use xb_abi::{
     ADD_OVERFLOW, EXCEPTION_SIGNAL, EXIT_SIGNAL, INTEGER_OVERFLOW, Operation, STREAM_YIELDED,
     VALUE_ERROR, ZERO_DIVISION,
 };
+mod methods;
 mod project;
 mod standard;
 mod testing;
@@ -178,6 +179,7 @@ pub enum HirExprKind {
 #[derive(Debug)]
 pub enum Callee {
     Direct(FunctionId),
+    Method(FunctionId),
     Builtin(Operation),
     Assert(Assertion),
     Indirect(Box<HirExpr>),
@@ -232,6 +234,7 @@ struct Analyzer<'world, 'source> {
     type_arguments: HashMap<String, Type>,
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
+    receiver: Option<LocalId>,
     yield_type: Option<Type>,
     stream_frame_may_cycle: std::cell::Cell<bool>,
 }
@@ -242,6 +245,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             world,
             module,
             result,
+            receiver: None,
             yield_type: None,
             stream_frame_may_cycle: Default::default(),
             scopes: vec![HashMap::new()],
@@ -396,6 +400,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 let ExprKind::Name(name) = &target.kind else {
                     return Err(Diagnostic::new(target.span, "代入先が不正です".into()));
                 };
+                if self.is_self_name(name) {
+                    return Err(Diagnostic::new(
+                        name.span,
+                        "`self` 全体には代入できません。フィールドに代入してください".into(),
+                    ));
+                }
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
                 if matches!(
                     binding.value,
@@ -840,6 +850,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     }
 
     fn declare(&mut self, name: &Name, binding: Binding) -> Result<(), Diagnostic> {
+        if self.is_self_name(name) {
+            return Err(Diagnostic::new(
+                name.span,
+                "メソッド内で `self` を再宣言できません".into(),
+            ));
+        }
         match self.scopes.last_mut().unwrap().entry(name.text.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(binding);
@@ -1037,6 +1053,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 return Ok(collections::builtin(op, indices, ty, expr.span));
             }
             ExprKind::Name(name) => {
+                if self.is_self_name(name) {
+                    return Err(Diagnostic::new(name.span, "受け手 `self` 自体は持ち出せません。フィールドの参照かメソッドの呼び出しに使ってください".into()));
+                }
                 if constant
                     && (self.world.is_global(self.module, name)
                         && !self
@@ -1508,7 +1527,27 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             };
             (Callee::Direct(id), arguments, result)
         } else {
-            let value = self.expression(target, false, None)?;
+            let value = if let ExprKind::Member {
+                target: source,
+                name,
+            } = &target.kind
+            {
+                let receiver = self.receiver_value(source)?;
+                if let Type::Struct(id) = &receiver.ty
+                    && let Some(method) = self.world.method(self.module, id, name)?
+                {
+                    return self.method_call(source, receiver, name, method, actual, span);
+                }
+                let (index, ty) = self.field_type(&receiver, name, false)?;
+                collections::builtin(
+                    Operation::GetField,
+                    vec![receiver, collections::integer(index as i64, name.span)],
+                    ty,
+                    target.span,
+                )
+            } else {
+                self.expression(target, false, None)?
+            };
             let Type::Function(params, result) = &value.ty else {
                 return Err(Diagnostic::new(
                     target.span,

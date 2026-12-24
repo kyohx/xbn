@@ -1,0 +1,23 @@
+import .counter
+
+func change(copy: counter.Counter)
+    copy.bump(100)
+    copy.replace(8)
+endfunc
+
+func main()
+    let a = counter.Counter(1, [5])
+    let b = a
+    print(a.read(a.bump(d=1), a.bump(1)), b.n)
+    print(a.even(8), a.odd(8))
+    change(a)
+    print(a.n, len(a.items), a.items[1])
+    let retained = a.values()
+    a.replace(9)
+    print(retained[2], a.items[0], b.items[2])
+    try
+        a.read(a.fail(), a.bump(100))
+    catch e: ValueError
+        print(a.n)
+    endtry
+endfunc

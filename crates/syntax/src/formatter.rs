@@ -339,6 +339,14 @@ mod tests {
     }
 
     #[test]
+    fn formats_methods_inside_structs() {
+        assert_format(
+            "pub struct Boxed\nn:int\nfunc add(x:int)\nself.n+=x\nendfunc\nendstruct\n",
+            "pub struct Boxed\n    n: int\n    func add(x: int)\n        self.n += x\n    endfunc\nendstruct\n",
+        );
+    }
+
+    #[test]
     fn preserves_comment_and_literal_contents_and_line_endings() {
         let source = concat!(
             "func main()\r\n  ' 字句はそのまま  \r\n",

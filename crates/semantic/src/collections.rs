@@ -158,7 +158,20 @@ impl Analyzer<'_, '_> {
         name: &Name,
         borrow: bool,
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
-        let mut receiver = self.expression(target, false, None)?;
+        let mut receiver = self.receiver_value(target)?;
+        if borrow {
+            self.borrow_record(target, &mut receiver)?;
+        }
+        let (index, ty) = self.field_type(&receiver, name, borrow)?;
+        Ok((receiver, index, ty))
+    }
+
+    pub(super) fn field_type(
+        &self,
+        receiver: &HirExpr,
+        name: &Name,
+        borrow: bool,
+    ) -> Result<(usize, Type), Diagnostic> {
         if let Type::Standard(ty) = receiver.ty {
             if borrow {
                 return Err(Diagnostic::new(
@@ -172,17 +185,23 @@ impl Analyzer<'_, '_> {
                 .enumerate()
                 .find(|(_, (field, _))| *field == name.text)
                 .ok_or_else(|| unknown(name))?;
-            return Ok((receiver, index, standard::language_type(*ty)));
-        }
-        if borrow {
-            self.borrow_record(target, &mut receiver)?;
+            return Ok((index, standard::language_type(*ty)));
         }
         let Type::Struct(id) = &receiver.ty else {
             return Err(Diagnostic::new(
-                target.span,
+                receiver.span,
                 "フィールド参照には構造体が必要です".into(),
             ));
         };
+        if self.world.method(self.module, id, name)?.is_some() {
+            return Err(Diagnostic::new(
+                name.span,
+                format!(
+                    "メソッド `{}` は関数値にできません。括弧を付けて呼び出してください",
+                    name.text
+                ),
+            ));
+        }
         let (index, (_, ty)) = self
             .world
             .fields(id)
@@ -190,7 +209,7 @@ impl Analyzer<'_, '_> {
             .enumerate()
             .find(|(_, (field, _))| field.text == name.text)
             .ok_or_else(|| unknown(name))?;
-        Ok((receiver, index, ty.clone()))
+        Ok((index, ty))
     }
 
     fn borrow_record(&self, source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {

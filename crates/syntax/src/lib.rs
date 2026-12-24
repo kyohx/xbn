@@ -99,6 +99,7 @@ pub enum Item {
         type_params: Vec<Name>,
         public: bool,
         fields: Vec<Parameter>,
+        methods: Vec<Function>,
     },
     Enum {
         name: Name,
