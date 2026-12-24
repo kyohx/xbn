@@ -80,7 +80,7 @@ fn calls_use_parameters_not_physical_slots_including_alias_and_foreign_types() {
     );
     check(&src).unwrap();
     let p = xb_syntax::parse(&src).unwrap();
-    assert!(analyze(&p).unwrap_err().message.contains("実行にはまだ"));
+    analyze(&p).unwrap();
     for (change, want) in [
         ("Box(n=2)", "引数名"),
         ("Box()", "引数"),
@@ -435,7 +435,7 @@ fn must_throw_prunes_only_the_normal_expression_edge() {
 }
 
 #[test]
-fn discarded_constructor_calls_do_not_gate_executable_hir() {
+fn nested_constructor_calls_produce_executable_hir() {
     let input = |main: &str| {
         format!(
             "struct Other\nval:int\nconstructor()\nself.val=1\nendconstructor\nendstruct\nstruct Existing\nval:int\nendstruct\n{}",
@@ -449,11 +449,27 @@ fn discarded_constructor_calls_do_not_gate_executable_hir() {
     for main in ["print(Other().val)", "print(Box().n)"] {
         let src = input(main);
         check(&src).unwrap();
-        assert!(
-            analyze(&xb_syntax::parse(&src).unwrap())
-                .unwrap_err()
-                .message
-                .contains("実行にはまだ")
-        );
+        analyze(&xb_syntax::parse(&src).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn json_cannot_bypass_constructors_through_another_record_or_container() {
+    let root = "import json\nstruct Validated\nvalue:int\nconstructor(v:int)\nself.value=v\nendconstructor\nendstruct\nstruct Outer\nitems:Validated?[]\nendstruct\n";
+    for ty in [
+        "Validated",
+        "Validated?",
+        "Validated[]",
+        "Validated?[]",
+        "Outer",
+    ] {
+        let src = format!("{root}func main()\nlet unused=json.decode[{ty}](\"{{}}\")\nendfunc");
+        fails(&src, "JSON から直接生成できません");
+    }
+    for value in ["Validated(1)", "Outer([])"] {
+        check(&format!(
+            "{root}func main()\nprint(json.encode({value}))\nendfunc"
+        ))
+        .unwrap();
     }
 }

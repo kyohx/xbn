@@ -1,0 +1,8 @@
+pub struct Size
+    width: int = 10
+    height: int = width * 2
+
+    constructor(width: int)
+        self.width = width
+    endconstructor
+endstruct

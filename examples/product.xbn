@@ -1,0 +1,19 @@
+struct Product
+    private _price: int
+
+    constructor(price: int = 1200)
+        if price < 0 then
+            throw ValueError("価格は0以上で指定してください")
+        endif
+        self._price = price
+    endconstructor
+
+    property func price() -> int
+        return self._price
+    endfunc
+endstruct
+
+func main()
+    let item = Product()
+    print(item.price, item.price())
+endfunc

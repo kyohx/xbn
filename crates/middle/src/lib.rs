@@ -496,15 +496,45 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         finally_frames: Vec::new(),
         cached_length: None,
         return_slot: None,
+        constructor: None,
         locals: Vec::new(),
         temporaries: Vec::new(),
     };
-    builder.statements(&function.statements);
-    builder.finish(if function.returns_value {
-        Terminator::Unreachable
+    if let Some(frame) = &function.constructor {
+        let done = builder.new_block();
+        let slots: Vec<_> = frame
+            .fields
+            .iter()
+            .map(|&(local, kind)| (local_slot(local), kind))
+            .collect();
+        for &(slot, kind) in &slots {
+            if kind != 0 {
+                builder.program.managed_slots.push(slot);
+            }
+        }
+        builder.constructor = Some((frame.receiver, slots, builder.destination(done)));
+        builder.statements(&function.statements);
+        builder.finish(Terminator::Jump(done));
+        builder.start(done);
+        let (_, fields, _) = builder.constructor.take().unwrap();
+        let mut args = Vec::with_capacity(fields.len() * 2);
+        for (slot, kind) in fields {
+            let tag = builder.integer(kind);
+            let v = builder.load(slot);
+            args.extend([tag, v]);
+        }
+        // Only normal completion publishes a record. The ABI copies the slots;
+        // the ordinary function exit releases their owners on every path.
+        let result = builder.runtime(Operation::StructLiteral, args, true);
+        builder.finish(Terminator::Return(result));
     } else {
-        Terminator::Return(None)
-    });
+        builder.statements(&function.statements);
+        builder.finish(if function.returns_value {
+            Terminator::Unreachable
+        } else {
+            Terminator::Return(None)
+        });
+    }
     builder.program.managed_slots.dedup();
     if builder.program.share_signal_cleanup {
         // The incoming block still records the failure and its location. Only
@@ -561,6 +591,7 @@ struct Builder {
     finally_frames: Vec<FinallyFrame>,
     cached_length: Option<(LocalId, ValueId)>,
     return_slot: Option<Slot>,
+    constructor: Option<(LocalId, Vec<(Slot, i64)>, Destination)>,
 }
 
 #[derive(Clone, Copy)]
@@ -640,7 +671,14 @@ impl Builder {
                         self.call(expr, false);
                     }
                 }
-                HirStmt::Return(expr) => self.return_value(expr.as_ref()),
+                HirStmt::Return(expr) => {
+                    if let Some((_, _, done)) = &self.constructor {
+                        debug_assert!(expr.is_none());
+                        self.transfer(Transfer::Jump(*done), 0);
+                    } else {
+                        self.return_value(expr.as_ref());
+                    }
+                }
                 HirStmt::Yield(expr) => self.yield_value(expr),
                 HirStmt::Throw(expr) => {
                     let value = self.expression(expr);
@@ -665,15 +703,32 @@ impl Builder {
                     value,
                     operator,
                 } => {
-                    let base = self.expression(target);
-                    let field = self.integer(*field as i64);
-                    let arguments = vec![base, field];
-                    let value = if let Some(operator) = operator {
-                        self.compound_value(Operation::GetField, arguments, value, *operator)
+                    if let Some(slot) = self.initializing_field(target, *field) {
+                        let v = if let Some(op) = operator {
+                            let lhs = self.load(slot);
+                            if value.ty == Type::String {
+                                self.emit(Instruction::Retain { value: lhs });
+                            }
+                            self.compound_rhs(lhs, value, *op)
+                        } else {
+                            self.assignment_value(value)
+                        };
+                        if value.ty.is_managed() {
+                            self.copy_to_slot(slot, v);
+                        } else {
+                            self.store(slot, v);
+                        }
                     } else {
-                        self.expression(value)
-                    };
-                    self.runtime(Operation::SetField, vec![base, field, value], false);
+                        let base = self.expression(target);
+                        let field = self.integer(*field as i64);
+                        let arguments = vec![base, field];
+                        let value = if let Some(operator) = operator {
+                            self.compound_value(Operation::GetField, arguments, value, *operator)
+                        } else {
+                            self.expression(value)
+                        };
+                        self.runtime(Operation::SetField, vec![base, field, value], false);
+                    }
                 }
                 HirStmt::SetIndex {
                     target,
@@ -787,6 +842,11 @@ impl Builder {
         self.locals.truncate(scope);
     }
 
+    fn initializing_field(&self, target: &HirExpr, field: usize) -> Option<Slot> {
+        let (receiver, slots, _) = self.constructor.as_ref()?;
+        matches!(target.kind, HirExprKind::Local(id) if id == *receiver).then(|| slots[field].0)
+    }
+
     fn compound_value(
         &mut self,
         read: Operation,
@@ -795,6 +855,10 @@ impl Builder {
         operator: NumericBinary,
     ) -> ValueId {
         let lhs = self.runtime(read, args, true).unwrap();
+        self.compound_rhs(lhs, rhs, operator)
+    }
+
+    fn compound_rhs(&mut self, lhs: ValueId, rhs: &HirExpr, operator: NumericBinary) -> ValueId {
         if rhs.ty == Type::String {
             self.own_temporary(lhs);
             let rhs = self.expression(rhs);
@@ -1404,7 +1468,25 @@ impl Builder {
                 self.assertion(*assertion, args, expr.span);
                 return None;
             }
-            Callee::PendingConstructor => unreachable!("type-check-only HIR cannot be lowered"),
+            Callee::Builtin(op @ (Operation::GetField | Operation::BorrowField))
+                if let [
+                    target,
+                    HirExpr {
+                        kind: HirExprKind::Int(index),
+                        ..
+                    },
+                ] = args.as_slice()
+                    && let Some(slot) = self.initializing_field(target, *index as usize) =>
+            {
+                let v = self.load(slot);
+                if expr.ty.storage_kind() == 2 && *op == Operation::GetField {
+                    return self.runtime(Operation::CopyStruct, vec![v], true);
+                }
+                if expr.ty.is_managed() {
+                    self.emit(Instruction::Retain { value: v });
+                }
+                return Some(v);
+            }
             Callee::Direct(id) | Callee::Method(id) => CallTarget::Direct(*id),
             Callee::Builtin(Operation::Get) if args[0].ty == Type::Bytes => {
                 CallTarget::Runtime(Operation::BytesGet)

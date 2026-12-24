@@ -116,6 +116,16 @@ Redacted {}
 EXPECTED
 check_compile_failure "$fixtures/methods/private-denied.xbn" "$fixtures/methods/private-denied.xbn:6:13:" '非公開メンバー'
 
+build examples/product.xbn
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '1200 1200\n' | cmp - "$workdir/stdout"
+
+build "$fixtures/methods/constructors.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '12345 3 12' '{"height":20,"width":30}' '8 9 8 start!' '34' | cmp - "$workdir/stdout"
+
 build "$fixtures/methods/exit.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?

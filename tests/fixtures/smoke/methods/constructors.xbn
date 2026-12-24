@@ -1,0 +1,55 @@
+import .constructor_model
+import json
+
+let order = 0
+
+func mark(n: int) -> int
+    order = order * 10 + n
+    return n
+endfunc
+
+struct Trace
+    value: int = mark(3)
+    total: int = value + mark(4)
+
+    constructor(required: int, extra: int = mark(2))
+        try
+            self.value = required + extra
+            return
+        finally
+            self.total += mark(5)
+        endtry
+    endconstructor
+endstruct
+
+struct Plain
+    n: int
+
+    func bump()
+        self.n += 1
+    endfunc
+endstruct
+
+struct Pair
+    child: Plain
+    copy: Plain
+    label: str = "start"
+
+    constructor(v: Plain)
+        self.child = v
+        self.copy = self.child
+        self.child.bump()
+        self.label += "!"
+    endconstructor
+endstruct
+
+func main()
+    let item = Trace(mark(1))
+    print(order, item.value, item.total)
+    let size = constructor_model.Size(width=30)
+    print(json.encode(size))
+    let v = Plain(8)
+    let pair = Pair(v)
+    print(v.n, pair.child.n, pair.copy.n, pair.label)
+    print(json.decode[Plain]("{\"n\":34}").n)
+endfunc

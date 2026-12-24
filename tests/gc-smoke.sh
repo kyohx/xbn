@@ -82,3 +82,16 @@ grep -Fq '例外型: OverflowError' "$workdir/idle.err"
 grep -Fq 'scalar-overflow.xbn:8:' "$workdir/idle.err"
 
 printf 'Bounded GC smoke tests passed\n'
+
+gc_case constructor 1 0 23 <<'OUTPUT'
+default true false
+31 42
+body true false
+31 42
+53
+31 53
+true false
+31 42
+53
+exit true false
+OUTPUT

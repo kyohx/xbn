@@ -112,10 +112,7 @@ func main()
 endfunc
 XBN
 "$check_xbn" check "$check_dir/constructor.xbn"
-status=0
-"$check_xbn" build --emit=obj "$check_dir/constructor.xbn" -o "$check_dir/constructor.o" >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
-test "$status" -eq 1
-grep -Fq 'コンストラクターの実行にはまだ対応していません' "$workdir/stderr"
-test ! -e "$check_dir/constructor.o"
+"$check_xbn" build --emit=obj "$check_dir/constructor.xbn" -o "$check_dir/constructor.o"
+test -s "$check_dir/constructor.o"
 sed 's/self.n = value/self.n += value/' "$check_dir/constructor.xbn" > "$check_dir/incomplete.xbn"
 check_rejects "$check_dir/incomplete.xbn" '未初期化のフィールド `n`'
