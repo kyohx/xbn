@@ -54,6 +54,14 @@ func test_integer_arithmetic()
         test.assert(false, "負のシフト量")
     catch error: ValueError
     endtry
+    test.assert_equal(max << 0, max)
+    test.assert_equal(min >> 0, min)
+    try
+        print(operand(4) << 64)
+        test.assert(false, "64ビットのシフト量")
+    catch error: ValueError
+        test.assert_equal(seen, 834)
+    endtry
     let values = [min]
     try
         values[0] -= 1

@@ -800,14 +800,11 @@ impl Builder {
                 .unwrap();
             self.own_temporary(result);
             result
-        } else {
-            let float = rhs.ty == Type::Float;
+        } else if rhs.ty == Type::Float {
             let rhs = self.expression(rhs);
-            if float {
-                self.generic_numeric(operator, true, lhs, rhs)
-            } else {
-                self.integer_operation(operator, lhs, rhs)
-            }
+            self.generic_numeric(operator, true, lhs, rhs)
+        } else {
+            self.integer_operation(operator, lhs, rhs)
         }
     }
 
@@ -1375,9 +1372,11 @@ impl Builder {
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     return self.short_circuit(*op, lhs, rhs);
                 }
-                let rhs = self.expression(rhs);
                 match op {
-                    BinaryOp::Compare(op) => self.compare(*op, lhs, rhs),
+                    BinaryOp::Compare(op) => {
+                        let rhs = self.expression(rhs);
+                        self.compare(*op, lhs, rhs)
+                    }
                     op => self.integer_operation(
                         numeric_binary(*op).expect("operator lowered before MIR"),
                         lhs,
@@ -1601,7 +1600,13 @@ impl Builder {
             .unwrap()
     }
 
-    fn integer_operation(&mut self, op: NumericBinary, lhs: ValueId, rhs: ValueId) -> ValueId {
+    fn integer_operation(
+        &mut self,
+        op: NumericBinary,
+        lhs: ValueId,
+        rhs_expr: &HirExpr,
+    ) -> ValueId {
+        let rhs = self.expression(rhs_expr);
         match op {
             NumericBinary::Add | NumericBinary::Subtract | NumericBinary::Multiply => {
                 let (operation, error) = match op {
@@ -1639,9 +1644,11 @@ impl Builder {
             }
             NumericBinary::ShiftLeft | NumericBinary::ShiftRight => {
                 // A valid shift count only uses the low six bits.
-                let high_bits = self.integer(!63);
-                let invalid = self.integer_binary(IntegerBinary::BitAnd, rhs, high_bits);
-                self.reject_if(invalid, RuntimeError::InvalidShift);
+                if !matches!(rhs_expr.kind, HirExprKind::Int(0..=63)) {
+                    let high_bits = self.integer(!63);
+                    let invalid = self.integer_binary(IntegerBinary::BitAnd, rhs, high_bits);
+                    self.reject_if(invalid, RuntimeError::InvalidShift);
+                }
                 let operation = if op == NumericBinary::ShiftLeft {
                     IntegerBinary::ShiftLeft
                 } else {
@@ -1780,6 +1787,39 @@ mod tests {
     use super::*;
     use xb_semantic::analyze;
     use xb_syntax::parse;
+
+    #[test]
+    fn only_known_valid_shift_counts_omit_the_range_check() {
+        for op in ["<<", ">>"] {
+            for (count, checked) in [
+                ("0", false),
+                ("13", false),
+                ("63", false),
+                ("64", true),
+                ("-1", true),
+                ("n", true),
+            ] {
+                let source = format!(
+                    "func shift(x: int, n: int) -> int\nreturn x {op} {count}\nendfunc\nfunc main()\nendfunc"
+                );
+                let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+                let has_check = mir.functions[0]
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.instructions)
+                    .any(|i| {
+                        matches!(
+                            i,
+                            Instruction::RecordFailure {
+                                code: FailureCode::Immediate(RuntimeError::InvalidShift),
+                                ..
+                            }
+                        )
+                    });
+                assert_eq!(has_check, checked, "{op} {count}");
+            }
+        }
+    }
 
     #[test]
     fn stream_loop_uses_the_poll_status_instead_of_unwrapping_an_envelope() {
