@@ -7,10 +7,10 @@ func stop() -> int
 endfunc
 
 func main()
-    let c = counter.Counter(2, [7])
+    let c = [counter.Counter(2, [7])]
     try
-        c.read(c.bump(1), stop())
+        c[0].read(c[0].bump(1), stop())
     finally
-        print(c.n, c.items[0])
+        print(c[0].n, c[0].items[0])
     endtry
 endfunc

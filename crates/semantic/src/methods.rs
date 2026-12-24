@@ -19,19 +19,30 @@ impl Analyzer<'_, '_> {
     pub(super) fn method_call(
         &self,
         source: &Expr,
-        receiver: HirExpr,
+        mut receiver: HirExpr,
         name: &Name,
         method: &project::DeclaredFunction<'_>,
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
-        // A loop binding is read-only, and narrowing an Optional unwraps a value.
-        // Neither is a plain local struct receiver.
-        if !matches!(&source.kind, ExprKind::Name(n) if matches!(self.resolve(n)?,
-            Some(Binding { value: BindingValue::Local { writable: true, .. }, ty: Type::Struct(_)})))
-        {
-            return Err(Diagnostic::new(source.span, "この受け手にはまだ対応していません。構造体型のローカル変数、仮引数、または `self` を指定してください".into()));
+        // A narrowed Optional contains a *copy* of its payload on ordinary reads.
+        // Do not silently mutate that copy as though it were a stored receiver.
+        let mut base = source;
+        while let ExprKind::Member { target, .. } = &base.kind {
+            base = target;
         }
+        if let ExprKind::Name(n) = &base.kind
+            && matches!(
+                self.resolve(n)?,
+                Some(Binding {
+                    ty: Type::Optional(_),
+                    ..
+                })
+            )
+        {
+            return Err(Diagnostic::new(base.span, "Optional 型の変数から取り出した構造体は、別の変数に代入してからメソッドを呼び出してください".into()));
+        }
+        Self::borrow_record(source, &mut receiver)?;
         let params = &method.ast.params;
         argument_names::check_positions(
             actual,
@@ -118,10 +129,11 @@ mod tests {
             ("s.m(true)", "メソッド"),
             ("s.m(wrong=1)", "引数名"),
             ("s.m()", "引数"),
-            ("S(1).m(0)", "受け手"),
-            ("g.m(0)", "受け手"),
-            ("let a = [s]\na[0].m(0)", "受け手"),
-            ("for item in [s]\nitem.m(0)\nnext", "受け手"),
+            ("for item in [s]\nitem = s\nnext", "読み取り専用"),
+            (
+                "let opt: S? = s\nif opt != null then\nopt.m(0)\nendif",
+                "別の変数",
+            ),
         ] {
             rejected(&src(stmt), expected);
         }

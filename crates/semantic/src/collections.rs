@@ -137,6 +137,8 @@ impl Analyzer<'_, '_> {
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
                 match binding.value {
                     BindingValue::Local { writable: true, .. } | BindingValue::Global(_) => Ok(()),
+                    // A for-in record is a per-iteration copy. Only rebinding its name is forbidden.
+                    BindingValue::Local { .. } if matches!(binding.ty, Type::Struct(_)) => Ok(()),
                     _ => Err(Diagnostic::new(
                         name.span,
                         "読み取り専用の値には代入できません".into(),
@@ -160,7 +162,7 @@ impl Analyzer<'_, '_> {
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
         let mut receiver = self.receiver_value(target)?;
         if borrow {
-            self.borrow_record(target, &mut receiver)?;
+            Self::borrow_record(target, &mut receiver)?;
         }
         let (index, ty) = self.field_type(&receiver, name, borrow)?;
         Ok((receiver, index, ty))
@@ -212,23 +214,29 @@ impl Analyzer<'_, '_> {
         Ok((index, ty))
     }
 
-    fn borrow_record(&self, source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
-        match &source.kind {
-            ExprKind::Member { target, name } => {
-                let (base, index, ty) = self.field(target, name, true)?;
-                *receiver = builtin(
-                    Operation::BorrowField,
-                    vec![base, integer(index as i64, name.span)],
-                    ty,
-                    source.span,
-                );
-            }
-            ExprKind::Index { .. } => {
-                if let HirExprKind::Call { callee, .. } = &mut receiver.kind {
-                    *callee = Callee::Builtin(Operation::BorrowElement);
+    // Rewrite the checked projections, without analyzing a target or an index twice.
+    // Borrow operations return owning aliases after releasing the runtime's RefCell guard.
+    pub(super) fn borrow_record(source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
+        if let HirExprKind::Call {
+            callee: Callee::Builtin(op),
+            args,
+        } = &mut receiver.kind
+        {
+            match (&source.kind, *op) {
+                (ExprKind::Member { target, name }, Operation::GetField) => {
+                    if matches!(args[0].ty, Type::Standard(_)) {
+                        return Err(Diagnostic::new(
+                            name.span,
+                            "この標準型のフィールドには代入できません".into(),
+                        ));
+                    }
+                    Self::borrow_record(target, &mut args[0])?;
+                    *op = Operation::BorrowField;
                 }
+                (ExprKind::Index { .. }, Operation::Get) => *op = Operation::BorrowElement,
+                // Locals, module variables and computed results already have the right identity.
+                _ => {}
             }
-            _ => {}
         }
         Ok(())
     }

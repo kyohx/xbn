@@ -1,0 +1,12 @@
+struct Total
+    value: int
+    func add(amount: int)
+        self.value += amount
+    endfunc
+endstruct
+
+func main()
+    let sales = {"books": Total(1200), "food": Total(700)}
+    sales["books"].add(300)
+    print(sales["books"].value, sales["food"].value)  ' 1500 700
+endfunc

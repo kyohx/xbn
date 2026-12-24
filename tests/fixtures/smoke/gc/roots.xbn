@@ -25,6 +25,17 @@ func numbers() -> stream[int]
     yield held[0].value + 1
 endfunc
 
+func replace_and_drain() -> int
+    current = support.cycle(73)
+    support.discard_cycle()
+    return support.drain()
+endfunc
+
+func replace_and_throw() -> int
+    replace_and_drain()
+    throw ValueError("detached")
+endfunc
+
 func exercise()
     current = saved()
     support.drain()
@@ -42,6 +53,15 @@ func exercise()
         endtry
     catch err: ValueError
         print("kept")
+    endtry
+    ' During the argument's full collection only the saved receiver roots the old cycle.
+    let detached = current[0].links_after(replace_and_drain())
+    support.drain()
+    print(detached[0].value, current[0].value)
+    try
+        current[0].links_after(replace_and_throw())
+    catch err: ValueError
+        support.drain()
     endtry
     let node = current[0]
     support.discard_cycle()
