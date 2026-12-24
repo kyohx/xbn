@@ -75,6 +75,10 @@ func exercise()
     current = []
     support.drain()
     print(returned[0].value)
+    ' A property keeps its temporary receiver and the returned reference alive across collection.
+    let property_links = support.cycle(17)[0].kept_links
+    support.drain()
+    print(property_links[0].kept_links()[0].value)
     let absent: support.Node? = null
     fallback = support.cycle(91)[0]
     ' The coalesced copy keeps its shared cycle alive after the source is replaced.

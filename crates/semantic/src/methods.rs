@@ -42,7 +42,7 @@ impl Analyzer<'_, '_> {
         {
             return Err(Diagnostic::new(base.span, "Optional 型の変数から取り出した構造体は、別の変数に代入してからメソッドを呼び出してください".into()));
         }
-        Self::borrow_record(source, &mut receiver)?;
+        Self::borrow_record(source, &mut receiver, false)?;
         let params = &method.ast.params;
         argument_names::check_positions(
             actual,
@@ -139,6 +139,75 @@ mod tests {
         }
         let callable = "struct Holder\nf: func(int) -> int\nendstruct\nfunc inc(n: int) -> int\nreturn n+1\nendfunc\nfunc main()\nlet item = Holder(inc)\nprint(item.f(2))\nendfunc";
         analyze(&xb_syntax::parse(callable).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn properties_require_a_unique_name_no_parameters_and_a_value_on_normal_exit() {
+        for (member, expected) in [
+            (
+                "property func p(n: int) -> int\nreturn n\nendfunc",
+                "明示引数",
+            ),
+            ("property func p()\nendfunc", "戻り値の型"),
+            (
+                "property func p() -> int\nif self.n == 1 then\nreturn 1\nendif\nendfunc",
+                "末尾",
+            ),
+            ("property func p() -> int\nreturn\nendfunc", "戻り値"),
+            ("property func n() -> int\nreturn 1\nendfunc", "重複"),
+            (
+                "property func p() -> int\nreturn 1\nendfunc\nfunc p()\nendfunc",
+                "重複",
+            ),
+        ] {
+            rejected(
+                &format!("struct S\nn: int\n{member}\nendstruct\nfunc main()\nendfunc"),
+                expected,
+            );
+        }
+        let src = |stmt: &str| {
+            format!(
+                "struct S\nn: int\nproperty func copy() -> S\nreturn S(self.n)\nendfunc\nendstruct\nfunc main()\nlet s = S(9)\n{stmt}\nendfunc"
+            )
+        };
+        for (stmt, expected) in [
+            ("s.copy = s", "プロパティ"),
+            ("s.copy += s", "プロパティ"),
+            ("s.copy.n = 4", "プロパティ"),
+            ("s.copy(4)", "引数"),
+            ("s.n", "呼び出し文"),
+        ] {
+            rejected(&src(stmt), expected);
+        }
+    }
+
+    #[test]
+    fn accessor_calls_discard_aliased_array_bounds_but_fields_and_enum_members_do_not() {
+        let header = "struct Box\nitems: int[]\nproperty func grow() -> int\nappend(self.items, 8)\nreturn 1\nendfunc\nendstruct\nstruct Plain\ngrow: int\nendstruct\nenum E\ngrow\nendenum\nfunc main()\nlet box = Box([0])\nlet plain = Plain(1)\nlet items = [7]\nbox.items = items\n";
+        for getter in ["box.grow", "box.grow()"] {
+            for body in [
+                format!("let n = 2 * {getter}\nprint(items[1])"),
+                format!("print({getter}, items[1])"),
+                // A later call discards the statement-level fact, just as an explicit call did.
+                format!("print(items[1], {getter})"),
+                format!("let b = false and ({getter} == 1)\nprint(items[1])"),
+            ] {
+                let source = format!("{header}{body}\nendfunc");
+                analyze(&xb_syntax::parse(&source).unwrap()).unwrap();
+            }
+            for body in [
+                format!("print({getter}, items[-1])"),
+                format!("print({getter}, [7][1])"),
+            ] {
+                rejected(&format!("{header}{body}\nendfunc"), "添字が範囲外");
+            }
+        }
+        for member in ["plain.grow", "E.grow"] {
+            rejected(
+                &format!("{header}let n = {member}\nprint(items[1])\nendfunc"),
+                "添字が範囲外",
+            );
+        }
     }
 
     #[test]

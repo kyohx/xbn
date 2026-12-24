@@ -223,6 +223,7 @@ impl<'a> World<'a> {
                             // default-argument wrappers and generic specialization.
                             world.functions.push(DeclaredFunction {
                                 ast: Cow::Owned(Function {
+                                    property: false,
                                     name: name.clone(),
                                     type_params: type_params.clone(),
                                     public: *public,

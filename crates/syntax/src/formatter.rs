@@ -36,6 +36,7 @@ struct Formatter {
     line_start: bool,
     previous: Option<Kind>,
     previous_prefix: bool,
+    property_prefix: bool,
     argument_start: bool,
     after_argument_equal: bool,
     after_comment: bool,
@@ -58,6 +59,7 @@ impl Formatter {
 
     fn token(&mut self, kind: Kind, text: &str) {
         let comment = matches!(kind, Kind::LineComment | Kind::BlockComment);
+        let property_prefix = self.statement_start && kind == Kind::Ident && text == "property";
         if self.statement_start && !comment {
             self.start_statement(kind);
         }
@@ -104,8 +106,9 @@ impl Formatter {
             return;
         }
 
-        if self.previous == Some(Kind::Pub)
-            && matches!(kind, Kind::Func | Kind::Struct | Kind::Enum)
+        if (self.previous == Some(Kind::Pub)
+            && matches!(kind, Kind::Func | Kind::Struct | Kind::Enum))
+            || (kind == Kind::Func && self.previous == Some(Kind::Ident) && self.property_prefix)
         {
             self.block_depth += 1;
         }
@@ -116,6 +119,7 @@ impl Formatter {
             && matches!(self.previous, Some(Kind::Comma | Kind::LeftParen));
         self.after_argument_equal = argument_equal;
         self.previous = Some(kind);
+        self.property_prefix = property_prefix;
         self.previous_prefix = prefix;
     }
 
@@ -335,6 +339,14 @@ mod tests {
         assert_format(
             "func numbers ( )->stream [int]\nyield -1\nendfunc\n",
             "func numbers() -> stream[int]\n    yield -1\nendfunc\n",
+        );
+    }
+
+    #[test]
+    fn formats_contextual_property_declarations_not_fields_or_calls_named_property() {
+        assert_format(
+            "struct S\nproperty:int\nproperty /* unit */ func read ( ) ->int\nreturn self . property\nendfunc\nendstruct\nfunc main()\nlet s=S(2)\ns.read\nprint(s.read())\nendfunc\n",
+            "struct S\n    property: int\n    property /* unit */ func read() -> int\n        return self.property\n    endfunc\nendstruct\nfunc main()\n    let s = S(2)\n    s.read\n    print(s.read())\nendfunc\n",
         );
     }
 

@@ -154,17 +154,15 @@ impl Analyzer<'_, '_> {
         }
     }
 
-    pub(super) fn field(
+    pub(super) fn writable_field(
         &self,
         target: &Expr,
         name: &Name,
-        borrow: bool,
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
         let mut receiver = self.receiver_value(target)?;
-        if borrow {
-            Self::borrow_record(target, &mut receiver)?;
-        }
-        let (index, ty) = self.field_type(&receiver, name, borrow)?;
+        let (index, ty) = self.field_type(&receiver, name, true)?;
+        self.require_writable_record(target)?;
+        Self::borrow_record(target, &mut receiver, true)?;
         Ok((receiver, index, ty))
     }
 
@@ -195,7 +193,13 @@ impl Analyzer<'_, '_> {
                 "フィールド参照には構造体が必要です".into(),
             ));
         };
-        if self.world.method(self.module, id, name)?.is_some() {
+        if borrow && let Some(method) = self.world.method(self.module, id, name)? {
+            if method.ast.property {
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!("プロパティ `{}` には代入できません", name.text),
+                ));
+            }
             return Err(Diagnostic::new(
                 name.span,
                 format!(
@@ -216,7 +220,26 @@ impl Analyzer<'_, '_> {
 
     // Rewrite the checked projections, without analyzing a target or an index twice.
     // Borrow operations return owning aliases after releasing the runtime's RefCell guard.
-    pub(super) fn borrow_record(source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
+    pub(super) fn borrow_record(
+        source: &Expr,
+        receiver: &mut HirExpr,
+        for_assignment: bool,
+    ) -> Result<(), Diagnostic> {
+        if for_assignment
+            && let ExprKind::Member { name, .. } = &source.kind
+            && matches!(
+                receiver.kind,
+                HirExprKind::Call {
+                    callee: Callee::Method(_),
+                    ..
+                }
+            )
+        {
+            return Err(Diagnostic::new(
+                name.span,
+                "プロパティの戻り値はフィールドの代入先にできません".into(),
+            ));
+        }
         if let HirExprKind::Binary(BinaryOp::Coalesce, _, fallback) = &mut receiver.kind {
             // A coalesced receiver is a temporary, never a place. OptionalValue
             // copies the present payload; the fallback may only retain a binding.
@@ -234,7 +257,7 @@ impl Analyzer<'_, '_> {
                             "この標準型のフィールドには代入できません".into(),
                         ));
                     }
-                    Self::borrow_record(target, &mut args[0])?;
+                    Self::borrow_record(target, &mut args[0], for_assignment)?;
                     *op = Operation::BorrowField;
                 }
                 (ExprKind::Index { .. }, Operation::Get) => *op = Operation::BorrowElement,
@@ -345,8 +368,16 @@ impl Analyzer<'_, '_> {
             let index = self.typed(index, Type::Int)?;
             if let Some(value) = flow::known_int(&index) {
                 let length = shape.as_ref().and_then(|dims| dims[axis]);
-                if value < 0 || length.is_some_and(|length| value >= length) {
-                    return Err(Diagnostic::new(index.span, "添字が範囲外です".into()));
+                if value < 0 {
+                    return Err(out_of_bounds(index.span));
+                }
+                if length.is_some_and(|length| value >= length) {
+                    if !matches!(receiver.kind, HirExprKind::Local(_)) {
+                        return Err(out_of_bounds(index.span));
+                    }
+                    if matches!(self.shape_check.get(), ShapeCheck::Track) {
+                        self.shape_check.set(ShapeCheck::OutOfBounds(index.span));
+                    }
                 }
             }
             resolved.push(index);
@@ -695,35 +726,16 @@ pub(super) fn require_key(ty: &Type, span: Span) -> Result<(), Diagnostic> {
     }
 }
 
-// An arbitrary call can mutate every array reachable from a global or an alias.
-// Do not carry size facts across it or across control-flow joins.
-pub(super) fn can_track_shapes(statement: &Stmt) -> bool {
-    match &statement.kind {
-        StmtKind::Declare(decl) => no_calls(&decl.value),
-        StmtKind::Assign { target, value, .. } => no_calls(target) && no_calls(value),
-        StmtKind::Print(args) => args.values.iter().all(no_calls),
-        StmtKind::Return(value) => value.as_ref().is_none_or(no_calls),
-        _ => false,
-    }
+// Upper bounds learned from a local can become stale through an alias. Check
+// them only after resolving the whole statement: a member read can be a call.
+#[derive(Clone, Copy, Default)]
+pub(super) enum ShapeCheck {
+    #[default]
+    Track,
+    OutOfBounds(Span),
+    Discard,
 }
 
-fn no_calls(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { .. } => false,
-        ExprKind::Interpolated(parts) => parts.iter().all(|part| match part {
-            xb_syntax::InterpolationPart::Text(_) => true,
-            xb_syntax::InterpolationPart::Value { expr, .. } => no_calls(expr),
-        }),
-        ExprKind::Unary(_, operand) => no_calls(operand),
-        ExprKind::Binary(_, lhs, rhs) => no_calls(lhs) && no_calls(rhs),
-        ExprKind::Member { target, .. } => no_calls(target),
-        ExprKind::Index {
-            target, indices, ..
-        } => no_calls(target) && indices.iter().all(no_calls),
-        ExprKind::Array(items) => items.iter().all(no_calls),
-        ExprKind::Braces(items) => items
-            .iter()
-            .all(|(first, second)| no_calls(first) && second.as_ref().is_none_or(no_calls)),
-        _ => true,
-    }
+pub(super) fn out_of_bounds(span: Span) -> Diagnostic {
+    Diagnostic::new(span, "添字が範囲外です".into())
 }

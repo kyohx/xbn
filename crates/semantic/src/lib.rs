@@ -227,6 +227,7 @@ struct Analyzer<'world, 'source> {
     local_count: u32,
     managed_locals: Vec<LocalId>,
     known_shapes: HashMap<LocalId, Vec<Option<i64>>>,
+    shape_check: std::cell::Cell<collections::ShapeCheck>,
     loop_depth: usize,
     facts: std::cell::RefCell<optional::Facts>,
     loop_exits: Vec<Vec<optional::Facts>>,
@@ -252,6 +253,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             local_count: 0,
             managed_locals: Vec::new(),
             known_shapes: HashMap::new(),
+            shape_check: Default::default(),
             loop_depth: 0,
             facts: Default::default(),
             loop_exits: Vec::new(),
@@ -288,13 +290,23 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     fn statements(&mut self, body: &[Stmt]) -> Result<Vec<HirStmt>, Diagnostic> {
         let mut statements = Vec::with_capacity(body.len());
         for stmt in body {
-            let straight_line = collections::can_track_shapes(stmt);
-            if !straight_line {
-                self.known_shapes.clear();
-            }
+            use collections::ShapeCheck;
+            let initial = match stmt.kind {
+                StmtKind::Declare(_)
+                | StmtKind::Assign { .. }
+                | StmtKind::Print(_)
+                | StmtKind::Return(_) => ShapeCheck::Track,
+                _ => {
+                    self.known_shapes.clear();
+                    ShapeCheck::Discard
+                }
+            };
+            let enclosing = self.shape_check.replace(initial);
             let item = self.statement(stmt)?;
-            if !straight_line {
-                self.known_shapes.clear();
+            match self.shape_check.replace(enclosing) {
+                ShapeCheck::Track => {}
+                ShapeCheck::OutOfBounds(span) => return Err(collections::out_of_bounds(span)),
+                ShapeCheck::Discard => self.known_shapes.clear(),
             }
             if let Some(HirStmt::Store { local, value, .. }) = &item {
                 if let Some(shape) = self.known_shape(value) {
@@ -386,8 +398,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     }));
                 }
                 if let ExprKind::Member { target, name } = &target.kind {
-                    self.require_writable_record(target)?;
-                    let (target, field, ty) = self.field(target, name, true)?;
+                    let (target, field, ty) = self.writable_field(target, name)?;
                     let compound = compound_operator(*operator, &ty, stmt.span)?;
                     let value = self.typed(value, ty)?;
                     return Ok(Some(HirStmt::SetField {
@@ -452,7 +463,24 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     _ => unreachable!(),
                 }
             }
-            StmtKind::Call(expr) => HirStmt::Call(self.expression(expr, false, None)?),
+            StmtKind::Call(expr) => {
+                let value = self.expression(expr, false, None)?;
+                if matches!(expr.kind, ExprKind::Member { .. })
+                    && !matches!(
+                        value.kind,
+                        HirExprKind::Call {
+                            callee: Callee::Method(_),
+                            ..
+                        }
+                    )
+                {
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "代入または呼び出し文が必要です".into(),
+                    ));
+                }
+                HirStmt::Call(value)
+            }
             StmtKind::Throw(expr) => {
                 let value = self.expression(expr, false, None)?;
                 if !matches!(value.ty, Type::Exception(_)) {
@@ -1124,10 +1152,33 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if constant {
                     return Err(non_constant(expr.span));
                 }
-                let (target, field, ty) = self.field(target, name, false)?;
+                let receiver = self.receiver_value(target)?;
+                if let Type::Struct(id) = &receiver.ty
+                    && let Some(method) = self.world.method(self.module, id, name)?
+                {
+                    if !method.ast.property {
+                        return Err(Diagnostic::new(
+                            name.span,
+                            format!(
+                                "メソッド `{}` は関数値にできません。括弧を付けて呼び出してください",
+                                name.text
+                            ),
+                        ));
+                    }
+                    self.shape_check.set(collections::ShapeCheck::Discard);
+                    return self.method_call(
+                        target,
+                        receiver,
+                        name,
+                        method,
+                        &CallArguments::default(),
+                        expr.span,
+                    );
+                }
+                let (field, ty) = self.field_type(&receiver, name, false)?;
                 return Ok(collections::builtin(
                     Operation::GetField,
-                    vec![target, collections::integer(field as i64, name.span)],
+                    vec![receiver, collections::integer(field as i64, name.span)],
                     ty,
                     expr.span,
                 ));
@@ -1136,6 +1187,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if constant {
                     return Err(non_constant(expr.span));
                 }
+                self.shape_check.set(collections::ShapeCheck::Discard);
                 return self.call(target, args, expr.span, expected);
             }
             ExprKind::Unary(op, operand) => {

@@ -5,6 +5,12 @@ pub struct Node
     value: int
     links: Node[]
 
+    property func kept_links() -> Node[]
+        discard_cycle()
+        drain()
+        return self.links
+    endfunc
+
     func links_after(ignored: int) -> Node[]
         return self.links
     endfunc

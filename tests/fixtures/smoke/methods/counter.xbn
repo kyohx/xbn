@@ -2,6 +2,19 @@ pub struct Counter
     n: int
     items: int[]
 
+    property func advanced() -> int
+        self.n += 1
+        return self.n
+    endfunc
+
+    property func snapshot() -> Counter
+        return Counter(self.n, self.items)
+    endfunc
+
+    property func failing() -> int
+        return self.fail()
+    endfunc
+
     func bump(d: int) -> int
         self.n += d
         return self.n
