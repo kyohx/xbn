@@ -1,0 +1,42 @@
+import .counter
+
+alias Meter = counter.Counter
+
+struct Row
+    meter: Meter
+endstruct
+
+let calls = 0
+let rows = [Row(counter.Counter(10, [2]))]
+let global_meter = counter.Counter(4, [9])
+
+func index() -> int
+    calls += 1
+    return 0
+endfunc
+
+func read(copy: Meter) -> int
+    return copy.advanced
+endfunc
+
+func main()
+    print(rows[index()].meter.advanced, calls)
+    print(rows[index()].meter.advanced(), calls)
+    print(rows[0].meter.n)
+    global_meter.advanced
+    print(global_meter.n, read(global_meter), global_meter.n)
+    print(global_meter.snapshot.advanced, global_meter.n)
+    let d = {"m": global_meter}
+    print(d["m"].advanced(), d["m"].n)
+    for item in rows
+        print(item.meter.advanced, rows[0].meter.n)
+    next
+    let shared = global_meter.snapshot
+    shared.items[0] = 11
+    print(shared.advanced(), global_meter.n, global_meter.items[0])
+    try
+        print(rows[index()].meter.failing)
+    catch e: ValueError
+        print(calls, rows[0].meter.n)
+    endtry
+endfunc

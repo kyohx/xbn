@@ -122,6 +122,7 @@ pub enum ImportKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
+    pub property: bool,
     pub name: Name,
     pub type_params: Vec<Name>,
     pub public: bool,
@@ -364,7 +365,7 @@ pub struct Expr {
     pub kind: ExprKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallArguments {
     pub values: Vec<Expr>,
     /// Position and source spelling of explicit names only; empty for positional calls.

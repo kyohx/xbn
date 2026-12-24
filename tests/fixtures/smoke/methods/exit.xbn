@@ -1,9 +1,17 @@
 import .counter
 import system
 
+struct Stopper
+    code: int
+
+    property func exit_code() -> int
+        system.exit(self.code)
+        return 0
+    endfunc
+endstruct
+
 func stop() -> int
-    system.exit(23)
-    return 0
+    return Stopper(23).exit_code
 endfunc
 
 func main()

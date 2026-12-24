@@ -178,8 +178,16 @@ impl Parser<'_> {
                     .with_related(self.opening(Kind::EndStruct)));
             }
             let token = self.current();
-            if token.kind == Kind::Func {
-                methods.push(self.child(Self::function)?);
+            let property = token.kind == Kind::Ident
+                && self.text(token) == "property"
+                && self.tokens[self.cursor + 1].kind == Kind::Func;
+            if token.kind == Kind::Func || property {
+                if property {
+                    self.cursor += 1;
+                }
+                let mut method = self.child(Self::function)?;
+                method.property = property;
+                methods.push(method);
                 self.line_end()?;
                 continue;
             }
@@ -273,6 +281,7 @@ impl Parser<'_> {
         let statements = self.body(&[Kind::EndFunc])?;
         self.expect(Kind::EndFunc, "`endfunc`")?;
         Ok(Function {
+            property: false,
             name,
             type_params,
             public,
@@ -520,7 +529,7 @@ impl Parser<'_> {
                         value: self.assigned_value()?,
                         operator,
                     }
-                } else if matches!(expr.kind, ExprKind::Call { .. }) {
+                } else if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Member { .. }) {
                     StmtKind::Call(expr)
                 } else {
                     return Err(Diagnostic::new(

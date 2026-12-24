@@ -154,17 +154,15 @@ impl Analyzer<'_, '_> {
         }
     }
 
-    pub(super) fn field(
+    pub(super) fn writable_field(
         &self,
         target: &Expr,
         name: &Name,
-        borrow: bool,
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
         let mut receiver = self.receiver_value(target)?;
-        if borrow {
-            Self::borrow_record(target, &mut receiver)?;
-        }
-        let (index, ty) = self.field_type(&receiver, name, borrow)?;
+        let (index, ty) = self.field_type(&receiver, name, true)?;
+        self.require_writable_record(target)?;
+        Self::borrow_record(target, &mut receiver, true)?;
         Ok((receiver, index, ty))
     }
 
@@ -195,7 +193,13 @@ impl Analyzer<'_, '_> {
                 "フィールド参照には構造体が必要です".into(),
             ));
         };
-        if self.world.method(self.module, id, name)?.is_some() {
+        if borrow && let Some(method) = self.world.method(self.module, id, name)? {
+            if method.ast.property {
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!("プロパティ `{}` には代入できません", name.text),
+                ));
+            }
             return Err(Diagnostic::new(
                 name.span,
                 format!(
@@ -216,7 +220,26 @@ impl Analyzer<'_, '_> {
 
     // Rewrite the checked projections, without analyzing a target or an index twice.
     // Borrow operations return owning aliases after releasing the runtime's RefCell guard.
-    pub(super) fn borrow_record(source: &Expr, receiver: &mut HirExpr) -> Result<(), Diagnostic> {
+    pub(super) fn borrow_record(
+        source: &Expr,
+        receiver: &mut HirExpr,
+        for_assignment: bool,
+    ) -> Result<(), Diagnostic> {
+        if for_assignment
+            && let ExprKind::Member { name, .. } = &source.kind
+            && matches!(
+                receiver.kind,
+                HirExprKind::Call {
+                    callee: Callee::Method(_),
+                    ..
+                }
+            )
+        {
+            return Err(Diagnostic::new(
+                name.span,
+                "プロパティの戻り値はフィールドの代入先にできません".into(),
+            ));
+        }
         if let HirExprKind::Binary(BinaryOp::Coalesce, _, fallback) = &mut receiver.kind {
             // A coalesced receiver is a temporary, never a place. OptionalValue
             // copies the present payload; the fallback may only retain a binding.
@@ -234,7 +257,7 @@ impl Analyzer<'_, '_> {
                             "この標準型のフィールドには代入できません".into(),
                         ));
                     }
-                    Self::borrow_record(target, &mut args[0])?;
+                    Self::borrow_record(target, &mut args[0], for_assignment)?;
                     *op = Operation::BorrowField;
                 }
                 (ExprKind::Index { .. }, Operation::Get) => *op = Operation::BorrowElement,

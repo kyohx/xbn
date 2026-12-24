@@ -1,5 +1,9 @@
 struct Total
     value: int
+    property func with_tax() -> int
+        return self.value + self.value // 10
+    endfunc
+
     func add(amount: int)
         self.value += amount
     endfunc
@@ -9,4 +13,5 @@ func main()
     let sales = {"books": Total(1200), "food": Total(700)}
     sales["books"].add(300)
     print(sales["books"].value, sales["food"].value)  ' 1500 700
+    print(sales["books"].with_tax)  ' 1650
 endfunc

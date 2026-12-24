@@ -82,6 +82,20 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                                 ),
                             )));
                         }
+                        if method.property {
+                            if let Some(param) = method.params.first() {
+                                return Err(check(Diagnostic::new(
+                                    param.name.span,
+                                    "プロパティに明示引数は指定できません".into(),
+                                )));
+                            }
+                            if method.result.is_none() {
+                                return Err(check(Diagnostic::new(
+                                    method.name.span,
+                                    "プロパティには戻り値の型を明示してください".into(),
+                                )));
+                            }
+                        }
                         if let Some(param) = method.type_params.first() {
                             return Err(check(Diagnostic::new(
                                 param.span,

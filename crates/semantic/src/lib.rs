@@ -386,8 +386,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     }));
                 }
                 if let ExprKind::Member { target, name } = &target.kind {
-                    self.require_writable_record(target)?;
-                    let (target, field, ty) = self.field(target, name, true)?;
+                    let (target, field, ty) = self.writable_field(target, name)?;
                     let compound = compound_operator(*operator, &ty, stmt.span)?;
                     let value = self.typed(value, ty)?;
                     return Ok(Some(HirStmt::SetField {
@@ -452,7 +451,24 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     _ => unreachable!(),
                 }
             }
-            StmtKind::Call(expr) => HirStmt::Call(self.expression(expr, false, None)?),
+            StmtKind::Call(expr) => {
+                let value = self.expression(expr, false, None)?;
+                if matches!(expr.kind, ExprKind::Member { .. })
+                    && !matches!(
+                        value.kind,
+                        HirExprKind::Call {
+                            callee: Callee::Method(_),
+                            ..
+                        }
+                    )
+                {
+                    return Err(Diagnostic::new(
+                        expr.span,
+                        "代入または呼び出し文が必要です".into(),
+                    ));
+                }
+                HirStmt::Call(value)
+            }
             StmtKind::Throw(expr) => {
                 let value = self.expression(expr, false, None)?;
                 if !matches!(value.ty, Type::Exception(_)) {
@@ -1124,10 +1140,32 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if constant {
                     return Err(non_constant(expr.span));
                 }
-                let (target, field, ty) = self.field(target, name, false)?;
+                let receiver = self.receiver_value(target)?;
+                if let Type::Struct(id) = &receiver.ty
+                    && let Some(method) = self.world.method(self.module, id, name)?
+                {
+                    if !method.ast.property {
+                        return Err(Diagnostic::new(
+                            name.span,
+                            format!(
+                                "メソッド `{}` は関数値にできません。括弧を付けて呼び出してください",
+                                name.text
+                            ),
+                        ));
+                    }
+                    return self.method_call(
+                        target,
+                        receiver,
+                        name,
+                        method,
+                        &CallArguments::default(),
+                        expr.span,
+                    );
+                }
+                let (field, ty) = self.field_type(&receiver, name, false)?;
                 return Ok(collections::builtin(
                     Operation::GetField,
-                    vec![target, collections::integer(field as i64, name.span)],
+                    vec![receiver, collections::integer(field as i64, name.span)],
                     ty,
                     expr.span,
                 ));
