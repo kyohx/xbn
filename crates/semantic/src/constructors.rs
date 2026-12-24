@@ -477,9 +477,15 @@ impl Init<'_, '_> {
                         return Ok(ex);
                     }
                 }
-                // Compound assignment reads the indexed value before evaluating the RHS.
-                if operator.is_some() {
-                    ex.join(Edge::Throw(None), s.clone());
+                // An indexed place is evaluated before the RHS. Bounds checking may
+                // be delayed for an infallible RHS, but that cannot change its edges.
+                // A plain dictionary write inserts a missing key; only an update
+                // reads the old entry before evaluating the replacement.
+                match &target.ty {
+                    Type::Array(..) | Type::Bytes => ex.throws(ExceptionKind::IndexError, &s),
+                    Type::Dict(..) if operator.is_some() => ex.throws(ExceptionKind::KeyError, &s),
+                    Type::Dict(..) => {}
+                    _ => unreachable!("invalid indexed assignment target"),
                 }
                 if !self.expr(value, &s, &mut ex)? {
                     return Ok(ex);

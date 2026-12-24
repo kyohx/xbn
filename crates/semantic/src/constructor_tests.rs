@@ -191,6 +191,49 @@ fn all_normal_edges_need_all_fields_and_finally_can_complete_a_return() {
     .unwrap();
 }
 #[test]
+fn indexed_places_throw_in_evaluation_order_before_the_replacement() {
+    // Even a replacement that never returns cannot hide an earlier bad index.
+    for (ty, place, rhs) in [
+        ("int[]", "items[i]", "1 // 0"),
+        ("int[,]", "items[i, i]", "1 // 0"),
+        ("int[][]", "items[i][i]", "1 // 0"),
+        ("bytes", "items[i]", "byte(1 // 0)"),
+    ] {
+        let params = format!("items: {ty}, i: int");
+        let body = format!("try\n{place} = {rhs}\ncatch e: IndexError\nendtry");
+        fails(&program("n:int", &params, &body, ""), "未初期化");
+        for init in ["self.n=5", "finally\nself.n=5"] {
+            let good = body.replace("endtry", &format!("{init}\nendtry"));
+            check(&program("n:int", &params, &good, "")).unwrap();
+        }
+    }
+    // A dict insert has no pre-read. A compound dict assignment has one.
+    let dict_params = "items: dict[int, int], i: int";
+    let body = "try\nitems[i] = 1 // 0\ncatch e: KeyError\nendtry";
+    check(&program("n:int", dict_params, body, "")).unwrap();
+    fails(
+        &program("n:int", dict_params, &body.replace("] =", "] +="), ""),
+        "未初期化",
+    );
+    // An exception in the index expression itself precedes the bounds check.
+    check(&program(
+        "n:int",
+        "items:int[]",
+        "try\nitems[1 // 0] = 0\ncatch e: IndexError\nendtry",
+        "",
+    ))
+    .unwrap();
+    // A compound array write checks bounds, not dict membership.
+    check(&program(
+        "n:int",
+        "items:int[], i:int",
+        &body.replace("] =", "] +="),
+        "",
+    ))
+    .unwrap();
+}
+
+#[test]
 fn self_cannot_escape_even_after_initialization_and_nested_fields_require_a_value() {
     for (body, want) in [
         ("self=Box(0)", "全体"),
