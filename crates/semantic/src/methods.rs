@@ -182,6 +182,35 @@ mod tests {
     }
 
     #[test]
+    fn accessor_calls_discard_aliased_array_bounds_but_fields_and_enum_members_do_not() {
+        let header = "struct Box\nitems: int[]\nproperty func grow() -> int\nappend(self.items, 8)\nreturn 1\nendfunc\nendstruct\nstruct Plain\ngrow: int\nendstruct\nenum E\ngrow\nendenum\nfunc main()\nlet box = Box([0])\nlet plain = Plain(1)\nlet items = [7]\nbox.items = items\n";
+        for getter in ["box.grow", "box.grow()"] {
+            for body in [
+                format!("let n = 2 * {getter}\nprint(items[1])"),
+                format!("print({getter}, items[1])"),
+                // A later call discards the statement-level fact, just as an explicit call did.
+                format!("print(items[1], {getter})"),
+                format!("let b = false and ({getter} == 1)\nprint(items[1])"),
+            ] {
+                let source = format!("{header}{body}\nendfunc");
+                analyze(&xb_syntax::parse(&source).unwrap()).unwrap();
+            }
+            for body in [
+                format!("print({getter}, items[-1])"),
+                format!("print({getter}, [7][1])"),
+            ] {
+                rejected(&format!("{header}{body}\nendfunc"), "添字が範囲外");
+            }
+        }
+        for member in ["plain.grow", "E.grow"] {
+            rejected(
+                &format!("{header}let n = {member}\nprint(items[1])\nendfunc"),
+                "添字が範囲外",
+            );
+        }
+    }
+
+    #[test]
     fn nonpublic_nominal_types_do_not_export_methods_via_inference() {
         let lib = xb_syntax::parse("struct Hidden\nx: int\nfunc read() -> int\nreturn self.x\nendfunc\nendstruct\npub func expose() -> Hidden\nreturn Hidden(1)\nendfunc").unwrap();
         let main = xb_syntax::parse(

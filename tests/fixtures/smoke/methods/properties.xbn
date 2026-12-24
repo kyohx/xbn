@@ -6,6 +6,15 @@ struct Row
     meter: Meter
 endstruct
 
+struct Batch
+    items: int[]
+
+    property func grow() -> int
+        append(self.items, 8)
+        return 1
+    endfunc
+endstruct
+
 let calls = 0
 let rows = [Row(counter.Counter(10, [2]))]
 let global_meter = counter.Counter(4, [9])
@@ -39,4 +48,15 @@ func main()
     catch e: ValueError
         print(calls, rows[0].meter.n)
     endtry
+    let batch = Batch([0])
+    let first = [7]
+    batch.items = first
+    let result = 2 * batch.grow
+    print(result, first[1])
+    let second = [7]
+    batch.items = second
+    print(batch.grow(), second[1])
+    let third = [7]
+    batch.items = third
+    print(batch.grow, third[1])
 endfunc

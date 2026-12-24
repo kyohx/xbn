@@ -227,6 +227,7 @@ struct Analyzer<'world, 'source> {
     local_count: u32,
     managed_locals: Vec<LocalId>,
     known_shapes: HashMap<LocalId, Vec<Option<i64>>>,
+    shape_check: std::cell::Cell<collections::ShapeCheck>,
     loop_depth: usize,
     facts: std::cell::RefCell<optional::Facts>,
     loop_exits: Vec<Vec<optional::Facts>>,
@@ -252,6 +253,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             local_count: 0,
             managed_locals: Vec::new(),
             known_shapes: HashMap::new(),
+            shape_check: Default::default(),
             loop_depth: 0,
             facts: Default::default(),
             loop_exits: Vec::new(),
@@ -288,13 +290,23 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     fn statements(&mut self, body: &[Stmt]) -> Result<Vec<HirStmt>, Diagnostic> {
         let mut statements = Vec::with_capacity(body.len());
         for stmt in body {
-            let straight_line = collections::can_track_shapes(stmt);
-            if !straight_line {
-                self.known_shapes.clear();
-            }
+            use collections::ShapeCheck;
+            let initial = match stmt.kind {
+                StmtKind::Declare(_)
+                | StmtKind::Assign { .. }
+                | StmtKind::Print(_)
+                | StmtKind::Return(_) => ShapeCheck::Track,
+                _ => {
+                    self.known_shapes.clear();
+                    ShapeCheck::Discard
+                }
+            };
+            let enclosing = self.shape_check.replace(initial);
             let item = self.statement(stmt)?;
-            if !straight_line {
-                self.known_shapes.clear();
+            match self.shape_check.replace(enclosing) {
+                ShapeCheck::Track => {}
+                ShapeCheck::OutOfBounds(span) => return Err(collections::out_of_bounds(span)),
+                ShapeCheck::Discard => self.known_shapes.clear(),
             }
             if let Some(HirStmt::Store { local, value, .. }) = &item {
                 if let Some(shape) = self.known_shape(value) {
@@ -1153,6 +1165,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                             ),
                         ));
                     }
+                    self.shape_check.set(collections::ShapeCheck::Discard);
                     return self.method_call(
                         target,
                         receiver,
@@ -1174,6 +1187,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 if constant {
                     return Err(non_constant(expr.span));
                 }
+                self.shape_check.set(collections::ShapeCheck::Discard);
                 return self.call(target, args, expr.span, expected);
             }
             ExprKind::Unary(op, operand) => {
