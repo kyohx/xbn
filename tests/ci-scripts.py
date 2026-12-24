@@ -121,6 +121,71 @@ class CachePolicyTest(unittest.TestCase):
         result = CACHE.maintain(api, "refs/heads/main", {entries[-1]["key"]}, True)
         self.assertEqual(result["deleted"], [{"id": 1, "reason": "generation limit"}])
 
+    def test_concurrent_deletion_through_http_request(self):
+        kept = [self.entry(1), self.entry(2)]
+        entries = kept + [self.entry(3, ref="refs/pull/10/merge", arch="amd64"),
+                          self.entry(4, ref="refs/pull/10/merge")]
+        api = CACHE.GitHub("owner/repository")
+        api.base = "https://api.example.invalid"
+        missing = urllib.error.HTTPError("actions/caches/3", 404, "Not Found", None, io.BytesIO())
+        self.addCleanup(missing.close)
+        with patch.object(CACHE.urllib.request, "urlopen", side_effect=[
+            io.BytesIO(json.dumps({"actions_caches": entries}).encode()),
+            io.BytesIO(b'{"state": "closed"}'),
+            missing,
+            io.BytesIO(),
+            io.BytesIO(json.dumps({"actions_caches": kept}).encode()),
+        ]) as requests:
+            result = CACHE.maintain(api, "refs/heads/main", {kept[-1]["key"]}, True)
+        self.assertEqual(result["after"]["entries"], kept)
+        self.assertEqual([entry["id"] for entry in result["deleted"]], [3, 4])
+        self.assertEqual(
+            [(call.args[0].get_method(), call.args[0].selector.split("?")[0])
+             for call in requests.call_args_list],
+            [("GET", "/repos/owner/repository/actions/caches"),
+             ("GET", "/repos/owner/repository/pulls/10"),
+             ("DELETE", "/repos/owner/repository/actions/caches/3"),
+             ("DELETE", "/repos/owner/repository/actions/caches/4"),
+             ("GET", "/repos/owner/repository/actions/caches")])
+
+    def test_http_maintenance_failures_remain_visible_without_failing_verification(self):
+        entries = [self.entry(i) for i in range(1, 5)]
+        for method, path, error in [
+            ("GET", "actions/caches", urllib.error.HTTPError("actions/caches", 404, "Not Found", None, io.BytesIO())),
+            ("GET", "pulls/10", urllib.error.HTTPError("pulls/10", 404, "Not Found", None, io.BytesIO())),
+            ("DELETE", "actions/caches/2", urllib.error.HTTPError("actions/caches/2", 401, "Unauthorized", None, io.BytesIO())),
+            ("DELETE", "actions/caches/2", urllib.error.HTTPError("actions/caches/2", 403, "Forbidden", None, io.BytesIO())),
+            ("DELETE", "actions/caches/2", urllib.error.HTTPError("actions/caches/2", 429, "Too Many Requests", None, io.BytesIO())),
+            ("DELETE", "actions/caches/2", urllib.error.HTTPError("actions/caches/2", 503, "Service Unavailable", None, io.BytesIO())),
+            ("DELETE", "actions/caches/2", TimeoutError("timed out")),
+        ]:
+            if isinstance(error, urllib.error.HTTPError):
+                self.addCleanup(error.close)
+            with self.subTest(method=method, error=error), tempfile.TemporaryDirectory() as directory:
+                metrics = Path(directory)
+                args = ["ci-cache.py", "maintain", "--ref", "refs/heads/main",
+                        "--protected", entries[-1]["key"], "--write", "--metrics", str(metrics)]
+                inventory = entries + [self.entry(5, ref="refs/pull/10/merge")] if path == "pulls/10" else entries
+                responses = [] if path == "actions/caches" else [
+                    io.BytesIO(json.dumps({"actions_caches": inventory}).encode())]
+                responses.append(error)
+                error_text = str(error)
+                warning = io.StringIO()
+                with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repository",
+                                GITHUB_API_URL="https://api.example.invalid"), \
+                        patch("sys.argv", args), \
+                        patch.object(CACHE.urllib.request, "urlopen", side_effect=responses) as requests, \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(warning):
+                    self.assertIsNone(CACHE.main())
+                self.assertEqual(requests.call_count, len(responses))
+                request = requests.call_args.args[0]
+                self.assertEqual(request.get_method(), method)
+                self.assertEqual(request.selector.split("?")[0], f"/repos/owner/repository/{path}")
+                self.assertEqual(str(error), error_text)
+                message = f"{method} {path}: {error_text}"
+                self.assertIn(f"::warning::Cache maintenance unavailable: {message}", warning.getvalue())
+                self.assertEqual(json.loads((metrics / "cache-inventory.json").read_text()), {"error": message})
+
     def test_cache_inventory_pagination_and_duplicates(self):
         api = CACHE.GitHub("owner/repository")
         with patch.object(api, "request", side_effect=[
@@ -686,9 +751,12 @@ class NativeWorkflowTest(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", source)
         self.assertIn("github.event_name != 'workflow_dispatch' || inputs.restore-cache", source)
         for step in re.split(r"(?m)^      - ", source)[1:]:
+            if step.startswith("name: Run Linux verification with phase timings"):
+                self.assertNotIn("continue-on-error:", step)
             if "uses: actions/cache/save@" in step:
                 self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
             if "ci-cache.py maintain" in step:
+                self.assertIn("if: always()", step)
                 self.assertIn('[ "$CACHE_WRITE" = true ]', step)
                 self.assertIn("= success", step)
 
