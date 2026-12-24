@@ -11,6 +11,12 @@ pub(super) fn declaration(
 ) -> Result<HirFunction, Diagnostic> {
     let module = ModuleId(owner.module);
     let mut signature = Analyzer::new(world, module, Type::Void);
+    signature.type_arguments = ctor
+        .type_params
+        .iter()
+        .zip(&owner.arguments)
+        .map(|(name, ty)| (name.text.clone(), ty.clone()))
+        .collect();
     // A same-named global must not expose self before parameter binding is complete.
     signature.unavailable_fields.insert("self".into());
     let mut optional = false;
@@ -31,6 +37,7 @@ pub(super) fn declaration(
     // Field names shadow module declarations, including before initialization.
     // Constructor parameters are deliberately absent from this scope.
     let mut body = Analyzer::new(world, module, Type::Void);
+    body.type_arguments = signature.type_arguments;
     body.member_owner = Some((owner.module, owner.item));
     for p in &ctor.params {
         body.declare_local(&p.name, p.ty.clone(), true)?;
@@ -45,20 +52,22 @@ pub(super) fn declaration(
     let mut slots = Vec::with_capacity(fields.len());
     let mut prefix = Vec::new();
     for f in fields {
+        let ty = generics::substitute(&f.ty, &owner.arguments);
+        generics::validate(&ty, f.name.span)?;
         let value = f
             .default
             .as_ref()
-            .map(|e| body.typed(e, f.ty.clone()))
+            .map(|e| body.typed(e, ty.clone()))
             .transpose()
             .map_err(|err| err.in_context(format!("フィールド `{}` の既定値", f.name.text)))?;
-        let slot = body.allocate_local(&f.ty, f.name.span)?;
-        slots.push((slot, world.collection_storage_kind(&f.ty)));
+        let slot = body.allocate_local(&ty, f.name.span)?;
+        slots.push((slot, world.collection_storage_kind(&ty)));
         if let Some(value) = value {
             body.unavailable_fields.remove(&f.name.text);
             body.declare(
                 &f.name,
                 Binding {
-                    ty: f.ty.clone(),
+                    ty,
                     value: BindingValue::Local {
                         id: slot,
                         writable: true,

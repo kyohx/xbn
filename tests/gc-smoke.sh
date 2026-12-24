@@ -95,3 +95,9 @@ true false
 53
 exit true false
 OUTPUT
+
+gc_case generic-methods 1 0 0 <<'OUTPUT'
+31 53
+31
+true false
+OUTPUT

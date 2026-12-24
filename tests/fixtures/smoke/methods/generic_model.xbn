@@ -1,0 +1,43 @@
+pub struct Slot[T]
+    private value: T
+
+    constructor(seed: T, first: T = seed)
+        self.value = first
+    endconstructor
+
+    property func latest() -> T
+        return self.value
+    endfunc
+
+    func replace(v: T) -> T
+        let before: T = self.value
+        self.value = v
+        return before
+    endfunc
+
+    func first(n: int) -> T
+        if n == 0 then
+            return self.value
+        endif
+        return self.second(n - 1)
+    endfunc
+
+    private func second(n: int) -> T
+        return self.first(n)
+    endfunc
+endstruct
+
+pub alias IntSlot = Slot[int]
+
+pub struct History[T]
+    seed: T
+    private values: T[] = [seed]
+
+    func add(item: T)
+        append(self.values, item)
+    endfunc
+
+    property func last() -> T
+        return self.values[len(self.values) - 1]
+    endfunc
+endstruct

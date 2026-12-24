@@ -1,0 +1,17 @@
+import .generic_model
+
+func current[T](slot: generic_model.Slot[T]) -> T
+    return slot.latest
+endfunc
+
+func main()
+    let n = generic_model.IntSlot(seed=4)
+    let copy = n
+    print(n.replace(v=5), n.first(7), copy.latest)
+    let words = generic_model.Slot[str]("before", first="after")
+    print(current(words), words.first(8), current(n))
+    let history = generic_model.History[int](seed=6)
+    let history_copy = history
+    history_copy.add(8)
+    print(history.seed, history.last, history_copy.last())
+endfunc

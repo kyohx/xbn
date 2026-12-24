@@ -100,17 +100,29 @@ impl<'w, 's> Analyzer<'w, 's> {
                 [(params.len(), params.len())],
             ));
         }
+        let Type::Struct(owner) = &receiver.ty else {
+            unreachable!()
+        };
+        let arguments = self
+            .check_arguments(
+                &actual.values,
+                params
+                    .iter()
+                    .map(|p| generics::substitute(&p.ty, &owner.arguments)),
+            )
+            .map_err(|error| error.in_context(format!("メソッド `{}`", name.text)))?;
+        let result = generics::substitute(&method.result(), &owner.arguments);
+        generics::validate(&result, span)?;
+        let id = self
+            .world
+            .member_call_id(method, owner, params.len(), span)?;
         let mut args = vec![receiver];
-        args.extend(
-            self.check_arguments(&actual.values, params.iter().map(|p| p.ty.clone()))
-                .map_err(|error| error.in_context(format!("メソッド `{}`", name.text)))?
-                .values,
-        );
+        args.extend(arguments.values);
         Ok(HirExpr {
             span,
-            ty: method.result(),
+            ty: result,
             kind: HirExprKind::Call {
-                callee: Callee::Method(method.id),
+                callee: Callee::Method(id),
                 args,
             },
         })
@@ -153,10 +165,6 @@ mod tests {
         ] {
             rejected(&src(member), expected);
         }
-        rejected(
-            "struct S[T]\nx: T\nfunc m()\nendfunc\nendstruct\nfunc main()\nendfunc",
-            "ジェネリック",
-        );
     }
 
     #[test]

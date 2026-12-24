@@ -1455,10 +1455,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         ));
                     }
                     let arguments = self
-                        .check_arguments(args, params.iter().map(|p| p.ty.clone()))?
+                        .check_arguments(
+                            args,
+                            params
+                                .iter()
+                                .map(|p| generics::substitute(&p.ty, &id.arguments)),
+                        )?
                         .values;
                     return Ok(project::direct_call(
-                        ctor.call_id(args.len()),
+                        self.world.member_call_id(ctor, &id, args.len(), span)?,
                         arguments,
                         Type::Struct(id),
                         span,
@@ -1522,16 +1527,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     let arguments = self
                         .check_arguments(args, fields.iter().map(|(_, ty)| ty.clone()))?
                         .values;
-                    let function = if id.arguments.is_empty() {
-                        constructor.call_id(args.len())
-                    } else {
-                        self.world.instantiate(
-                            constructor,
-                            id.arguments.clone(),
-                            args.len(),
-                            span,
-                        )?
-                    };
+                    let function = self
+                        .world
+                        .member_call_id(constructor, &id, args.len(), span)?;
                     return Ok(HirExpr {
                         span,
                         ty: Type::Struct(id),
@@ -2179,3 +2177,6 @@ mod tests {
 
 #[cfg(test)]
 mod constructor_tests;
+
+#[cfg(test)]
+mod generic_method_tests;

@@ -108,6 +108,23 @@ struct Constant<'a> {
     value: OnceCell<(Type, ConstantValue)>,
 }
 
+#[derive(Clone)]
+pub(super) enum FunctionKind {
+    Ordinary,
+    Method(Type),
+    DirectFields,
+    ExplicitConstructor,
+}
+
+impl FunctionKind {
+    fn specialize(&self, args: &[Type]) -> Self {
+        match self {
+            Self::Method(receiver) => Self::Method(generics::substitute(receiver, args)),
+            other => other.clone(),
+        }
+    }
+}
+
 pub(super) struct DeclaredFunction<'a> {
     pub(super) ast: Cow<'a, Function>,
     pub(super) id: FunctionId,
@@ -116,8 +133,7 @@ pub(super) struct DeclaredFunction<'a> {
     first_default: usize,
     applied: Vec<Type>,
     yields: bool,
-    constructor: bool,
-    receiver: Option<Type>,
+    kind: FunctionKind,
 }
 
 impl DeclaredFunction<'_> {
@@ -174,6 +190,16 @@ pub(super) struct World<'a> {
     enums: HashMap<(usize, usize), HashMap<String, i64>>,
 }
 
+fn next_id(type_params: &[Name], count: &mut usize) -> FunctionId {
+    if type_params.is_empty() {
+        let id = FunctionId(*count);
+        *count += 1;
+        id
+    } else {
+        FunctionId(usize::MAX) // assigned when this template is instantiated
+    }
+}
+
 impl<'a> World<'a> {
     fn new(
         modules: &'a [Module<'_>],
@@ -228,18 +254,12 @@ impl<'a> World<'a> {
                             name: name.text.clone(),
                         };
                         namespace.types.insert(&name.text, Type::Struct(id.clone()));
+                        let mut owner = id.clone();
+                        owner.arguments = (0..type_params.len()).map(Type::Param).collect();
                         let required = fields.iter().take_while(|f| f.default.is_none()).count();
                         let constructor = if explicit.is_none() && required < fields.len() {
                             let constructor = world.functions.len();
-                            let function_id = if type_params.is_empty() {
-                                let id = FunctionId(concrete_count);
-                                concrete_count += 1;
-                                id
-                            } else {
-                                FunctionId(usize::MAX)
-                            };
-                            let mut result = id.clone();
-                            result.arguments = (0..type_params.len()).map(Type::Param).collect();
+                            let function_id = next_id(type_params, &mut concrete_count);
                             // Keep constructors out of the function namespace, but reuse
                             // default-argument wrappers and generic specialization.
                             world.functions.push(DeclaredFunction {
@@ -250,7 +270,7 @@ impl<'a> World<'a> {
                                     type_params: type_params.clone(),
                                     public: *public,
                                     params: fields.clone(),
-                                    result: Some(Type::Struct(result)),
+                                    result: Some(Type::Struct(owner.clone())),
                                     statements: Vec::new(),
                                 }),
                                 id: function_id,
@@ -259,8 +279,7 @@ impl<'a> World<'a> {
                                 first_default: 0,
                                 applied: Vec::new(),
                                 yields: false,
-                                constructor: true,
-                                receiver: None,
+                                kind: FunctionKind::DirectFields,
                             });
                             Some(constructor)
                         } else {
@@ -276,38 +295,34 @@ impl<'a> World<'a> {
                                 .insert(method.name.text.as_str(), world.functions.len());
                             world.functions.push(DeclaredFunction {
                                 ast: Cow::Borrowed(method),
-                                id: FunctionId(concrete_count),
+                                id: next_id(type_params, &mut concrete_count),
                                 module,
                                 required: method.params.len(),
                                 first_default: 0,
                                 applied: Vec::new(),
                                 yields: false,
-                                constructor: false,
-                                receiver: Some(Type::Struct(id.clone())),
+                                kind: FunctionKind::Method(Type::Struct(owner.clone())),
                             });
-                            concrete_count += 1;
                         }
                         let explicit = explicit.as_ref().map(|ctor| {
                             let index = world.functions.len();
                             let mut ast = ctor.body.clone();
-                            ast.result = Some(Type::Struct(id.clone()));
+                            ast.result = Some(Type::Struct(owner.clone()));
                             let required = ast
                                 .params
                                 .iter()
                                 .take_while(|p| p.default.is_none())
                                 .count();
                             world.functions.push(DeclaredFunction {
-                                id: FunctionId(concrete_count),
+                                id: next_id(type_params, &mut concrete_count),
                                 ast: Cow::Owned(ast),
                                 module,
                                 required,
                                 first_default: 0,
                                 applied: vec![],
                                 yields: false,
-                                constructor: false,
-                                receiver: None,
+                                kind: FunctionKind::ExplicitConstructor,
                             });
-                            concrete_count += 1;
                             index
                         });
                         world.structs.insert(
@@ -381,13 +396,7 @@ impl<'a> World<'a> {
                                 "`yield` を含む関数には `-> stream[T]` が必要です".into(),
                             )));
                         }
-                        let id = if ast.type_params.is_empty() {
-                            let id = FunctionId(concrete_count);
-                            concrete_count += 1;
-                            id
-                        } else {
-                            FunctionId(usize::MAX)
-                        };
+                        let id = next_id(&ast.type_params, &mut concrete_count);
                         if index == 0 && !testing && ast.name.text == "main" {
                             if main.is_some()
                                 || !ast.params.is_empty()
@@ -451,8 +460,7 @@ impl<'a> World<'a> {
                             first_default: 0,
                             applied: Vec::new(),
                             yields: yields.is_some(),
-                            constructor: false,
-                            receiver: None,
+                            kind: FunctionKind::Ordinary,
                         });
                     }
                 }
@@ -588,8 +596,7 @@ impl<'a> World<'a> {
                 first_default: instance.id.0 + 1,
                 applied: instance.args,
                 yields: flow::first_yield(&instance.ast.statements).is_some(),
-                constructor: instance.constructor,
-                receiver: None,
+                kind: instance.kind,
             };
             assert_eq!(functions.len(), concrete.id.0);
             functions.push(self.function(&concrete).map_err(diagnostic)?);
@@ -631,11 +638,10 @@ impl<'a> World<'a> {
     }
 
     fn function(&self, function: &DeclaredFunction<'_>) -> Result<HirFunction, Diagnostic> {
-        if let Some(Type::Struct(owner)) = &function.ast.result
-            && self
-                .explicit_constructor(owner)
-                .is_some_and(|ctor| ctor.id == function.id)
-        {
+        if let FunctionKind::ExplicitConstructor = function.kind {
+            let Some(Type::Struct(owner)) = &function.ast.result else {
+                unreachable!()
+            };
             return super::constructors::declaration(
                 self,
                 owner,
@@ -657,7 +663,7 @@ impl<'a> World<'a> {
             .zip(&function.applied)
             .map(|(name, ty)| (name.text.clone(), ty.clone()))
             .collect();
-        if let Some(ty) = &function.receiver {
+        if let FunctionKind::Method(ty) = &function.kind {
             let name = Name {
                 text: "self".into(),
                 span: function.ast.name.span,
@@ -671,7 +677,7 @@ impl<'a> World<'a> {
         for parameter in &function.ast.params {
             analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
         }
-        if function.constructor {
+        if matches!(function.kind, FunctionKind::DirectFields) {
             let span = function.ast.name.span;
             let mut fields = Vec::with_capacity(function.ast.params.len());
             for (index, parameter) in function.ast.params.iter().enumerate() {
@@ -698,7 +704,8 @@ impl<'a> World<'a> {
         }
         Ok(analyzer.function(
             statements,
-            function.ast.params.len() + usize::from(function.receiver.is_some()),
+            function.ast.params.len()
+                + usize::from(matches!(function.kind, FunctionKind::Method(_))),
         ))
     }
 
@@ -729,7 +736,7 @@ impl<'a> World<'a> {
             .collect();
         let mut statements = Vec::new();
         let mut args = Vec::new();
-        if function.constructor {
+        if matches!(function.kind, FunctionKind::DirectFields) {
             if let Type::Struct(owner) = function.result() {
                 analyzer.member_owner = Some((owner.module, owner.item));
             }
@@ -765,7 +772,7 @@ impl<'a> World<'a> {
                 let value = analyzer
                     .typed(parameter.default.as_ref().unwrap(), ty.clone())
                     .map_err(|error| {
-                        if function.constructor {
+                        if matches!(function.kind, FunctionKind::DirectFields) {
                             error.in_context(format!(
                                 "フィールド `{}` の初期値",
                                 parameter.name.text
@@ -790,7 +797,9 @@ impl<'a> World<'a> {
             });
         }
         let span = function.ast.name.span;
-        let call = if function.constructor && function.ast.params.iter().any(|p| p.private) {
+        let call = if matches!(function.kind, FunctionKind::DirectFields)
+            && function.ast.params.iter().any(|p| p.private)
+        {
             // Defaults have already produced all physical fields. Avoid a second
             // generated call frame just to allocate the record.
             self.construct_record(args, function.result(), span)
@@ -1043,6 +1052,20 @@ impl<'a> World<'a> {
         Ok(ty)
     }
 
+    pub(super) fn member_call_id(
+        &self,
+        template: &DeclaredFunction<'_>,
+        owner: &Nominal,
+        arity: usize,
+        span: Span,
+    ) -> Result<FunctionId, Diagnostic> {
+        if owner.arguments.is_empty() {
+            Ok(template.call_id(arity))
+        } else {
+            self.instantiate(template, owner.arguments.clone(), arity, span)
+        }
+    }
+
     pub(super) fn instantiate(
         &self,
         template: &DeclaredFunction<'_>,
@@ -1085,9 +1108,9 @@ impl<'a> World<'a> {
                 id,
                 module: template.module,
                 ast,
+                kind: template.kind.specialize(&args),
                 args,
                 required: template.required,
-                constructor: template.constructor,
                 lineage,
             });
             id

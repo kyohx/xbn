@@ -68,22 +68,10 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                             .map_err(check)?;
                     }
                     if let Some(c) = constructor {
-                        if !type_params.is_empty() {
-                            return Err(check(Diagnostic::new(
-                                c.body.name.span,
-                                "ジェネリック構造体のコンストラクターにはまだ対応していません"
-                                    .into(),
-                            )));
-                        }
+                        c.body.type_params.clone_from(type_params);
                         resolver.function(index, &mut c.body).map_err(check)?;
                     }
                     for method in methods.iter() {
-                        if !type_params.is_empty() {
-                            return Err(check(Diagnostic::new(
-                                method.name.span,
-                                "ジェネリック構造体のメソッドにはまだ対応していません".into(),
-                            )));
-                        }
                         if !seen.insert(method.name.text.as_str()) {
                             return Err(check(Diagnostic::new(
                                 method.name.span,
@@ -121,6 +109,8 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                         }
                     }
                     for method in methods {
+                        // Members inherit the owner parameters, never a separate parameter list.
+                        method.type_params.clone_from(type_params);
                         resolver.function(index, method).map_err(check)?;
                     }
                 }

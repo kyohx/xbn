@@ -126,6 +126,16 @@ build "$fixtures/methods/constructors.xbn"
 test ! -s "$workdir/stderr"
 printf '%s\n' '12345 3 12' '{"height":20,"width":30}' '8 9 8 start!' '34' | cmp - "$workdir/stdout"
 
+build examples/readings.xbn
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '21 測定中' | cmp - "$workdir/stdout"
+
+build "$fixtures/methods/generic.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '4 5 4' 'after after 5' '6 8 8' | cmp - "$workdir/stdout"
+
 build "$fixtures/methods/exit.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
