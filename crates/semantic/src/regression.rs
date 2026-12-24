@@ -1434,6 +1434,36 @@ fn private_fields_are_not_constructor_parameters_even_inside_methods() {
 }
 
 #[test]
+fn aliased_direct_creation_preserves_public_positions_and_private_diagnostics() {
+    let decl = "struct Pair[T]\nfirst: T\nprivate hidden: int = 7\nlast: int = 9\nendstruct\nalias Item = Pair[int]\n";
+    let source = |args: &str| format!("{decl}func main()\nlet x = Item({args})\nendfunc");
+    for args in ["first=1", "first=1, last=2", "1, last=2"] {
+        check(&source(args)).unwrap();
+    }
+    for (args, token, message) in [
+        ("hidden=1", "hidden", "非公開フィールド"),
+        ("1, 2, hidden=3", "hidden", "非公開フィールド"),
+        ("last=1, hidden=2", "hidden", "非公開フィールド"),
+        ("last=1", "last", "1 番目のフィールド名は `first`"),
+        (
+            "first=1, unknown=2",
+            "unknown",
+            "2 番目のフィールド名は `last`",
+        ),
+        (
+            "first=1, last=2, extra=3",
+            "extra",
+            "3 番目のフィールドはありません",
+        ),
+    ] {
+        let src = source(args);
+        let err = check(&src).unwrap_err();
+        assert!(err.message.contains(message), "{args}: {err:?}");
+        assert_eq!(&src[err.span.start..err.span.end], token);
+    }
+}
+
+#[test]
 fn typed_json_rejects_private_fields_even_without_values_to_visit() {
     let header = "import json\nstruct Secret[T]\nprivate hidden: T? = null\nendstruct\nalias Hidden = Secret[int]\nstruct Outer\nrows: Hidden?[]\nendstruct\n";
     for ty in ["Hidden", "Hidden?", "Hidden?[]", "Outer", "Outer[]"] {

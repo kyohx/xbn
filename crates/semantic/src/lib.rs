@@ -1408,10 +1408,28 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 id.arguments = supplied.to_vec();
                 let declarations = self.world.field_declarations(&id);
-                for named in &actual.names {
-                    if declarations
+                let fields: Vec<_> = declarations
+                    .iter()
+                    .filter(|p| !p.private)
+                    .map(|p| (&p.name, generics::substitute(&p.ty, &id.arguments)))
+                    .collect();
+                let name_check = argument_names::check_positions(
+                    actual,
+                    argument_names::Position::Field,
+                    fields.len(),
+                    |i| fields.get(i).map(|(n, _)| n.text.as_str()),
+                );
+                // Only error reporting needs to look up names outside the public positions.
+                if name_check.is_err() {
+                    let private: std::collections::HashSet<_> = declarations
                         .iter()
-                        .any(|p| p.private && p.name.text == named.name.text)
+                        .filter(|p| p.private)
+                        .map(|p| p.name.text.as_str())
+                        .collect();
+                    if let Some(named) = actual
+                        .names
+                        .iter()
+                        .find(|n| private.contains(n.name.text.as_str()))
                     {
                         return Err(Diagnostic::new(
                             named.name.span,
@@ -1434,17 +1452,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         ),
                     ));
                 }
-                let fields: Vec<_> = declarations
-                    .iter()
-                    .filter(|p| !p.private)
-                    .map(|p| (&p.name, generics::substitute(&p.ty, &id.arguments)))
-                    .collect();
-                argument_names::check_positions(
-                    actual,
-                    argument_names::Position::Field,
-                    fields.len(),
-                    |i| fields.get(i).map(|(n, _)| n.text.as_str()),
-                )?;
+                name_check?;
                 if let Some(constructor) = self.world.constructor(&id) {
                     if !(constructor.required..=fields.len()).contains(&args.len()) {
                         return Err(argument_count(
