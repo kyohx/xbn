@@ -473,6 +473,7 @@ impl Codec {
             managed_parameters.insert(0, LocalId(0));
         }
         HirFunction {
+            constructor: None,
             share_signal_cleanup: matches!(self.ty, Type::Struct(_)),
             statements: body,
             local_count: 5,

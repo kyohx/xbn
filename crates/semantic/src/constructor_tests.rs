@@ -80,7 +80,7 @@ fn calls_use_parameters_not_physical_slots_including_alias_and_foreign_types() {
     );
     check(&src).unwrap();
     let p = xb_syntax::parse(&src).unwrap();
-    assert!(analyze(&p).unwrap_err().message.contains("実行にはまだ"));
+    analyze(&p).unwrap();
     for (change, want) in [
         ("Box(n=2)", "引数名"),
         ("Box()", "引数"),
@@ -190,6 +190,49 @@ fn all_normal_edges_need_all_fields_and_finally_can_complete_a_return() {
     ))
     .unwrap();
 }
+#[test]
+fn indexed_places_throw_in_evaluation_order_before_the_replacement() {
+    // Even a replacement that never returns cannot hide an earlier bad index.
+    for (ty, place, rhs) in [
+        ("int[]", "items[i]", "1 // 0"),
+        ("int[,]", "items[i, i]", "1 // 0"),
+        ("int[][]", "items[i][i]", "1 // 0"),
+        ("bytes", "items[i]", "byte(1 // 0)"),
+    ] {
+        let params = format!("items: {ty}, i: int");
+        let body = format!("try\n{place} = {rhs}\ncatch e: IndexError\nendtry");
+        fails(&program("n:int", &params, &body, ""), "未初期化");
+        for init in ["self.n=5", "finally\nself.n=5"] {
+            let good = body.replace("endtry", &format!("{init}\nendtry"));
+            check(&program("n:int", &params, &good, "")).unwrap();
+        }
+    }
+    // A dict insert has no pre-read. A compound dict assignment has one.
+    let dict_params = "items: dict[int, int], i: int";
+    let body = "try\nitems[i] = 1 // 0\ncatch e: KeyError\nendtry";
+    check(&program("n:int", dict_params, body, "")).unwrap();
+    fails(
+        &program("n:int", dict_params, &body.replace("] =", "] +="), ""),
+        "未初期化",
+    );
+    // An exception in the index expression itself precedes the bounds check.
+    check(&program(
+        "n:int",
+        "items:int[]",
+        "try\nitems[1 // 0] = 0\ncatch e: IndexError\nendtry",
+        "",
+    ))
+    .unwrap();
+    // A compound array write checks bounds, not dict membership.
+    check(&program(
+        "n:int",
+        "items:int[], i:int",
+        &body.replace("] =", "] +="),
+        "",
+    ))
+    .unwrap();
+}
+
 #[test]
 fn self_cannot_escape_even_after_initialization_and_nested_fields_require_a_value() {
     for (body, want) in [
@@ -435,7 +478,7 @@ fn must_throw_prunes_only_the_normal_expression_edge() {
 }
 
 #[test]
-fn discarded_constructor_calls_do_not_gate_executable_hir() {
+fn nested_constructor_calls_produce_executable_hir() {
     let input = |main: &str| {
         format!(
             "struct Other\nval:int\nconstructor()\nself.val=1\nendconstructor\nendstruct\nstruct Existing\nval:int\nendstruct\n{}",
@@ -449,11 +492,27 @@ fn discarded_constructor_calls_do_not_gate_executable_hir() {
     for main in ["print(Other().val)", "print(Box().n)"] {
         let src = input(main);
         check(&src).unwrap();
-        assert!(
-            analyze(&xb_syntax::parse(&src).unwrap())
-                .unwrap_err()
-                .message
-                .contains("実行にはまだ")
-        );
+        analyze(&xb_syntax::parse(&src).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn json_cannot_bypass_constructors_through_another_record_or_container() {
+    let root = "import json\nstruct Validated\nvalue:int\nconstructor(v:int)\nself.value=v\nendconstructor\nendstruct\nstruct Outer\nitems:Validated?[]\nendstruct\n";
+    for ty in [
+        "Validated",
+        "Validated?",
+        "Validated[]",
+        "Validated?[]",
+        "Outer",
+    ] {
+        let src = format!("{root}func main()\nlet unused=json.decode[{ty}](\"{{}}\")\nendfunc");
+        fails(&src, "JSON から直接生成できません");
+    }
+    for value in ["Validated(1)", "Outer([])"] {
+        check(&format!(
+            "{root}func main()\nprint(json.encode({value}))\nendfunc"
+        ))
+        .unwrap();
     }
 }

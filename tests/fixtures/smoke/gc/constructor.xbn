@@ -1,0 +1,63 @@
+import .support
+import gc
+import system
+
+let phase = 0
+
+func next_default() -> support.Node[]
+    if phase == 1 then
+        throw ValueError("default")
+    endif
+    return support.cycle(42)
+endfunc
+
+struct Parts
+    roots: support.Node[] = support.cycle(31)
+    others: support.Node[] = next_default()
+    saved: support.Node[] = roots
+
+    constructor(mode: int)
+        support.drain()
+        print(self.saved[0].value, self.others[0].value)
+        self.roots = support.cycle(53)
+        if mode == 2 then
+            throw ValueError("body")
+        endif
+        try
+            if mode == 3 then
+                system.exit(23)
+            endif
+            return
+        finally
+            support.drain()
+            print(self.roots[0].value)
+        endtry
+    endconstructor
+endstruct
+
+func use(mode: int)
+    let obj = Parts(mode)
+    print(obj.saved[0].value, obj.roots[0].value)
+endfunc
+
+func main()
+    try
+        phase = 1
+        use(1)
+    catch e: ValueError
+        print("default", support.drain() > 0, gc.pending())
+    endtry
+    phase = 0
+    try
+        use(2)
+    catch e: ValueError
+        print("body", support.drain() > 0, gc.pending())
+    endtry
+    use(0)
+    print(support.drain() > 0, gc.pending())
+    try
+        use(3)
+    finally
+        print("exit", support.drain() > 0, gc.pending())
+    endtry
+endfunc

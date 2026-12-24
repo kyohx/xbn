@@ -1,4 +1,4 @@
-//! Explicit constructors are checked before allocation/lowering is enabled.
+//! A constructor owns independent field slots until every field is ready to publish.
 use super::*;
 use std::collections::HashSet;
 use xb_syntax::{Function, Nominal, Parameter};
@@ -8,7 +8,7 @@ pub(super) fn declaration(
     owner: &Nominal,
     fields: &[Parameter],
     ctor: &Function,
-) -> Result<(), Diagnostic> {
+) -> Result<HirFunction, Diagnostic> {
     let module = ModuleId(owner.module);
     let mut signature = Analyzer::new(world, module, Type::Void);
     // A same-named global must not expose self before parameter binding is complete.
@@ -30,30 +30,54 @@ pub(super) fn declaration(
 
     // Field names shadow module declarations, including before initialization.
     // Constructor parameters are deliberately absent from this scope.
-    let mut defaults = Analyzer::new(world, module, Type::Void);
-    defaults.member_owner = Some((owner.module, owner.item));
-    defaults.unavailable_fields = fields.iter().map(|f| f.name.text.clone()).collect();
-    for f in fields {
-        if let Some(e) = &f.default {
-            defaults
-                .typed(e, f.ty.clone())
-                .map_err(|err| err.in_context(format!("フィールド `{}` の既定値", f.name.text)))?;
-            defaults.unavailable_fields.remove(&f.name.text);
-            defaults.declare_local(&f.name, f.ty.clone(), true)?;
-        }
-    }
     let mut body = Analyzer::new(world, module, Type::Void);
+    body.member_owner = Some((owner.module, owner.item));
+    for p in &ctor.params {
+        body.declare_local(&p.name, p.ty.clone(), true)?;
+    }
     let name = Name {
         text: "self".into(),
         span: ctor.name.span,
     };
     let this = body.declare_local(&name, Type::Struct(owner.clone()), true)?;
+    let params = std::mem::replace(&mut body.scopes, vec![Default::default()]);
+    body.unavailable_fields = fields.iter().map(|f| f.name.text.clone()).collect();
+    let mut slots = Vec::with_capacity(fields.len());
+    let mut prefix = Vec::new();
+    for f in fields {
+        let value = f
+            .default
+            .as_ref()
+            .map(|e| body.typed(e, f.ty.clone()))
+            .transpose()
+            .map_err(|err| err.in_context(format!("フィールド `{}` の既定値", f.name.text)))?;
+        let slot = body.allocate_local(&f.ty, f.name.span)?;
+        slots.push((slot, world.collection_storage_kind(&f.ty)));
+        if let Some(value) = value {
+            body.unavailable_fields.remove(&f.name.text);
+            body.declare(
+                &f.name,
+                Binding {
+                    ty: f.ty.clone(),
+                    value: BindingValue::Local {
+                        id: slot,
+                        writable: true,
+                    },
+                },
+            )?;
+            // Field slots have function lifetime. Ordinary reassignment also handles
+            // the first write (a managed slot starts without an owned reference).
+            prefix.push(HirStmt::Store {
+                local: slot,
+                value,
+                initialize: false,
+            });
+        }
+    }
+    body.scopes = params;
+    body.unavailable_fields.clear();
     body.receiver = Some(this);
     body.initializing_receiver = true;
-    body.member_owner = Some((owner.module, owner.item));
-    for p in &ctor.params {
-        body.declare_local(&p.name, p.ty.clone(), true)?;
-    }
     if let Some(span) = flow::first_yield(&ctor.statements) {
         return Err(Diagnostic::new(
             span,
@@ -83,7 +107,14 @@ pub(super) fn declaration(
             ));
         }
     }
-    Ok(())
+    prefix.extend(statements);
+    let mut f = body.function(prefix, ctor.params.len());
+    f.returns_value = true;
+    f.constructor = Some(ConstructorFrame {
+        receiver: this,
+        fields: slots,
+    });
+    Ok(f)
 }
 
 type State = Vec<bool>;
@@ -446,9 +477,15 @@ impl Init<'_, '_> {
                         return Ok(ex);
                     }
                 }
-                // Compound assignment reads the indexed value before evaluating the RHS.
-                if operator.is_some() {
-                    ex.join(Edge::Throw(None), s.clone());
+                // An indexed place is evaluated before the RHS. Bounds checking may
+                // be delayed for an infallible RHS, but that cannot change its edges.
+                // A plain dictionary write inserts a missing key; only an update
+                // reads the old entry before evaluating the replacement.
+                match &target.ty {
+                    Type::Array(..) | Type::Bytes => ex.throws(ExceptionKind::IndexError, &s),
+                    Type::Dict(..) if operator.is_some() => ex.throws(ExceptionKind::KeyError, &s),
+                    Type::Dict(..) => {}
+                    _ => unreachable!("invalid indexed assignment target"),
                 }
                 if !self.expr(value, &s, &mut ex)? {
                     return Ok(ex);
