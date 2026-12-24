@@ -3,6 +3,7 @@ mod exceptions;
 mod iteration;
 mod stable;
 mod testing;
+mod tiny_calls;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
 use xb_semantic::{
@@ -446,20 +447,22 @@ impl MirFunction {
 }
 
 pub fn lower(program: &HirProgram) -> MirProgram {
+    let mut functions: Vec<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| {
+            let globals = if id == program.entry.0 {
+                &program.managed_globals[..]
+            } else {
+                &[]
+            };
+            lower_function(function, globals)
+        })
+        .collect();
+    tiny_calls::expand(&mut functions);
     MirProgram {
-        functions: program
-            .functions
-            .iter()
-            .enumerate()
-            .map(|(id, function)| {
-                let globals = if id == program.entry.0 {
-                    &program.managed_globals[..]
-                } else {
-                    &[]
-                };
-                lower_function(function, globals)
-            })
-            .collect(),
+        functions,
         entry: program.entry,
         global_count: program.global_count,
         sources: Vec::new(),

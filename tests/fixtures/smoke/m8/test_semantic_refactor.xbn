@@ -137,7 +137,21 @@ func nested_stream() -> stream[int]
     endtry
 endfunc
 
+func pack(high: int, low: int) -> int
+    return (high << 8) | low
+endfunc
+
+func same_bits(a: int, b: int) -> bool
+    return (a ^ b) == a
+endfunc
+
 func test_semantic_refactor()
+    trace = 0
+    test.assert_equal(pack(mark(1), mark(2)), 258)
+    test.assert_equal(trace, 12)
+    trace = 0
+    test.assert_equal(same_bits(mark(1), mark(2)), false)
+    test.assert_equal(trace, 12)
     test.assert_equal(choose(1), 10)
     test.assert_equal(choose(1.0), 20)
     test.assert_equal(exact_with_default(1), 30)
