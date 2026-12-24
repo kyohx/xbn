@@ -171,6 +171,13 @@ fn check_layout(
     Ok(())
 }
 
+pub(super) fn concrete_type_arguments(name: &Name) -> Diagnostic {
+    Diagnostic::new(
+        name.span,
+        format!("具体型を指す `{}` に型引数は指定できません", name.text),
+    )
+}
+
 fn enum_type_arguments(name: &Name) -> Diagnostic {
     Diagnostic::new(name.span, "列挙型に型引数は指定できません".into())
 }
@@ -212,9 +219,11 @@ impl Resolver<'_, '_> {
                 arguments,
             } => {
                 if module.is_none()
-                    && arguments.is_empty()
                     && let Some(index) = params.iter().position(|param| param.text == name.text)
                 {
+                    if !arguments.is_empty() {
+                        return Err(concrete_type_arguments(name));
+                    }
                     *ty = Type::Param(index);
                     return Ok(());
                 }
@@ -281,9 +290,10 @@ impl Resolver<'_, '_> {
                         }
                         Type::Enum(id)
                     }
-                    Item::Alias { public, ty, .. }
-                        if (module.is_none() || *public) && id.arguments.is_empty() =>
-                    {
+                    Item::Alias { public, ty, .. } if module.is_none() || *public => {
+                        if !id.arguments.is_empty() {
+                            return Err(concrete_type_arguments(name));
+                        }
                         if active.contains(&(index, item)) {
                             return Err(Diagnostic::new(
                                 name.span,

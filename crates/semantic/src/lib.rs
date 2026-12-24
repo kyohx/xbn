@@ -1428,15 +1428,8 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     span,
                 ));
             }
-            if let Some(Type::Struct(mut id)) = self.world.type_named(self.module, module, name) {
-                let supplied = explicit.as_deref().unwrap_or(&id.arguments);
-                if self.world.struct_arity(&id) != supplied.len() {
-                    return Err(Diagnostic::new(
-                        span,
-                        "構造体の型引数を指定してください".into(),
-                    ));
-                }
-                id.arguments = supplied.to_vec();
+            if let Some(Type::Struct(id)) = self.world.type_named(self.module, module, name) {
+                let id = self.world.bind_struct_arguments(id, name, explicit)?;
                 if let Some(ctor) = self.world.explicit_constructor(&id) {
                     let params = &ctor.ast.params;
                     argument_names::check_positions(

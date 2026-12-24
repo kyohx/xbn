@@ -920,6 +920,33 @@ impl<'a> World<'a> {
         self.structs[&(id.module, id.item)].type_arity
     }
 
+    // A resolved alias or type parameter denotes a concrete type, not a new template.
+    pub(super) fn bind_struct_arguments(
+        &self,
+        mut id: Nominal,
+        name: &Name,
+        supplied: Option<Vec<Type>>,
+    ) -> Result<Nominal, Diagnostic> {
+        if let Some(arguments) = supplied {
+            if !id.arguments.is_empty() {
+                return Err(types::concrete_type_arguments(name));
+            }
+            if self.struct_arity(&id) != arguments.len() {
+                return Err(Diagnostic::new(
+                    name.span,
+                    "構造体の型引数の個数が不正です".into(),
+                ));
+            }
+            id.arguments = arguments;
+        } else if self.struct_arity(&id) != id.arguments.len() {
+            return Err(Diagnostic::new(
+                name.span,
+                "構造体の型引数を指定してください".into(),
+            ));
+        }
+        Ok(id)
+    }
+
     pub(super) fn explicit_constructor(&self, id: &Nominal) -> Option<&DeclaredFunction<'a>> {
         self.structs
             .get(&(id.module, id.item))?
@@ -1019,24 +1046,18 @@ impl<'a> World<'a> {
                     .or_else(|| self.type_named(module, qualifier.as_ref(), name))
                     .ok_or_else(|| unknown(name))?;
                 match found {
-                    Type::Struct(mut id) if !arguments.is_empty() => {
-                        if self.struct_arity(&id) != arguments.len() {
-                            return Err(Diagnostic::new(
-                                span,
-                                "構造体の型引数の個数が不正です".into(),
-                            ));
-                        }
-                        id.arguments = arguments
-                            .iter()
-                            .map(|arg| self.type_argument(module, arg, scope, span))
-                            .collect::<Result<_, _>>()?;
-                        Type::Struct(id)
-                    }
-                    Type::Struct(id) if self.struct_arity(&id) != id.arguments.len() => {
-                        return Err(Diagnostic::new(
-                            span,
-                            "構造体の型引数を指定してください".into(),
-                        ));
+                    Type::Struct(id) => {
+                        let supplied = if arguments.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                arguments
+                                    .iter()
+                                    .map(|arg| self.type_argument(module, arg, scope, span))
+                                    .collect::<Result<_, _>>()?,
+                            )
+                        };
+                        Type::Struct(self.bind_struct_arguments(id, name, supplied)?)
                     }
                     found if arguments.is_empty() => found,
                     _ => {

@@ -56,6 +56,38 @@ fn aliases_share_the_same_specializations_and_type_arguments_do_not_mix() {
 }
 
 #[test]
+fn concrete_aliases_and_bound_type_parameters_are_not_type_constructors() {
+    let header = format!(
+        "{MODEL}struct Pair[T]\nitem:T\nendstruct\nalias Numbers=Pair[int]\nfunc id[T](v:T)->T\nreturn v\nendfunc\n"
+    );
+    let check =
+        |extra: &str, body: &str| lower(&format!("{header}{extra}func main()\n{body}\nendfunc"));
+    check(
+        "",
+        "let b=id[Integers](Integers(1))\nlet p=id[Pair[str]](Pair[str](\"s\"))\nlet n=Numbers(2)",
+    )
+    .unwrap();
+    for (extra, body, name) in [
+        ("", "let b=Integers[str](\"s\")", "Integers"),
+        ("", "let b=Integers[int](1)", "Integers"),
+        ("", "let p=Numbers[str](\"s\")", "Numbers"),
+        ("", "let b=id[Integers[str]](Box[str](\"s\"))", "Integers"),
+        ("", "let p:Numbers[str]=Pair[str](\"s\")", "Numbers"),
+        (
+            "func bad[T](v:T)->str\nreturn id[T[str]](Box[str](\"s\")).value\nendfunc\n",
+            "print(bad[Integers](Integers(1)))",
+            "T",
+        ),
+    ] {
+        let err = check(extra, body).unwrap_err();
+        assert!(
+            err.message.contains(&format!("具体型を指す `{name}`")),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
 fn every_concrete_constructor_checks_its_normal_exits_including_optional_fields() {
     let p = |body: &str| {
         format!(

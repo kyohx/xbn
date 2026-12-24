@@ -138,3 +138,8 @@ if "$check_xbn" build --emit=obj "$check_dir/generic-incomplete.xbn" -o "$check_
 fi
 grep -Fq '未初期化のフィールド `n`' "$workdir/stderr"
 test ! -e "$check_dir/incomplete.o"
+
+# A public alias stays concrete when called across a module boundary.
+cp "$fixtures/methods/generic_model.xbn" "$check_dir"
+printf 'import .generic_model\nfunc main()\n    let v=generic_model.IntSlot[str]("s")\nendfunc\n' > "$check_dir/fixed-alias.xbn"
+check_rejects "$check_dir/fixed-alias.xbn" '具体型を指す `IntSlot` に型引数は指定できません'
