@@ -181,8 +181,12 @@ impl<'a> Layout<'a> {
                 };
                 out.extend_from_slice(name.as_bytes());
                 out.extend_from_slice(b" {");
-                for (index, ((name, layout), item)) in fields.iter().zip(record).enumerate() {
-                    if index > 0 {
+                let start = out.len();
+                for ((name, layout), item) in fields.iter().zip(record) {
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if out.len() != start {
                         out.extend_from_slice(b", ");
                     }
                     out.extend_from_slice(name.as_bytes());

@@ -122,6 +122,7 @@ pub enum ImportKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
+    pub private: bool,
     pub property: bool,
     pub name: Name,
     pub type_params: Vec<Name>,
@@ -133,6 +134,8 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parameter {
+    /// True only for a private struct field.
+    pub private: bool,
     pub name: Name,
     pub ty: Type,
     pub default: Option<Expr>,

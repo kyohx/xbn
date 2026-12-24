@@ -193,7 +193,7 @@ impl Analyzer<'_, '_> {
                 "フィールド参照には構造体が必要です".into(),
             ));
         };
-        if borrow && let Some(method) = self.world.method(self.module, id, name)? {
+        if borrow && let Some(method) = self.lookup_method(id, name)? {
             if method.ast.property {
                 return Err(Diagnostic::new(
                     name.span,
@@ -208,14 +208,15 @@ impl Analyzer<'_, '_> {
                 ),
             ));
         }
-        let (index, (_, ty)) = self
+        let (index, field) = self
             .world
-            .fields(id)
-            .into_iter()
+            .field_declarations(id)
+            .iter()
             .enumerate()
-            .find(|(_, (field, _))| field.text == name.text)
+            .find(|(_, field)| field.name.text == name.text)
             .ok_or_else(|| unknown(name))?;
-        Ok((index, ty))
+        self.check_member_access(id, name, field.private)?;
+        Ok((index, generics::substitute(&field.ty, &id.arguments)))
     }
 
     // Rewrite the checked projections, without analyzing a target or an index twice.

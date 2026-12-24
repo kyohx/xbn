@@ -1,0 +1,43 @@
+import .private_model
+
+alias Ticket = private_model.Ticket
+const code = 71
+let order = 0
+
+struct Parcel
+    value: Ticket?[]
+endstruct
+
+func record_call(n: int) -> int
+    order = order * 10 + n
+    if n == 3 then
+        throw ValueError("stop")
+    endif
+    return n
+endfunc
+
+struct Failing
+    refs: str[]
+    private saved: str[] = refs
+    private stop: int = record_call(3)
+    visible: int = record_call(4)
+    private never: int = record_call(5)
+endstruct
+
+func main()
+    let a = Ticket("morning", limit=15)
+    let b = a
+    a.add(b)
+    print(a.total, b.total, a.first(), b.first())
+    print(f"{a}")
+    let batch: Ticket?[] = [a, null]
+    print(format("{}", Parcel(batch)))
+    print(format("{}", private_model.Envelope[int](visible=9)))
+    print(format("{}", private_model.Redacted()))
+    print(Ticket("default").limit)
+    try
+        let fail = Failing(["temporary"], record_call(2))
+    catch e: ValueError
+        print(order)
+    endtry
+endfunc

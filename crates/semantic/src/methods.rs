@@ -1,7 +1,37 @@
 //! Methods live in the nominal type's namespace. Only the implicit receiver is borrowed.
 use super::*;
 
-impl Analyzer<'_, '_> {
+impl<'w, 's> Analyzer<'w, 's> {
+    pub(super) fn check_member_access(
+        &self,
+        owner: &xb_syntax::Nominal,
+        name: &Name,
+        private: bool,
+    ) -> Result<(), Diagnostic> {
+        if private && self.member_owner != Some((owner.module, owner.item)) {
+            return Err(Diagnostic::new(
+                name.span,
+                format!(
+                    "非公開メンバー `{}` を使えるのは構造体 `{}` のメンバー内だけです",
+                    name.text, owner.name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn lookup_method(
+        &self,
+        owner: &xb_syntax::Nominal,
+        name: &Name,
+    ) -> Result<Option<&project::DeclaredFunction<'s>>, Diagnostic> {
+        let method = self.world.method(self.module, owner, name)?;
+        if let Some(m) = method {
+            self.check_member_access(owner, name, m.ast.private)?;
+        }
+        Ok(method)
+    }
+
     pub(super) fn is_self_name(&self, name: &Name) -> bool {
         self.receiver.is_some() && name.text == "self"
     }

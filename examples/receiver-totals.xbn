@@ -1,11 +1,18 @@
 struct Total
     value: int
+    private updates: int = 0
+
+    property func changes() -> int
+        return self.updates
+    endfunc
+
     property func with_tax() -> int
         return self.value + self.value // 10
     endfunc
 
     func add(amount: int)
         self.value += amount
+        self.updates += 1
     endfunc
 endstruct
 
@@ -13,5 +20,6 @@ func main()
     let sales = {"books": Total(1200), "food": Total(700)}
     sales["books"].add(300)
     print(sales["books"].value, sales["food"].value)  ' 1500 700
+    print(sales["books"].changes)  ' 1
     print(sales["books"].with_tax)  ' 1650
 endfunc

@@ -116,6 +116,20 @@ pub(super) struct DeclaredFunction<'a> {
 }
 
 impl DeclaredFunction<'_> {
+    // The raw constructor accepts every physical slot. Its wrappers accept only
+    // public arguments; even the maximum public arity needs a wrapper if a
+    // hidden default must be evaluated. A required hidden field makes the type
+    // unconstructible; keep it as an internal input to type-check its defaults.
+    fn wrapper_arities(&self) -> std::ops::Range<usize> {
+        let hidden = self
+            .ast
+            .params
+            .iter()
+            .filter(|p| p.private && p.default.is_some())
+            .count();
+        self.required..self.ast.params.len() - hidden + usize::from(hidden != 0)
+    }
+
     pub(super) fn ty(&self) -> Type {
         Type::Function(
             self.ast.params.iter().map(|p| p.ty.clone()).collect(),
@@ -223,6 +237,7 @@ impl<'a> World<'a> {
                             // default-argument wrappers and generic specialization.
                             world.functions.push(DeclaredFunction {
                                 ast: Cow::Owned(Function {
+                                    private: false,
                                     property: false,
                                     name: name.clone(),
                                     type_params: type_params.clone(),
@@ -431,7 +446,7 @@ impl<'a> World<'a> {
             .filter(|f| f.ast.type_params.is_empty())
         {
             function.first_default = next;
-            next += function.ast.params.len() - function.required;
+            next += function.wrapper_arities().len();
         }
         world.instances.get_mut().next = next;
         Ok((world, entry))
@@ -477,7 +492,7 @@ impl<'a> World<'a> {
             .iter()
             .filter(|f| f.ast.type_params.is_empty())
         {
-            for arity in function.required..function.ast.params.len() {
+            for arity in function.wrapper_arities() {
                 functions.push(self.with_defaults(function, arity).map_err(|diagnostic| {
                     ProjectDiagnostic {
                         module: function.module,
@@ -547,7 +562,7 @@ impl<'a> World<'a> {
             };
             assert_eq!(functions.len(), concrete.id.0);
             functions.push(self.function(&concrete).map_err(diagnostic)?);
-            for arity in concrete.required..concrete.ast.params.len() {
+            for arity in concrete.wrapper_arities() {
                 functions.push(self.with_defaults(&concrete, arity).map_err(diagnostic)?);
             }
             index += 1;
@@ -606,27 +621,25 @@ impl<'a> World<'a> {
             };
             let id = analyzer.declare_local(&name, ty.clone(), true)?;
             analyzer.receiver = Some(id);
+            if let Type::Struct(nominal) = ty {
+                analyzer.member_owner = Some((nominal.module, nominal.item));
+            }
         }
         for parameter in &function.ast.params {
             analyzer.declare_local(&parameter.name, parameter.ty.clone(), true)?;
         }
         if function.constructor {
             let span = function.ast.name.span;
-            let mut args = Vec::with_capacity(function.ast.params.len() * 2);
+            let mut fields = Vec::with_capacity(function.ast.params.len());
             for (index, parameter) in function.ast.params.iter().enumerate() {
                 generics::validate(&parameter.ty, parameter.name.span)?;
-                args.push(collections::integer(
-                    self.collection_storage_kind(&parameter.ty),
-                    span,
-                ));
-                args.push(HirExpr {
+                fields.push(HirExpr {
                     span: parameter.name.span,
                     ty: parameter.ty.clone(),
                     kind: HirExprKind::Local(LocalId(index as u32)),
                 });
             }
-            let value =
-                collections::builtin(Operation::StructLiteral, args, function.result(), span);
+            let value = self.construct_record(fields, function.result(), span);
             return Ok(analyzer.function(
                 vec![HirStmt::Return(Some(value))],
                 function.ast.params.len(),
@@ -646,6 +659,18 @@ impl<'a> World<'a> {
         ))
     }
 
+    fn construct_record(&self, fields: Vec<HirExpr>, result: Type, span: Span) -> HirExpr {
+        let mut args = Vec::with_capacity(fields.len() * 2);
+        for field in fields {
+            args.push(collections::integer(
+                self.collection_storage_kind(&field.ty),
+                span,
+            ));
+            args.push(field);
+        }
+        collections::builtin(Operation::StructLiteral, args, result, span)
+    }
+
     fn with_defaults(
         &self,
         function: &DeclaredFunction<'_>,
@@ -662,6 +687,9 @@ impl<'a> World<'a> {
         let mut statements = Vec::new();
         let mut args = Vec::new();
         if function.constructor {
+            if let Type::Struct(owner) = function.result() {
+                analyzer.member_owner = Some((owner.module, owner.item));
+            }
             analyzer.unavailable_fields = function
                 .ast
                 .params
@@ -669,42 +697,63 @@ impl<'a> World<'a> {
                 .map(|field| field.name.text.clone())
                 .collect();
         }
-        for (index, parameter) in function.ast.params.iter().enumerate() {
+        // Reserve the ABI prefix for caller-supplied fields. Field names stay
+        // unavailable in defaults until their own declaration has been reached.
+        for p in function
+            .ast
+            .params
+            .iter()
+            .filter(|p| !p.private || p.default.is_none())
+            .take(arity)
+        {
+            analyzer.declare_local(&p.name, p.ty.clone(), true)?;
+        }
+        let mut incoming = (0..arity as u32).map(LocalId);
+        for parameter in &function.ast.params {
             let ty = parameter.ty.clone();
-            let value = if index >= arity {
-                Some(
-                    analyzer
-                        .typed(parameter.default.as_ref().unwrap(), ty.clone())
-                        .map_err(|error| {
-                            if function.constructor {
-                                error.in_context(format!(
-                                    "フィールド `{}` の初期値",
-                                    parameter.name.text
-                                ))
-                            } else {
-                                error
-                            }
-                        })?,
-                )
+            let supplied = if !parameter.private || parameter.default.is_none() {
+                incoming.next()
             } else {
                 None
             };
-            let local = analyzer.declare_local(&parameter.name, ty.clone(), true)?;
-            analyzer.unavailable_fields.remove(&parameter.name.text);
-            if let Some(value) = value {
+            let local = if let Some(local) = supplied {
+                local
+            } else {
+                let value = analyzer
+                    .typed(parameter.default.as_ref().unwrap(), ty.clone())
+                    .map_err(|error| {
+                        if function.constructor {
+                            error.in_context(format!(
+                                "フィールド `{}` の初期値",
+                                parameter.name.text
+                            ))
+                        } else {
+                            error
+                        }
+                    })?;
+                let local = analyzer.declare_local(&parameter.name, ty.clone(), true)?;
                 statements.push(HirStmt::Store {
                     local,
                     value,
                     initialize: true,
                 });
-            }
+                local
+            };
+            analyzer.unavailable_fields.remove(&parameter.name.text);
             args.push(HirExpr {
                 span: parameter.name.span,
                 ty,
                 kind: HirExprKind::Local(local),
             });
         }
-        let call = direct_call(function.id, args, function.result(), function.ast.name.span);
+        let span = function.ast.name.span;
+        let call = if function.constructor && function.ast.params.iter().any(|p| p.private) {
+            // Defaults have already produced all physical fields. Avoid a second
+            // generated call frame just to allocate the record.
+            self.construct_record(args, function.result(), span)
+        } else {
+            direct_call(function.id, args, function.result(), span)
+        };
         statements.push(if call.ty == Type::Void {
             HirStmt::Call(call)
         } else {
@@ -874,9 +923,12 @@ impl<'a> World<'a> {
         }
     }
 
+    pub(super) fn field_declarations(&self, id: &Nominal) -> &'a [Parameter] {
+        self.structs[&(id.module, id.item)].fields
+    }
+
     pub(super) fn fields(&self, id: &Nominal) -> Vec<(&'a Name, Type)> {
-        self.structs[&(id.module, id.item)]
-            .fields
+        self.field_declarations(id)
             .iter()
             .map(|field| (&field.name, generics::substitute(&field.ty, &id.arguments)))
             .collect()
@@ -970,7 +1022,7 @@ impl<'a> World<'a> {
             }
             lineage.push(key);
             let id = FunctionId(instances.next);
-            instances.next += 1 + template.ast.params.len() - template.required;
+            instances.next += 1 + template.wrapper_arities().len();
             let mut ast = template.ast.as_ref().clone();
             for param in &mut ast.params {
                 param.ty = generics::substitute(&param.ty, &args);

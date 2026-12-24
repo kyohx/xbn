@@ -236,6 +236,7 @@ struct Analyzer<'world, 'source> {
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     receiver: Option<LocalId>,
+    member_owner: Option<(usize, usize)>,
     yield_type: Option<Type>,
     stream_frame_may_cycle: std::cell::Cell<bool>,
 }
@@ -247,6 +248,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             module,
             result,
             receiver: None,
+            member_owner: None,
             yield_type: None,
             stream_frame_may_cycle: Default::default(),
             scopes: vec![HashMap::new()],
@@ -1154,7 +1156,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 let receiver = self.receiver_value(target)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.world.method(self.module, id, name)?
+                    && let Some(method) = self.lookup_method(id, name)?
                 {
                     if !method.ast.property {
                         return Err(Diagnostic::new(
@@ -1405,13 +1407,52 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ));
                 }
                 id.arguments = supplied.to_vec();
-                let fields = self.world.fields(&id);
-                argument_names::check_positions(
+                let declarations = self.world.field_declarations(&id);
+                let fields: Vec<_> = declarations
+                    .iter()
+                    .filter(|p| !p.private)
+                    .map(|p| (&p.name, generics::substitute(&p.ty, &id.arguments)))
+                    .collect();
+                let name_check = argument_names::check_positions(
                     actual,
                     argument_names::Position::Field,
                     fields.len(),
                     |i| fields.get(i).map(|(n, _)| n.text.as_str()),
-                )?;
+                );
+                // Only error reporting needs to look up names outside the public positions.
+                if name_check.is_err() {
+                    let private: std::collections::HashSet<_> = declarations
+                        .iter()
+                        .filter(|p| p.private)
+                        .map(|p| p.name.text.as_str())
+                        .collect();
+                    if let Some(named) = actual
+                        .names
+                        .iter()
+                        .find(|n| private.contains(n.name.text.as_str()))
+                    {
+                        return Err(Diagnostic::new(
+                            named.name.span,
+                            format!(
+                                "非公開フィールド `{}` は直接生成の引数に指定できません",
+                                named.name.text
+                            ),
+                        ));
+                    }
+                }
+                if let Some(field) = declarations
+                    .iter()
+                    .find(|p| p.private && p.default.is_none())
+                {
+                    return Err(Diagnostic::new(
+                        span,
+                        format!(
+                            "非公開フィールド `{}` に既定値がないため、`{}` を直接生成できません",
+                            field.name.text, id.name
+                        ),
+                    ));
+                }
+                name_check?;
                 if let Some(constructor) = self.world.constructor(&id) {
                     if !(constructor.required..=fields.len()).contains(&args.len()) {
                         return Err(argument_count(
@@ -1586,7 +1627,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             {
                 let receiver = self.receiver_value(source)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.world.method(self.module, id, name)?
+                    && let Some(method) = self.lookup_method(id, name)?
                 {
                     return self.method_call(source, receiver, name, method, actual, span);
                 }
