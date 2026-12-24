@@ -4,6 +4,7 @@
 import argparse
 from collections import defaultdict
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -124,8 +125,9 @@ class GitHub:
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 data = response.read()
-        except urllib.error.HTTPError as error:
-            error.reason = f"{method} {path}: {error.reason}"
+        except (OSError, IncompleteRead) as error:
+            # HTTPError.reason is read-only; preserve the exception and status.
+            error.add_note(f"{method} {path}")
             raise
         return json.loads(data) if data else None
 
@@ -344,10 +346,11 @@ def main():
                               set(args.protected), args.write,
                               lambda event: print(json.dumps(event, indent=2), flush=True),
                               excluded=args.exclude)
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, IncompleteRead, ValueError, KeyError) as error:
             # Cache telemetry/cleanup must not hide a successful or failed test result.
-            print(f"::warning::Cache maintenance unavailable: {error}", file=sys.stderr)
-            result = {"error": str(error)}
+            message = ": ".join([*getattr(error, "__notes__", ()), str(error)])
+            print(f"::warning::Cache maintenance unavailable: {message}", file=sys.stderr)
+            result = {"error": message}
         try:
             args.metrics.mkdir(parents=True, exist_ok=True)
             (args.metrics / "cache-inventory.json").write_text(json.dumps(result, indent=2) + "\n")
