@@ -236,6 +236,7 @@ struct Analyzer<'world, 'source> {
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     receiver: Option<LocalId>,
+    member_owner: Option<(usize, usize)>,
     yield_type: Option<Type>,
     stream_frame_may_cycle: std::cell::Cell<bool>,
 }
@@ -247,6 +248,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             module,
             result,
             receiver: None,
+            member_owner: None,
             yield_type: None,
             stream_frame_may_cycle: Default::default(),
             scopes: vec![HashMap::new()],
@@ -1154,7 +1156,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 let receiver = self.receiver_value(target)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.world.method(self.module, id, name)?
+                    && let Some(method) = self.lookup_method(id, name)?
                 {
                     if !method.ast.property {
                         return Err(Diagnostic::new(
@@ -1405,7 +1407,38 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ));
                 }
                 id.arguments = supplied.to_vec();
-                let fields = self.world.fields(&id);
+                let declarations = self.world.field_declarations(&id);
+                for named in &actual.names {
+                    if declarations
+                        .iter()
+                        .any(|p| p.private && p.name.text == named.name.text)
+                    {
+                        return Err(Diagnostic::new(
+                            named.name.span,
+                            format!(
+                                "非公開フィールド `{}` は直接生成の引数に指定できません",
+                                named.name.text
+                            ),
+                        ));
+                    }
+                }
+                if let Some(field) = declarations
+                    .iter()
+                    .find(|p| p.private && p.default.is_none())
+                {
+                    return Err(Diagnostic::new(
+                        span,
+                        format!(
+                            "非公開フィールド `{}` に既定値がないため、`{}` を直接生成できません",
+                            field.name.text, id.name
+                        ),
+                    ));
+                }
+                let fields: Vec<_> = declarations
+                    .iter()
+                    .filter(|p| !p.private)
+                    .map(|p| (&p.name, generics::substitute(&p.ty, &id.arguments)))
+                    .collect();
                 argument_names::check_positions(
                     actual,
                     argument_names::Position::Field,
@@ -1586,7 +1619,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             {
                 let receiver = self.receiver_value(source)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.world.method(self.module, id, name)?
+                    && let Some(method) = self.lookup_method(id, name)?
                 {
                     return self.method_call(source, receiver, name, method, actual, span);
                 }

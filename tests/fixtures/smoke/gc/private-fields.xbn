@@ -1,0 +1,27 @@
+import .support
+import gc
+
+struct Node
+    value: int
+    private links: Node[] = []
+
+    func keep(other: Node)
+        append(self.links, other)
+    endfunc
+
+    property func first() -> int
+        return self.links[0].value
+    endfunc
+endstruct
+
+func exercise()
+    let a = Node(18)
+    a.keep(a)
+    support.drain()
+    print(a.first, f"{a}")
+endfunc
+
+func main()
+    exercise()
+    print(support.drain() > 0, gc.pending())
+endfunc

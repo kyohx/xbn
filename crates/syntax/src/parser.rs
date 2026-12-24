@@ -177,6 +177,14 @@ impl Parser<'_> {
                     .expected("`endstruct`")
                     .with_related(self.opening(Kind::EndStruct)));
             }
+            // Keep `private` contextual: `private: int` still names a public field.
+            let token = self.current();
+            let private = token.kind == Kind::Ident
+                && self.text(token) == "private"
+                && self.tokens[self.cursor + 1].kind != Kind::Colon;
+            if private {
+                self.cursor += 1;
+            }
             let token = self.current();
             let property = token.kind == Kind::Ident
                 && self.text(token) == "property"
@@ -187,6 +195,7 @@ impl Parser<'_> {
                 }
                 let mut method = self.child(Self::function)?;
                 method.property = property;
+                method.private = private;
                 methods.push(method);
                 self.line_end()?;
                 continue;
@@ -222,7 +231,12 @@ impl Parser<'_> {
                 .take(Kind::Equal)
                 .then(|| self.expression(0))
                 .transpose()?;
-            fields.push(Parameter { name, ty, default });
+            fields.push(Parameter {
+                private,
+                name,
+                ty,
+                default,
+            });
             self.line_end()?;
         }
         Ok(Item::Struct {
@@ -274,13 +288,19 @@ impl Parser<'_> {
                 .take(Kind::Equal)
                 .then(|| parser.expression(0))
                 .transpose()?;
-            Ok(Parameter { name, ty, default })
+            Ok(Parameter {
+                private: false,
+                name,
+                ty,
+                default,
+            })
         })?;
         let result = self.take(Kind::Arrow).then(|| self.ty()).transpose()?;
         self.line_end()?;
         let statements = self.body(&[Kind::EndFunc])?;
         self.expect(Kind::EndFunc, "`endfunc`")?;
         Ok(Function {
+            private: false,
             property: false,
             name,
             type_params,

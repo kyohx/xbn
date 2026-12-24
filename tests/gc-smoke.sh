@@ -44,6 +44,11 @@ kept
 false
 OUTPUT
 
+gc_case private-fields 1 0 0 <<'OUTPUT'
+18 Node {value: 18}
+true false
+OUTPUT
+
 gc_case exit 256 0 23 <<'OUTPUT'
 cleanup
 OUTPUT

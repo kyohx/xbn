@@ -1,0 +1,36 @@
+const code = 37
+
+pub struct Ticket
+    title: str
+    private secret: str = "internal"
+    private score: int = code
+    limit: int = score + 1
+    private cache: int[] = [limit]
+
+    private func combine(other: Ticket) -> int
+        return self.score + other.score
+    endfunc
+
+    property func total() -> int
+        return self.combine(Ticket("other"))
+    endfunc
+
+    func add(other: Ticket)
+        self.score += other.score
+        self.cache[0] += 1
+    endfunc
+
+    func first() -> int
+        return self.cache[0]
+    endfunc
+endstruct
+
+pub struct Envelope[T]
+    private meta: int = -77
+    visible: T? = null
+    private tail: str = "omitted"
+endstruct
+
+pub struct Redacted
+    private secret: int = 117
+endstruct

@@ -1,0 +1,7 @@
+import .private_model
+alias Local = private_model.Ticket
+
+func main()
+    let t = Local("test")
+    print(t.secret)
+endfunc

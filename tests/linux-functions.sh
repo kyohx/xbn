@@ -102,6 +102,20 @@ build "$fixtures/methods/properties.xbn"
 test ! -s "$workdir/stderr"
 printf '%s\n' '11 1' '12 2' '12' '5 6 5' '6 5' '6 6' '13 12' '6 5 11' '3 13' '2 8' '1 8' '1 8' | cmp - "$workdir/stdout"
 
+build "$fixtures/methods/private-members.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+cat <<'EXPECTED' | cmp - "$workdir/stdout"
+111 74 16 16
+Ticket {title: "morning", limit: 15}
+Parcel {value: [Ticket {title: "morning", limit: 15}, null]}
+Envelope {visible: 9}
+Redacted {}
+38
+23
+EXPECTED
+check_compile_failure "$fixtures/methods/private-denied.xbn" "$fixtures/methods/private-denied.xbn:6:13:" '非公開メンバー'
+
 build "$fixtures/methods/exit.xbn"
 status=0
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?

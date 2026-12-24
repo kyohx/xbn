@@ -130,12 +130,18 @@ impl Analyzer<'_, '_> {
             Type::Struct(id) => {
                 let fields = self
                     .world
-                    .fields(id)
-                    .into_iter()
-                    .map(|(name, ty)| {
+                    .field_declarations(id)
+                    .iter()
+                    .map(|field| {
+                        // Empty names reserve a physical slot without exposing its
+                        // name or descending into its (possibly recursive) layout.
+                        if field.private {
+                            return ":_".into();
+                        }
+                        let ty = generics::substitute(&field.ty, &id.arguments);
                         format!(
                             "{}:{}",
-                            name.text,
+                            field.name.text,
                             self.debug_layout(&ty, budget, depth + 1)
                         )
                     })

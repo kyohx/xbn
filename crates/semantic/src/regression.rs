@@ -1374,3 +1374,76 @@ fn recursive_json_helpers_are_shared_but_expanding_generics_stop() {
     let growing = "import json\nstruct Node[T]\nchildren: Node[T[]][]\nendstruct\nfunc main()\njson.decode[Node[int]](\"{}\")\nendfunc\n";
     assert!(check(growing).unwrap_err().message.contains("具体化が上限"));
 }
+
+#[test]
+fn private_members_use_the_declaring_type_not_the_module_or_alias() {
+    let header = "struct Vault\nprivate code: int = 7\nprivate func read() -> int\nreturn self.code\nendfunc\nfunc read_other(other: Vault) -> int\nreturn other.read()\nendfunc\nendstruct\nalias Alias = Vault\n";
+    for (body, token) in [
+        ("let a = Alias()\nprint(a.code)", "code"),
+        ("let a = Vault()\na.code = 1", "code"),
+        ("let a = Vault()\na.code += 1", "code"),
+        ("let a = Alias()\na.read()", "read"),
+        ("let a = Vault()\nlet refval = a.read", "read"),
+    ] {
+        let src = format!("{header}func main()\n{body}\nendfunc");
+        let err = check(&src).unwrap_err();
+        assert!(err.message.contains("非公開"), "{err:?}");
+        assert_eq!(&src[err.span.start..err.span.end], token);
+    }
+    for stmt in ["return a.code", "return a.read()"] {
+        let src = format!(
+            "{header}struct Other\na: Alias\nfunc check(a: Alias) -> int\n{stmt}\nendfunc\nendstruct\nfunc main()\nendfunc"
+        );
+        assert!(check(&src).unwrap_err().message.contains("非公開"));
+    }
+    check(&format!(
+        "{header}func main()\nlet a = Alias()\nprint(a.read_other(a))\nendfunc"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn private_fields_are_not_constructor_parameters_even_inside_methods() {
+    let record = "struct S\nfirst: int\nprivate secret: int = first + 1\nlast: int = secret + 4\n";
+    for (call, want) in [
+        ("S(1, secret=2)", "非公開"),
+        ("S(1, 2, 3)", "個数"),
+        ("S(last=1)", "フィールド名"),
+    ] {
+        for src in [
+            format!("{record}endstruct\nfunc main()\nlet a = {call}\nendfunc"),
+            format!(
+                "{record}func make() -> S\nreturn {call}\nendfunc\nendstruct\nfunc main()\nendfunc"
+            ),
+        ] {
+            assert!(check(&src).unwrap_err().message.contains(want), "{call}");
+        }
+    }
+    for field in ["int", "int?"] {
+        let src = format!(
+            "struct S\nprivate missing: {field}\nx: int = 8\nendstruct\nfunc main()\nlet s = S()\nendfunc"
+        );
+        assert!(check(&src).unwrap_err().message.contains("既定値がない"));
+    }
+    for fields in ["private x: int = 1\ny: int", "x: int = 1\nprivate y: int"] {
+        let src = format!("struct S\n{fields}\nendstruct\nfunc main()\nendfunc");
+        assert!(check(&src).unwrap_err().message.contains("末尾"));
+    }
+    let src = "const after = 88\nstruct S\nprivate before: int = after\nafter: int = 1\nendstruct\nfunc main()\nlet s = S(2)\nendfunc";
+    assert!(check(src).unwrap_err().message.contains("後続"));
+}
+
+#[test]
+fn typed_json_rejects_private_fields_even_without_values_to_visit() {
+    let header = "import json\nstruct Secret[T]\nprivate hidden: T? = null\nendstruct\nalias Hidden = Secret[int]\nstruct Outer\nrows: Hidden?[]\nendstruct\n";
+    for ty in ["Hidden", "Hidden?", "Hidden?[]", "Outer", "Outer[]"] {
+        for code in [
+            format!("let v = json.decode[{ty}](\"null\")"),
+            format!("let v: {ty}[] = []\nprint(json.encode(v))"),
+        ] {
+            let src = format!("{header}func main()\n{code}\nendfunc");
+            let e = check(&src).unwrap_err();
+            assert!(e.message.contains("非公開フィールド"), "{ty}: {e:?}");
+        }
+    }
+}

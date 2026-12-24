@@ -116,6 +116,18 @@ fn register(
                 todo.push((inner.as_ref().clone(), ancestry))
             }
             Type::Struct(nominal) => {
+                if world
+                    .field_declarations(nominal)
+                    .iter()
+                    .any(|field| field.private)
+                {
+                    return Err(Diagnostic::new(
+                        span,
+                        format!(
+                            "非公開フィールドを持つ型 `{ty}` は JSON への型付き変換に使用できません"
+                        ),
+                    ));
+                }
                 // A generic struct can refer through an array to a successively
                 // larger instantiation of itself. Do not generate infinitely many helpers.
                 let size = type_size(&ty);
