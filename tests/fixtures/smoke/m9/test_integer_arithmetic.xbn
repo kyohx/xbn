@@ -62,6 +62,15 @@ func test_integer_arithmetic()
     catch error: ValueError
         test.assert_equal(seen, 834)
     endtry
+    const NEG_ONE = -1
+    test.assert_equal(min % NEG_ONE, 0)
+    try
+        print(min // NEG_ONE)
+        test.assert(false, "最小値と負の定数による除算")
+    catch error: OverflowError
+    endtry
+    test.assert_equal(-61 // 60, -1)
+    test.assert_equal(-61 % 60, -1)
     let values = [min]
     try
         values[0] -= 1

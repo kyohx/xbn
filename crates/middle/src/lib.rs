@@ -1625,17 +1625,28 @@ impl Builder {
                 self.checked_binary(operation, lhs, rhs, failure)
             }
             NumericBinary::IntegerDivide | NumericBinary::Remainder => {
-                let zero = self.integer(0);
-                let zero_divisor = self.compare(Comparison::Equal, rhs, zero);
-                self.reject_if(zero_divisor, RuntimeError::ZeroDivision);
+                let divisor = match rhs_expr.kind {
+                    HirExprKind::Int(value) => Some(value),
+                    _ => None,
+                };
+                if divisor.is_none_or(|value| value == 0) {
+                    let zero = self.integer(0);
+                    let zero_divisor = self.compare(Comparison::Equal, rhs, zero);
+                    self.reject_if(zero_divisor, RuntimeError::ZeroDivision);
+                }
                 let operation = if op == NumericBinary::IntegerDivide {
-                    let min = self.integer(i64::MIN);
-                    let minus_one = self.integer(-1);
-                    let min_dividend = self.compare(Comparison::Equal, lhs, min);
-                    let minus_one_divisor = self.compare(Comparison::Equal, rhs, minus_one);
-                    let overflow =
-                        self.integer_binary(IntegerBinary::BitAnd, min_dividend, minus_one_divisor);
-                    self.reject_if(overflow, RuntimeError::IntegerOverflow);
+                    if divisor.is_none_or(|value| value == -1) {
+                        let min = self.integer(i64::MIN);
+                        let minus_one = self.integer(-1);
+                        let min_dividend = self.compare(Comparison::Equal, lhs, min);
+                        let minus_one_divisor = self.compare(Comparison::Equal, rhs, minus_one);
+                        let overflow = self.integer_binary(
+                            IntegerBinary::BitAnd,
+                            min_dividend,
+                            minus_one_divisor,
+                        );
+                        self.reject_if(overflow, RuntimeError::IntegerOverflow);
+                    }
                     IntegerBinary::Divide
                 } else {
                     IntegerBinary::Remainder
@@ -1788,35 +1799,65 @@ mod tests {
     use xb_semantic::analyze;
     use xb_syntax::parse;
 
+    fn integer_errors(op: &str, rhs: &str) -> Vec<RuntimeError> {
+        let source = format!(
+            "func calc(x: int, n: int) -> int\nconst NEG_ONE = -1\nconst SHIFT = 13\nreturn x {op} {rhs}\nendfunc\nfunc main()\nendfunc"
+        );
+        let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
+        mir.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|i| match i {
+                Instruction::RecordFailure {
+                    code: FailureCode::Immediate(error),
+                    ..
+                } => Some(*error),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn only_known_valid_shift_counts_omit_the_range_check() {
         for op in ["<<", ">>"] {
             for (count, checked) in [
                 ("0", false),
-                ("13", false),
+                ("SHIFT", false),
                 ("63", false),
                 ("64", true),
                 ("-1", true),
                 ("n", true),
             ] {
-                let source = format!(
-                    "func shift(x: int, n: int) -> int\nreturn x {op} {count}\nendfunc\nfunc main()\nendfunc"
+                assert_eq!(
+                    integer_errors(op, count).contains(&RuntimeError::InvalidShift),
+                    checked,
+                    "{op} {count}"
                 );
-                let mir = lower(&analyze(&parse(&source).unwrap()).unwrap());
-                let has_check = mir.functions[0]
-                    .blocks
-                    .iter()
-                    .flat_map(|block| &block.instructions)
-                    .any(|i| {
-                        matches!(
-                            i,
-                            Instruction::RecordFailure {
-                                code: FailureCode::Immediate(RuntimeError::InvalidShift),
-                                ..
-                            }
-                        )
-                    });
-                assert_eq!(has_check, checked, "{op} {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn integer_division_keeps_only_possible_errors_for_known_divisors() {
+        for (divisor, zero, overflow) in [
+            ("0", true, false),
+            ("3", false, false),
+            ("NEG_ONE", false, true),
+            ("n", true, true),
+        ] {
+            for op in ["//", "%"] {
+                let errors = integer_errors(op, divisor);
+                assert_eq!(
+                    errors.contains(&RuntimeError::ZeroDivision),
+                    zero,
+                    "{op} {divisor}"
+                );
+                assert_eq!(
+                    errors.contains(&RuntimeError::IntegerOverflow),
+                    op == "//" && overflow,
+                    "{op} {divisor}"
+                );
             }
         }
     }
