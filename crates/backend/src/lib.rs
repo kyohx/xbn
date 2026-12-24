@@ -546,7 +546,27 @@ fn define_body<'a>(
                     // The selector is an I64 bit pattern, including for negative values.
                     select.set_entry(u128::from(key as u64), blocks[target.0]);
                 }
-                select.emit(&mut builder, value, blocks[fallback.0]);
+                // A contiguous run becomes an indirect jump in Cranelift.
+                // For mixed keys on x64 that costs more than ordered branches.
+                // Leave purely sparse switches on Cranelift's comparison tree.
+                if module.isa().name() == "x64"
+                    && select
+                        .entries()
+                        .keys()
+                        .any(|key| select.entries().contains_key(&(key + 1)))
+                {
+                    for &(key, target) in rest {
+                        let next = builder.create_block();
+                        let matched = builder.ins().icmp_imm_s(IntCC::Equal, value, key);
+                        builder
+                            .ins()
+                            .brif(matched, blocks[target.0], &[], next, &[]);
+                        builder.switch_to_block(next);
+                    }
+                    builder.ins().jump(blocks[fallback.0], &[]);
+                } else {
+                    select.emit(&mut builder, value, blocks[fallback.0]);
+                }
             }
             Terminator::CheckedBinary {
                 dst,
