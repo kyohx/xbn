@@ -1,0 +1,60 @@
+func weighted(a: int[], lo: int, hi: int) -> int
+    let s = 0
+    for i = lo to hi
+        s = a[i & 1] + i * 3
+    next
+    return s
+endfunc
+
+func descending(a: int[], lo: int, hi: int) -> int
+    let s = 0
+    for i = lo to hi step -1
+        s = a[i & 1] + -i
+    next
+    return s
+endfunc
+
+func step_sum(n: int) -> int
+    let s = 0
+    for i = -2 to 2 step n
+        if i == -1 then
+            continue
+        endif
+        if i == 1 then
+            break
+        endif
+        s += i * 4
+    next
+    return s
+endfunc
+
+func main()
+    let a = [10, 20]
+    print(weighted(a, 0, 4), weighted(a, 1, 0))
+    print(descending(a, 4, -1), descending(a, -1, 1))
+    print(step_sum(1), step_sum(-1))
+    try
+        print(step_sum(0))
+    catch e: ValueError
+        print("zero step")
+    endtry
+    let largest = 9223372036854775807
+    let smallest = -9223372036854775807 - 1
+    try
+        print(weighted([], largest, largest))
+    catch e: IndexError
+        print("index first")
+    endtry
+    try
+        print(weighted(a, largest, largest))
+    catch e: OverflowError
+        print("multiply")
+    finally
+        print("finally")
+    endtry
+    try
+        print(descending(a, smallest, smallest))
+    catch e: OverflowError
+        print("negate")
+    endtry
+endfunc
