@@ -299,3 +299,56 @@ fn bounded_inference_requires_consistent_evidence_in_every_argument() {
         assert!(lower(DECLS, &src, "print(via(Log(1)))").is_err(), "{call}");
     }
 }
+
+#[test]
+fn only_known_incompatible_overloads_are_excluded_from_type_evidence() {
+    let prefix = "struct No
+value:int
+endstruct
+struct Factory
+func make(n:int,a:str)->Log
+return Log(n)
+endfunc
+func make(n:int,a:int)->No
+return No(n)
+endfunc
+endstruct
+func read[T:Left](v:T)->int
+return v.write()
+endfunc
+func make(n:int,a:str)->Log
+return Log(n)
+endfunc
+func make(n:int,a:int)->No
+return No(n)
+endfunc
+func text(n:int)->str
+return \"ok\"
+endfunc
+";
+    for target in ["make", "Factory().make"] {
+        for arg in ["\"ok\"", "text(n+1)", "known"] {
+            let source = format!(
+                "{prefix}func via[X](n:X)->int\nlet known=\"ok\"\nreturn read({target}(n+1,{arg}))\nendfunc\n"
+            );
+            lower(DECLS, &source, "print(via(3))").unwrap();
+            assert!(lower(DECLS, &source, "print(via(false))").is_err());
+        }
+        for arg in ["1", "true", "n"] {
+            let source =
+                format!("{prefix}func via[X](n:X)->int\nreturn read({target}(1,{arg}))\nendfunc\n");
+            // A still-unknown argument may select either overload. It does
+            // not determine the result, even for a fitting specialization.
+            assert!(
+                lower(DECLS, &source, "print(via(\"ok\"))").is_err(),
+                "{target} {arg}"
+            );
+        }
+    }
+    // Implicit conversions remain candidates when a deferred argument prevents
+    // the real resolver from choosing between them.
+    let ambiguous = "struct No\nvalue:int\nendstruct\nfunc make(n:int,a:float)->Log\nreturn Log(n)\nendfunc\nfunc make(n:float,a:int)->No\nreturn No(int(n))\nendfunc\nfunc read[T:Left](v:T)->int\nreturn v.write()\nendfunc\nfunc via[X](n:X)->int\nreturn read(make(n+1,1))\nendfunc\n";
+    assert!(lower(DECLS, ambiguous, "print(via(3))").is_err());
+    let converted = "struct No\nvalue:int\nendstruct\nfunc make(n:int,a:float)->Log\nreturn Log(n)\nendfunc\nfunc make(n:int,a:str)->No\nreturn No(n)\nendfunc\nfunc read[T:Left](v:T)->int\nreturn v.write()\nendfunc\nfunc via[X](n:X)->int\nreturn read(make(n+1,1))\nendfunc\n";
+    lower(DECLS, converted, "print(via(3))").unwrap();
+}

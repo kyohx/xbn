@@ -496,6 +496,58 @@ fn common_result(mut results: impl Iterator<Item = Option<Type>>) -> Option<Type
         .then_some(first)
 }
 
+// Keep a candidate unless a known argument disproves it. The ordinary
+// expected-type check and promotions take precedence over independent
+// evidence. Never reject on a symbolic type, contextual collection/function
+// typing, potential Optional narrowing, or an uninspected int-to-byte value.
+fn arguments_may_match(
+    a: &Analyzer<'_, '_>,
+    function: &project::DeclaredFunction<'_>,
+    supplied: Option<&[Type]>,
+    args: &[Expr],
+    cache: &mut EvidenceCache,
+) -> bool {
+    function.ast.params.iter().zip(args).all(|(param, arg)| {
+        let expected = supplied.map_or_else(
+            || param.ty.clone(),
+            |types| generics::substitute(&param.ty, types),
+        );
+        if generics::has_param(&expected) {
+            return true;
+        }
+        let Some(actual) = cached_evidence(a, arg, cache) else {
+            return true;
+        };
+        if generics::has_param(&actual)
+            || matches!(
+                actual,
+                Type::Array(..)
+                    | Type::Dict(..)
+                    | Type::Set(_)
+                    | Type::Function(..)
+                    | Type::Optional(_)
+            )
+        {
+            return true;
+        }
+        let mut value = match a.expression(arg, false, Some(&expected)) {
+            Ok(value) => value,
+            Err(_) => {
+                if actual == Type::Int && expected == Type::Byte {
+                    return true;
+                }
+                HirExpr {
+                    span: arg.span,
+                    ty: actual,
+                    kind: HirExprKind::Local(LocalId(0)),
+                }
+            }
+        };
+        promote(&mut value, &expected);
+        value.ty == expected || generics::has_param(&value.ty)
+    })
+}
+
 fn call_result_evidence(
     a: &Analyzer<'_, '_>,
     target: &Expr,
@@ -526,32 +578,32 @@ fn call_result_evidence(
             return Some(ty.clone());
         }
         let group = a.world.candidates(a.module, q, n).ok()?;
-        return common_result(
-            group
-                .filter(|f| {
-                    (f.required..=f.ast.params.len()).contains(&args.values.len())
-                        && explicit.is_none_or(|ts| ts.len() == f.ast.type_params.len())
-                })
-                .map(|f| {
-                    let ty = f.result();
-                    if let Some(ts) = &supplied {
-                        return Some(generics::substitute(&ty, ts));
-                    }
-                    if !generics::has_param(&ty) {
-                        return Some(ty);
-                    }
-                    let mut slots = vec![None; f.ast.type_params.len()];
-                    for (param, arg) in f.ast.params.iter().zip(&args.values) {
-                        if let Some(actual) = cached_evidence(a, arg, cache)
-                            && !generics::fill(&param.ty, &actual, &mut slots)
-                        {
-                            return None;
-                        }
-                    }
-                    let slots: Vec<_> = slots.into_iter().map(|ty| ty.unwrap_or(UNKNOWN)).collect();
-                    Some(generics::substitute(&ty, &slots))
-                }),
-        );
+        let possible: Vec<_> = group
+            .filter(|f| {
+                (f.required..=f.ast.params.len()).contains(&args.values.len())
+                    && explicit.is_none_or(|ts| ts.len() == f.ast.type_params.len())
+                    && arguments_may_match(a, f, supplied.as_deref(), &args.values, cache)
+            })
+            .collect();
+        return common_result(possible.into_iter().map(|f| {
+            let ty = f.result();
+            if let Some(ts) = &supplied {
+                return Some(generics::substitute(&ty, ts));
+            }
+            if !generics::has_param(&ty) {
+                return Some(ty);
+            }
+            let mut slots = vec![None; f.ast.type_params.len()];
+            for (param, arg) in f.ast.params.iter().zip(&args.values) {
+                if let Some(actual) = cached_evidence(a, arg, cache)
+                    && !generics::fill(&param.ty, &actual, &mut slots)
+                {
+                    return None;
+                }
+            }
+            let slots: Vec<_> = slots.into_iter().map(|ty| ty.unwrap_or(UNKNOWN)).collect();
+            Some(generics::substitute(&ty, &slots))
+        }));
     }
     if let ExprKind::Member {
         target: receiver,
@@ -562,7 +614,10 @@ fn call_result_evidence(
     {
         return common_result(
             methods
-                .filter(|m| (m.required..=m.ast.params.len()).contains(&args.values.len()))
+                .filter(|m| {
+                    (m.required..=m.ast.params.len()).contains(&args.values.len())
+                        && arguments_may_match(a, m, Some(&id.arguments), &args.values, cache)
+                })
                 .map(|m| Some(generics::substitute(&m.result(), &id.arguments))),
         );
     }
