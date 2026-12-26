@@ -1,0 +1,36 @@
+let trace = 0
+
+pub func reset()
+    trace = 0
+endfunc
+
+pub func mark(value: int) -> int
+    trace = trace * 10 + value
+    return value
+endfunc
+
+pub func calls() -> int
+    return trace
+endfunc
+
+func fail() -> int
+    mark(5)
+    throw ValueError("generic contract default")
+endfunc
+
+pub interface Adds[T]
+    func add(value: T, scale: int = mark(3)) -> T
+    func add_before_failure(value: T, ignored: int = fail())
+endinterface
+
+pub interface Echo[T]
+    func echo(value: T, next_value: T = value) -> T
+endinterface
+
+pub interface Reads[T]
+    func read() -> T
+endinterface
+
+pub func apply[S: Adds[int]](items: S[], arg: func() -> int) -> int
+    return items[mark(1) - 1].add(value=arg())
+endfunc

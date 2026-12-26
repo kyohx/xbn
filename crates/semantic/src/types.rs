@@ -6,9 +6,9 @@ use super::*;
 
 #[path = "interfaces_resolve.rs"]
 mod interfaces;
-pub(super) use interfaces::{DeclId, InterfaceContracts};
+pub(super) use interfaces::{Contract, DeclId, InterfaceContracts};
 
-type Bounds<'a> = &'a [Option<DeclId>];
+type Bounds<'a> = &'a [Option<Contract>];
 
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
@@ -152,9 +152,14 @@ pub(super) fn resolve(
                     resolver.function(index, function, bounds).map_err(check)?;
                 }
                 Item::Interface {
-                    public, methods, ..
+                    public,
+                    methods,
+                    type_params,
+                    ..
                 } => {
+                    check_params(type_params).map_err(check)?;
                     for method in methods.iter_mut() {
+                        method.type_params.clone_from(type_params);
                         // Only the contract module is in scope, not the implementing type.
                         resolver.function(index, method, &[]).map_err(check)?;
                         interfaces::check_signature(&resolver, method, *public).map_err(check)?;
@@ -188,6 +193,7 @@ pub(super) fn resolve(
             }
         }
     }
+    interfaces::check_bound_signatures(&programs, &resolver.contracts)?;
     interfaces::check_implementations(&programs, &mut resolver.contracts)?;
     Ok((programs, resolver.contracts))
 }

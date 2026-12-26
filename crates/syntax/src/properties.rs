@@ -74,6 +74,7 @@ const SEEDS: &[&str] = &[
     "",
     "let x = 1\r\n",
     "pub interface Named\nfunc name() -> str\nendinterface\nstruct S implements Named\nendstruct\n",
+    "pub interface Sink[T]\nfunc put(value: T)\nendinterface\nstruct S implements Sink[int], api.Sink[str[]]\nendstruct\nfunc send[T, S: Sink[T]](sink: S, value: T)\nsink.put(value)\nendfunc\n",
     "let x = (",
     "struct Pair[T]\nfirst: T\nsecond: T = first\nitems: T[] = [first, second]\nendstruct\n",
     "'日本語\r\n",

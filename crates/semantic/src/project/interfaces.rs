@@ -62,6 +62,7 @@ impl<'a> World<'a> {
     pub(crate) fn contract_method_id(
         &self,
         method: &DeclaredFunction<'_>,
+        contract: &types::Contract,
         owner: Option<&Nominal>,
         arity: usize,
         span: Span,
@@ -72,7 +73,7 @@ impl<'a> World<'a> {
         let owner = owner
             .ok_or_else(|| Diagnostic::new(span, "契約メソッドの具体型を決定できません".into()))?;
         let key = (owner.module, owner.item);
-        let (contract, ordinal) = self.signature_keys[method.id.0];
+        let (_, ordinal) = self.signature_keys[method.id.0];
         let index = self
             .contracts
             .method_impl(key, contract, ordinal)
@@ -87,11 +88,12 @@ impl<'a> World<'a> {
             return Ok(target);
         }
         let mut slots = self.instances.borrow_mut();
-        if let Some(w) = slots
-            .contract_wrappers
-            .iter()
-            .find(|w| w.signature == method.id.0 && w.target == target && w.arity == arity)
-        {
+        if let Some(w) = slots.contract_wrappers.iter().find(|w| {
+            w.signature == method.id.0
+                && w.target == target
+                && w.arity == arity
+                && w.arguments == contract.arguments
+        }) {
             return Ok(w.id);
         }
         let id = FunctionId(slots.next);
@@ -100,10 +102,49 @@ impl<'a> World<'a> {
             id,
             target,
             signature: method.id.0,
+            arguments: contract.arguments.clone(),
             owner: Type::Struct(owner.clone()),
             arity,
         });
         Ok(id)
+    }
+
+    /// Render nominal arguments in the caller's import namespace. Formatting
+    /// is diagnostic-only: normalized declaration IDs still decide equality.
+    pub(crate) fn describe_candidate(
+        &self,
+        caller: ModuleId,
+        contract: &types::Contract,
+    ) -> String {
+        fn qualify(world: &World<'_>, caller: ModuleId, ty: &Type) -> Type {
+            let mut copy = type_walk::map_children(ty, |t| {
+                Ok::<_, std::convert::Infallible>(qualify(world, caller, t))
+            })
+            .unwrap();
+            if let Type::Struct(n) | Type::Enum(n) = &mut copy
+                && n.module != caller.0
+            {
+                let qualifier = world.modules[caller.0]
+                    .imports
+                    .iter()
+                    .filter(|(_, id)| id.0 == n.module)
+                    .map(|(alias, _)| alias)
+                    .min();
+                n.name = match qualifier {
+                    Some(alias) => format!("{alias}.{}", n.name),
+                    None => format!("module#{}.{}", n.module, n.name),
+                };
+            }
+            copy
+        }
+        self.contracts.describe(&types::Contract {
+            decl: contract.decl,
+            arguments: contract
+                .arguments
+                .iter()
+                .map(|t| qualify(self, caller, t))
+                .collect(),
+        })
     }
 
     pub(super) fn lower_contract_wrapper(
@@ -111,13 +152,26 @@ impl<'a> World<'a> {
         w: &generics::ContractWrapper,
     ) -> (ModuleId, Result<HirFunction, Diagnostic>) {
         let sig = &self.signatures[w.signature];
+        let ast = if w.arguments.is_empty() {
+            Cow::Borrowed(sig.ast.as_ref())
+        } else {
+            let mut ast = sig.ast.as_ref().clone();
+            for param in &mut ast.params {
+                param.ty = generics::substitute(&param.ty, &w.arguments);
+            }
+            ast.result = ast
+                .result
+                .as_ref()
+                .map(|ty| generics::substitute(ty, &w.arguments));
+            Cow::Owned(ast)
+        };
         let wrapper = DeclaredFunction {
-            ast: Cow::Borrowed(sig.ast.as_ref()),
+            ast,
             id: w.target,
             required: sig.required,
             module: sig.module,
             first_default: 0,
-            applied: Vec::new(),
+            applied: w.arguments.clone(),
             yields: false,
             kind: FunctionKind::ContractDefault(w.owner.clone()),
         };
@@ -138,31 +192,124 @@ impl<'a> World<'a> {
         result
     }
 
-    fn check_contract_templates(&self) -> Result<(), ProjectDiagnostic> {
-        // Validate all signatures, even for an interface with no implementers.
+    fn check_signature_defaults(&self) -> Result<(), ProjectDiagnostic> {
+        // Validate generic defaults after substitution, even when a caller
+        // explicitly supplies all arguments or never invokes the method.
+        // A concrete bound with no implementing struct is still a use.
+        let mut seen = HashSet::new();
+        let mut specializations: HashMap<_, Vec<&[Type]>> = HashMap::new();
+        if self
+            .signatures
+            .iter()
+            .any(|s| !s.ast.type_params.is_empty() && s.required < s.ast.params.len())
+        {
+            let mut owners: Vec<_> = self
+                .contracts
+                .implements
+                .keys()
+                .chain(self.contracts.bounds.keys())
+                .collect();
+            owners.sort_unstable();
+            owners.dedup();
+            for owner in owners {
+                for bound in self
+                    .contracts
+                    .implements
+                    .get(owner)
+                    .into_iter()
+                    .flatten()
+                    .chain(
+                        self.contracts
+                            .bounds
+                            .get(owner)
+                            .into_iter()
+                            .flatten()
+                            .flatten(),
+                    )
+                {
+                    if !bound.arguments.is_empty()
+                        && !bound.arguments.iter().any(generics::has_param)
+                        && seen.insert(bound)
+                    {
+                        specializations
+                            .entry(bound.decl)
+                            .or_default()
+                            .push(&bound.arguments);
+                    }
+                }
+            }
+        }
         for sig in &self.signatures {
-            let validate = || {
+            let report = |diagnostic| ProjectDiagnostic {
+                module: sig.module,
+                diagnostic,
+            };
+            let mut names = HashSet::new();
+            for p in &sig.ast.params {
+                if p.name.text == "self" || !names.insert(&p.name.text) {
+                    return Err(report(Diagnostic::new(
+                        p.name.span,
+                        format!("契約の仮引数名 `{}` は使えません", p.name.text),
+                    )));
+                }
+            }
+            if sig.required == sig.ast.params.len() {
+                continue;
+            }
+            let check = |arguments: &[Type]| -> Result<(), Diagnostic> {
                 let mut analyzer = Analyzer::new(self, sig.module, Type::Void);
+                analyzer.applied = arguments;
+                analyzer.type_arguments = sig
+                    .ast
+                    .type_params
+                    .iter()
+                    .zip(arguments)
+                    .map(|(n, t)| (n.text.clone(), t.clone()))
+                    .collect();
                 analyzer.unavailable_fields.insert("self".into());
                 for p in &sig.ast.params {
-                    if p.name.text == "self" {
-                        return Err(Diagnostic::new(
-                            p.name.span,
-                            "契約の仮引数に `self` を指定できません".into(),
-                        ));
-                    }
+                    let ty = generics::substitute(&p.ty, arguments);
                     if let Some(default) = &p.default {
-                        analyzer.typed(default, p.ty.clone())?;
+                        analyzer.typed(default, ty.clone())?;
                     }
-                    analyzer.declare_local(&p.name, p.ty.clone(), true)?;
+                    analyzer.declare_local(&p.name, ty, true)?;
                 }
                 Ok(())
             };
-            validate().map_err(|diagnostic| ProjectDiagnostic {
-                module: sig.module,
-                diagnostic,
-            })?;
+            if sig.ast.type_params.is_empty() {
+                check(&[]).map_err(report)?;
+            } else {
+                // The interface's own type parameters are unconstrained: a
+                // concrete implementer must not grant guarantees to defaults.
+                let mut symbolic = Analyzer::new(self, sig.module, Type::Void);
+                symbolic.type_arguments = sig
+                    .ast
+                    .type_params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.text.clone(), Type::Param(i)))
+                    .collect();
+                symbolic.unavailable_fields.insert("self".into());
+                for p in &sig.ast.params {
+                    if let Some(e) = &p.default {
+                        crate::contract_forward::scan_expr(&symbolic, e).map_err(report)?;
+                    }
+                    symbolic
+                        .declare_local(&p.name, p.ty.clone(), true)
+                        .map_err(report)?;
+                }
+                if let Some(groups) = specializations.get(&self.signature_keys[sig.id.0].0) {
+                    for args in groups {
+                        check(args).map_err(report)?;
+                    }
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn check_contract_templates(&self) -> Result<(), ProjectDiagnostic> {
+        self.check_signature_defaults()?;
         for f in self
             .functions
             .iter()
@@ -175,8 +322,12 @@ impl<'a> World<'a> {
             else {
                 if !self.contracts.bounds.is_empty() {
                     self.abstract_bounds.replace(Some(Vec::new()));
-                    crate::contract_forward::check(self, f.module, &f.ast, &f.kind)
-                        .map_err(|diagnostic| ProjectDiagnostic { module: f.module, diagnostic })?;
+                    crate::contract_forward::check(self, f.module, &f.ast, &f.kind).map_err(
+                        |diagnostic| ProjectDiagnostic {
+                            module: f.module,
+                            diagnostic,
+                        },
+                    )?;
                 }
                 continue;
             };

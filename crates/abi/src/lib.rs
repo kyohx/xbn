@@ -245,7 +245,7 @@ pub const INTEGER_OVERFLOW: i32 = 16;
 pub const STREAM_ACTIVE: i32 = 17;
 
 #[repr(i64)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExceptionKind {
     Error = 1,
     FileError,

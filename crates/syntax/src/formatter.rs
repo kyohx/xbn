@@ -422,6 +422,14 @@ mod tests {
     }
 
     #[test]
+    fn formats_generic_contracts() {
+        assert_format(
+            "pub interface Sink[ T , U ]\nfunc put(x:T,y:U = 7)\nendinterface\nstruct Counter implements api . Sink[int ,int]\nfunc put(x:int,y:int)\nendfunc\nendstruct\nfunc use_it[T,U,S : api . Sink[T,U]](s:S)\nendfunc\n",
+            "pub interface Sink[T, U]\n    func put(x: T, y: U = 7)\nendinterface\nstruct Counter implements api.Sink[int, int]\n    func put(x: int, y: int)\n    endfunc\nendstruct\nfunc use_it[T, U, S: api.Sink[T, U]](s: S)\nendfunc\n",
+        );
+    }
+
+    #[test]
     fn preserves_comment_and_literal_contents_and_line_endings() {
         let source = concat!(
             "func main()\r\n  ' 字句はそのまま  \r\n",

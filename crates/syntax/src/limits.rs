@@ -175,6 +175,9 @@ mod tests {
                 "func NAME()\nendfunc\n",
                 "alias NAME = int\n",
                 "struct S implements m.NAME\nendstruct\n",
+                "interface Sink[NAME]\nendinterface\n",
+                "struct S implements m.Sink[NAME]\nendstruct\n",
+                "func f[T: Sink[NAME]]()\nendfunc\n",
                 "func f[T: NAME]()\nendfunc\n",
                 "let x = a.NAME.c\n",
             ] {
@@ -221,12 +224,31 @@ mod tests {
                 }
             }
         }
+        // The contract's type argument list adds a nesting level.
+        for depth in [126, 127, 128] {
+            let source = format!(
+                "struct S implements Sink[{}int{}]\nendstruct\n",
+                "set[".repeat(depth),
+                "]".repeat(depth),
+            );
+            if depth <= 127 {
+                let output = format_source(&source).unwrap();
+                assert_eq!(format_source(&output).unwrap(), output);
+            } else {
+                limit(&source, Limit::Nesting);
+            }
+        }
         // Program=1, Item=2, leaf=3; each member/binary/type wrapper adds one.
         for depth in [255, 256, 257] {
             for source in [
                 format!("let x = a{}\n", ".a".repeat(depth - 3)),
                 format!("let x = 1{}\n", "+1".repeat(depth - 3)),
                 format!("alias A = int{}\n", "[]".repeat(depth - 3)),
+                // Contract type arguments are children of a contract reference.
+                format!(
+                    "struct S implements Sink[int{}]\nendstruct\n",
+                    "[]".repeat(depth - 4)
+                ),
                 // A contract signature adds one AST node under the declaration.
                 format!(
                     "interface I\nfunc f(x: int{})\nendinterface\n",

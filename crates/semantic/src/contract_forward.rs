@@ -58,14 +58,14 @@ pub(super) fn check(
         };
         a.receiver = Some(a.declare_local(&name, Type::Struct(owner.clone()), true)?);
     }
-    scan_body(&mut a, &f.statements)
+    scan_body(&mut a, &f.statements).map(|_| ())
 }
 
 fn scoped(
     a: &mut Analyzer<'_, '_>,
     name: Option<(&Name, Type)>,
     body: &[Stmt],
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<HirStmt>, Diagnostic> {
     a.scopes.push(HashMap::new());
     if let Some((n, ty)) = name {
         a.declare_local(n, ty, true)?;
@@ -75,7 +75,11 @@ fn scoped(
     result
 }
 
-fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> {
+fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Diagnostic> {
+    // Only keep control flow. Reuse the normal HIR reachability rules (including
+    // known loop bounds and duplicate switch cases) when joining Optional facts.
+    // No expression or statement in this skeleton is emitted.
+    let mut flow = Vec::new();
     for stmt in body {
         match &stmt.kind {
             StmtKind::Declare(d) => {
@@ -85,15 +89,68 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                     .clone()
                     .or_else(|| evidence_type(a, &d.value))
                     .unwrap_or(UNKNOWN);
-                a.declare_local(&d.name, ty, true)?;
+                // Preserve constant control conditions and proven implicit Some.
+                // A deferred initializer may still have a guaranteed payload.
+                let mut is_some = false;
+                if d.constant || matches!(&ty, Type::Optional(_)) {
+                    if let Ok(v) = a.initializer(d) {
+                        if d.constant
+                            && let Ok(value) = evaluate_constant(&v)
+                        {
+                            a.declare(
+                                &d.name,
+                                Binding {
+                                    ty: v.ty,
+                                    value: BindingValue::Constant(value),
+                                },
+                            )?;
+                            continue;
+                        }
+                        is_some = matches!(
+                            v.kind,
+                            HirExprKind::Call {
+                                callee: Callee::Builtin(Operation::OptionalSome),
+                                ..
+                            }
+                        );
+                    } else if let Type::Optional(inner) = &ty {
+                        is_some = !generics::has_param(inner)
+                            && evidence_type(a, &d.value).as_ref() == Some(inner);
+                    }
+                }
+                let local = a.declare_local(&d.name, ty, true)?;
+                if is_some {
+                    a.facts.get_mut().insert(local);
+                }
             }
-            StmtKind::Return(Some(x))
-            | StmtKind::Call(x)
-            | StmtKind::Yield(x)
-            | StmtKind::Throw(x) => scan_expr(a, x)?,
+            StmtKind::Return(Some(x)) | StmtKind::Throw(x) => {
+                scan_expr(a, x)?;
+                flow.push(HirStmt::Return(None));
+            }
+            StmtKind::Yield(x) => scan_expr(a, x)?,
+            StmtKind::Call(x) => {
+                scan_expr(a, x)?;
+                // Only a direct call to the built-in exit terminates the flow.
+                if let ExprKind::Call { target, .. } = &x.kind
+                    && let Some((Some(module), name, _)) = named_target(a, target)?
+                    && name.text == "exit"
+                    && a.world.standard_module(a.module, module)
+                        == Some(xb_abi::standard::Module::System)
+                {
+                    flow.push(HirStmt::Return(None));
+                }
+            }
             StmtKind::Assign { target, value, .. } => {
                 scan_expr(a, target)?;
                 scan_expr(a, value)?;
+                if let ExprKind::Name(name) = &target.kind
+                    && let Some(Binding {
+                        value: BindingValue::Local { id, .. },
+                        ..
+                    }) = a.resolve(name)?
+                {
+                    a.facts.get_mut().remove(&id);
+                }
             }
             StmtKind::Print(args) => {
                 for e in &args.values {
@@ -104,15 +161,56 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 branches,
                 else_body,
             } => {
+                let mut outcomes = Vec::with_capacity(branches.len());
+                let mut checked = Vec::with_capacity(branches.len());
                 for b in branches {
                     scan_expr(a, &b.condition)?;
-                    scoped(a, None, &b.body)?;
+                    let condition = flow_value(a, &b.condition, Type::Bool);
+                    let (yes, no) = a.condition_facts(&b.condition)?;
+                    a.facts.replace(yes);
+                    let branch = scoped(a, None, &b.body)?;
+                    outcomes.push((
+                        flow::known_bool(&condition),
+                        (a.facts.replace(no), flow::can_fall_through(&branch)),
+                    ));
+                    checked.push(HirIfBranch {
+                        condition,
+                        body: branch,
+                    });
                 }
-                scoped(a, None, else_body)?;
+                let else_body = scoped(a, None, else_body)?;
+                let tail = (a.facts.take(), flow::can_fall_through(&else_body));
+                let (facts, _) = outcomes.into_iter().rev().fold(tail, |tail, (known, yes)| {
+                    conditional::merge_branch(known, yes, tail)
+                });
+                a.facts.replace(facts);
+                flow.push(HirStmt::If {
+                    branches: checked,
+                    else_body,
+                });
             }
             StmtKind::While { condition, body } => {
+                a.invalidate_writes(body);
                 scan_expr(a, condition)?;
-                scoped(a, None, body)?;
+                let condition_hir = flow_value(a, condition, Type::Bool);
+                let (yes, no) = a.condition_facts(condition)?;
+                a.facts.replace(yes);
+                a.loop_exits.push(vec![]);
+                let body = scoped(a, None, body)?;
+                let mut exits = a.loop_exits.pop().unwrap();
+                if !matches!(condition_hir.kind, HirExprKind::Bool(true)) {
+                    exits.push(no);
+                }
+                flow.push(HirStmt::While {
+                    condition: condition_hir,
+                    body,
+                });
+                a.facts.replace(
+                    exits
+                        .into_iter()
+                        .reduce(|a, b| optional::intersect(a, &b))
+                        .unwrap_or_default(),
+                );
             }
             StmtKind::For {
                 name,
@@ -127,7 +225,19 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 {
                     scan_expr(a, e)?;
                 }
-                scoped(a, Some((name, Type::Int)), body)?;
+                let start = flow_value(a, start, Type::Int);
+                let end = flow_value(a, end, Type::Int);
+                let step = step.as_ref().map_or_else(
+                    || collections::integer(1, stmt.span),
+                    |e| flow_value(a, e, Type::Int),
+                );
+                flow.push(HirStmt::For {
+                    local: LocalId(0),
+                    start,
+                    end,
+                    step,
+                    body: scan_for(a, name, Type::Int, body)?,
+                });
             }
             StmtKind::ForIn {
                 name,
@@ -140,20 +250,45 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                     Some(Type::Bytes) => Type::Byte,
                     _ => UNKNOWN,
                 };
-                scoped(a, Some((name, ty)), body)?;
+                scan_for(a, name, ty, body)?;
             }
             StmtKind::Try {
                 body,
                 catches,
                 finally,
             } => {
-                scoped(a, None, body)?;
+                a.invalidate_writes(body);
                 for c in catches {
-                    scoped(a, Some((&c.name, c.ty.clone().unwrap_or(UNKNOWN))), &c.body)?;
+                    a.invalidate_writes(&c.body);
                 }
                 if let Some(b) = finally {
-                    scoped(a, None, b)?;
+                    a.invalidate_writes(b);
                 }
+                let entry = a.facts.borrow().clone();
+                let body = scoped(a, None, body)?;
+                let mut checked = Vec::with_capacity(catches.len());
+                for c in catches {
+                    a.facts.replace(entry.clone());
+                    let kind = if let Some(Type::Exception(kind)) = &c.ty {
+                        *kind
+                    } else {
+                        ExceptionKind::Error
+                    };
+                    let body = scoped(a, Some((&c.name, Type::Exception(kind))), &c.body)?;
+                    checked.push(HirCatch {
+                        kind,
+                        local: LocalId(0),
+                        body,
+                    });
+                }
+                a.facts.replace(entry.clone());
+                let finally = finally.as_ref().map(|b| scoped(a, None, b)).transpose()?;
+                a.facts.replace(entry);
+                flow.push(HirStmt::Try {
+                    body,
+                    catches: checked,
+                    finally,
+                });
             }
             StmtKind::With {
                 name,
@@ -162,7 +297,7 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
             } => {
                 scan_expr(a, resource)?;
                 let ty = evidence_type(a, resource).unwrap_or(UNKNOWN);
-                scoped(a, Some((name, ty)), body)?;
+                flow.extend(scoped(a, Some((name, ty)), body)?);
             }
             StmtKind::Switch {
                 target,
@@ -170,23 +305,97 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 fallback,
             } => {
                 scan_expr(a, target)?;
+                let mut target = flow_value(a, target, UNKNOWN);
                 for c in cases {
+                    a.invalidate_writes(&c.body);
+                }
+                a.invalidate_writes(fallback);
+                let entry = a.facts.borrow().clone();
+                let mut checked = Vec::with_capacity(cases.len());
+                let mut all_known = true;
+                for c in cases {
+                    let mut candidates = Vec::new();
                     for e in &c.candidates {
                         scan_expr(a, e)?;
+                        let candidate = a.expression(e, true, None).ok().and_then(|mut v| {
+                            promote(&mut v, &target.ty);
+                            (v.ty == target.ty)
+                                .then(|| evaluate_constant(&v).ok())
+                                .flatten()
+                        });
+                        if let Some(value) = candidate {
+                            candidates.push(value);
+                        } else {
+                            all_known = false;
+                        }
                     }
-                    scoped(a, None, &c.body)?;
+                    let body = scoped(a, None, &c.body)?;
+                    checked.push(HirCase { candidates, body });
+                    a.facts.replace(entry.clone());
                 }
-                scoped(a, None, fallback)?;
+                if !all_known {
+                    // A deferred case may match. Keep all branches reachable.
+                    target.kind = HirExprKind::Local(LocalId(0));
+                    for (i, case) in checked.iter_mut().enumerate() {
+                        case.candidates = vec![ConstantValue::Word(i as i64)];
+                    }
+                }
+                let fallback = scoped(a, None, fallback)?;
+                a.facts.replace(entry);
+                flow.push(HirStmt::Switch {
+                    target,
+                    cases: checked,
+                    fallback,
+                });
             }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break => {
+                if let Some(exits) = a.loop_exits.last_mut() {
+                    exits.push(a.facts.borrow().clone());
+                }
+                flow.push(HirStmt::Break);
+            }
+            StmtKind::Return(None) => flow.push(HirStmt::Return(None)),
+            StmtKind::Continue => flow.push(HirStmt::Continue),
         }
     }
-    Ok(())
+    Ok(flow)
 }
 
-fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
+fn flow_value(a: &Analyzer<'_, '_>, e: &Expr, ty: Type) -> HirExpr {
+    a.expression(e, false, None).unwrap_or_else(|_| HirExpr {
+        span: e.span,
+        ty,
+        kind: HirExprKind::Local(LocalId(0)),
+    })
+}
+
+fn scan_for(
+    a: &mut Analyzer<'_, '_>,
+    name: &Name,
+    ty: Type,
+    body: &[Stmt],
+) -> Result<Vec<HirStmt>, Diagnostic> {
+    a.scopes.push(HashMap::new());
+    a.declare_local(name, ty, true)?;
+    a.invalidate_writes(body);
+    let entry = a.facts.borrow().clone();
+    a.loop_exits.push(vec![]);
+    let flow = scan_body(a, body)?;
+    a.loop_exits.pop();
+    a.facts.replace(entry);
+    a.scopes.pop();
+    Ok(flow)
+}
+
+pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
     let scan = |v: &Expr| scan_expr(a, v);
     match &e.kind {
+        ExprKind::Name(name) if name.text == "self" && a.unavailable_fields.contains("self") => {
+            return Err(Diagnostic::new(
+                name.span,
+                "契約の既定値に `self` は使えません".into(),
+            ));
+        }
         ExprKind::Call { target, args } => {
             scan(target)?;
             for v in &args.values {
@@ -244,9 +453,17 @@ fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
             }
         }
         ExprKind::Member { target, .. } | ExprKind::Unary(_, target) => scan(target)?,
-        ExprKind::Binary(_, x, y) => {
+        ExprKind::Binary(op, x, y) => {
             scan(x)?;
-            scan(y)?;
+            if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                let (yes, no) = a.condition_facts(x)?;
+                let old = a.facts.replace(if *op == BinaryOp::And { yes } else { no });
+                let result = scan(y);
+                a.facts.replace(old);
+                result?;
+            } else {
+                scan(y)?;
+            }
         }
         ExprKind::Array(es) => {
             for x in es {
@@ -352,7 +569,16 @@ fn replay_known_operands(
     };
     let kind = match &e.kind {
         ExprKind::Call { target, args } => {
-            let base = if named_target(a, target).ok()?.is_some() {
+            let named = named_target(a, target).ok()?;
+            let builtin_format = named.is_some_and(|(q, name, explicit)| {
+                q.is_none()
+                    && explicit.is_none()
+                    && name.text == "format"
+                    && !a.world.has_function(a.module, name)
+                    && a.world.type_named(a.module, None, name).is_none()
+                    && !a.world.contract_named(a.module, None, name)
+            });
+            let base = if named.is_some() {
                 target.clone()
             } else if let ExprKind::Member {
                 target: receiver,
@@ -375,7 +601,24 @@ fn replay_known_operands(
                     values: args
                         .values
                         .iter()
-                        .map(&mut operand)
+                        .enumerate()
+                        .map(|(i, arg)| {
+                            if i == 0 && builtin_format {
+                                // The pattern is checked as a compile-time constant.
+                                // Preserve that fact when replaying with typed locals.
+                                let value = a.expression(arg, true, Some(&Type::String)).ok()?;
+                                let ConstantValue::Text(text) = evaluate_constant(&value).ok()?
+                                else {
+                                    return None;
+                                };
+                                Some(Expr {
+                                    span: arg.span,
+                                    kind: ExprKind::String(String::from_utf8(text).ok()?),
+                                })
+                            } else {
+                                operand(arg)
+                            }
+                        })
                         .collect::<Option<_>>()?,
                     names: args.names.clone(),
                 },
@@ -392,6 +635,18 @@ fn replay_known_operands(
             target: Box::new(operand(target)?),
             name: name.clone(),
         },
+        ExprKind::Interpolated(parts) => ExprKind::Interpolated(
+            parts
+                .iter()
+                .map(|part| match part {
+                    InterpolationPart::Text(text) => Some(InterpolationPart::Text(text.clone())),
+                    InterpolationPart::Value { expr, format } => Some(InterpolationPart::Value {
+                        expr: operand(expr)?,
+                        format: format.clone(),
+                    }),
+                })
+                .collect::<Option<_>>()?,
+        ),
         ExprKind::Array(values) => {
             ExprKind::Array(values.iter().map(&mut operand).collect::<Option<_>>()?)
         }
@@ -463,6 +718,17 @@ fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> 
             Type::Optional(inner) => Some(*inner),
             _ => None,
         },
+        ExprKind::Unary(op, operand) if deferred_operand(a, operand, cache) => {
+            fixed_unary_result(*op)
+        }
+        ExprKind::Binary(op, lhs, rhs)
+            if deferred_operand(a, lhs, cache) || deferred_operand(a, rhs, cache) =>
+        {
+            fixed_binary_result(*op)
+        }
+        ExprKind::Interpolated(parts) if parts.iter().any(|part| {
+            matches!(part, InterpolationPart::Value { expr, .. } if deferred_operand(a,expr,cache))
+        }) => Some(Type::String),
         ExprKind::Array(values) => {
             let element = cached_evidence(a, values.first()?, cache)?;
             // Only a numeric first element can change type due to a later
@@ -487,6 +753,13 @@ fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> 
         ExprKind::Call { target, args } => call_result_evidence(a, target, args, e.span, cache),
         _ => None,
     }
+}
+
+// No successful concrete check means the ordinary resolver must run again
+// on specialization. A fixed result type is evidence only of that result;
+// it does not prove that an operand satisfies a contract.
+fn deferred_operand(a: &Analyzer<'_, '_>, expr: &Expr, cache: &mut EvidenceCache) -> bool {
+    cached_evidence(a, expr, cache).is_none_or(|ty| generics::has_param(&ty))
 }
 
 fn common_result(mut results: impl Iterator<Item = Option<Type>>) -> Option<Type> {
@@ -579,13 +852,25 @@ fn call_result_evidence(
                 .map(Type::Struct);
         }
         if let Some(module) = q.and_then(|q| a.world.standard_module(a.module, q)) {
-            // The generic JSON decoder returns its explicit type argument.
+            // These two typed JSON functions are not ABI overloads. Their
+            // result is fixed by the direction or by the explicit result type.
             if module == xb_abi::standard::Module::Json
-                && n.text == "decode"
-                && let Some(types) = &supplied
-                && let [ty] = types.as_slice()
+                && matches!(n.text.as_str(), "decode" | "encode")
             {
-                return Some(ty.clone());
+                if args.values.len() != 1 || !deferred_operand(a, &args.values[0], cache) {
+                    return None;
+                }
+                return match (n.text.as_str(), supplied.as_deref()) {
+                    ("decode", Some([ty])) => {
+                        argument_names::check(args, &["text"], None).ok()?;
+                        Some(ty.clone())
+                    }
+                    ("encode", None) => {
+                        argument_names::check(args, &["value"], None).ok()?;
+                        Some(Type::String)
+                    }
+                    _ => None,
+                };
             }
             if explicit.is_some() {
                 return None;
@@ -608,6 +893,39 @@ fn call_result_evidence(
             return common_result(
                 possible.map(|entry| Some(standard::language_type(entry.result))),
             );
+        }
+        // Follow the same dispatch order as the ordinary call checker. An
+        // exception constructor precedes ordinary names; other builtins must
+        // not shadow an ordinary function, local, or imported declaration.
+        if q.is_none()
+            && explicit.is_none()
+            && let Some(kind) = ExceptionKind::named(&n.text)
+        {
+            argument_names::check(args, &["message"], None).ok()?;
+            return (args.values.len() == 1 && deferred_operand(a, &args.values[0], cache))
+                .then_some(Type::Exception(kind));
+        }
+        if a.world.contract_named(a.module, q, n) {
+            return None;
+        }
+        if q.is_none()
+            && explicit.is_none()
+            && !a.world.has_function(a.module, n)
+            && let Some(result) = standard::fixed_builtin_result(&n.text, args.values.len())
+            && args
+                .values
+                .iter()
+                .any(|arg| deferred_operand(a, arg, cache))
+        {
+            if let Some((formals, rest)) = argument_names::builtin(&n.text) {
+                argument_names::check(args, formals, rest).ok()?;
+            } else if n.text == "contains" {
+                // The 2nd name depends on the concrete receiver shape.
+                argument_names::check(args, &["target", "key"], None)
+                    .or_else(|_| argument_names::check(args, &["target", "value"], None))
+                    .ok()?;
+            }
+            return Some(result);
         }
         let group = a.world.candidates(a.module, q, n).ok()?;
         let possible: Vec<_> = group
@@ -633,6 +951,7 @@ fn call_result_evidence(
                     return None;
                 }
             }
+            generics::complete_contract_inference(a, f, &mut slots, span).ok()?;
             let slots: Vec<_> = slots.into_iter().map(|ty| ty.unwrap_or(UNKNOWN)).collect();
             Some(generics::substitute(&ty, &slots))
         }));
@@ -671,64 +990,49 @@ fn prove_forwards(
     values: &[Expr],
     span: Span,
 ) -> Result<(), Diagnostic> {
-    let bounds = &f.ast.constraints;
-    if !bounds.iter().any(Option::is_some) {
+    let Some((_, bounds)) = generics::function_bounds(a.world, f) else {
         return Ok(());
-    }
+    };
+    let needed = generics::proof_slots(bounds);
     let n = f.ast.type_params.len();
     let mut proof = vec![Type::Void; n];
     if let Some(types) = explicit {
-        for (i, ty) in types
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| bounds[*i].is_some())
-        {
+        for (i, ty) in types.iter().enumerate().filter(|(i, _)| needed[*i]) {
             proof[i] = a
                 .world
                 .type_argument(a.module, ty, &a.type_arguments, span)?;
         }
     } else {
-        fn bound_occurs(t: &Type, bounds: &[Option<Name>]) -> bool {
-            matches!(t,Type::Param(i) if bounds[*i].is_some())
-                || type_walk::children(t).any(|t| bound_occurs(t, bounds))
+        fn bound_occurs(t: &Type, needed: &[bool]) -> bool {
+            matches!(t, Type::Param(i) if needed[*i])
+                || type_walk::children(t).any(|t| bound_occurs(t, needed))
         }
         let mut slots = vec![None; n];
         for (p, v) in f.ast.params.iter().zip(values) {
-            if !bound_occurs(&p.ty, bounds) {
+            if !bound_occurs(&p.ty, &needed) {
                 continue;
             }
             let ty = evidence_type(a, v).unwrap_or(UNKNOWN);
-            // Branch/early-exit narrowing is rechecked in ordinary typing.
-            // An Optional with a known payload does not obtain its payload's
-            // contract here: this check only rules out free type parameters.
-            let ty = match (&p.ty, &ty) {
-                (Type::Param(_), Type::Optional(t)) => t.as_ref(),
-                _ => &ty,
-            };
-            // Ignore unbounded slots, but never ignore conflicting evidence
-            // for the same bounded slot. In particular [known, free] and
-            // [free, known] must not acquire different guarantees.
-            fn bounded_pattern(t: &Type, bounds: &[Option<Name>]) -> Type {
-                if matches!(t, Type::Param(i) if bounds[*i].is_none()) {
+            // Ignore unbounded slots not mentioned in any contract, but
+            // never ignore conflicting evidence for a slot used by a bound.
+            fn bounded_pattern(t: &Type, needed: &[bool]) -> Type {
+                if matches!(t, Type::Param(i) if !needed[*i]) {
                     return Type::Void;
                 }
                 type_walk::map_children(t, |child| {
-                    Ok::<_, std::convert::Infallible>(bounded_pattern(child, bounds))
+                    Ok::<_, std::convert::Infallible>(bounded_pattern(child, needed))
                 })
                 .unwrap()
             }
-            if !generics::fill(&bounded_pattern(&p.ty, bounds), ty, &mut slots) {
+            if !generics::fill(&bounded_pattern(&p.ty, &needed), &ty, &mut slots) {
                 return Err(Diagnostic::new(v.span,
                     "制約付き型引数の推論が一致しません。呼び出し元で必要なインターフェースを保証してください".into()
                 ));
             }
         }
-        for (i, slot) in slots
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| bounds[*i].is_some())
-        {
-            proof[i] = slot.filter(|ty| *ty != UNKNOWN).ok_or_else(|| {
+        generics::complete_call_contract_inference(a, f, &mut slots, span)?;
+        for (i, slot) in slots.into_iter().enumerate().filter(|(i, _)| needed[*i]) {
+            proof[i] = slot.filter(|ty| !contains_unknown(ty)).ok_or_else(|| {
                 Diagnostic::new(
                     span,
                     format!(
@@ -740,4 +1044,8 @@ fn prove_forwards(
         }
     }
     a.world.check_function_args(f, &proof, span)
+}
+
+fn contains_unknown(ty: &Type) -> bool {
+    *ty == UNKNOWN || type_walk::children(ty).any(contains_unknown)
 }

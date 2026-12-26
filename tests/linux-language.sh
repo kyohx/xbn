@@ -38,10 +38,17 @@ check_xbn_test "$fixtures/m8/interfaces/test_contracts.xbn" 2
 
 check_xbn_test "$fixtures/m8/interfaces/test_closeable.xbn"
 
+check_xbn_test "$fixtures/m8/interfaces/test_generic_contracts.xbn" 2
+
 build examples/shipping-labels.xbn
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"
 printf '商品: 本\n宛先: 東京\n' | cmp - "$workdir/stdout"
+
+build examples/generic-sink.xbn
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '7\n8\n0\n' | cmp - "$workdir/stdout"
 
 check_language_output exceptions.xbn <<'OUTPUT'
 index

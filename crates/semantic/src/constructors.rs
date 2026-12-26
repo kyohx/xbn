@@ -11,6 +11,7 @@ pub(super) fn declaration(
 ) -> Result<HirFunction, Diagnostic> {
     let module = ModuleId(owner.module);
     let mut signature = Analyzer::new(world, module, Type::Void);
+    signature.applied = &owner.arguments;
     signature.type_arguments = ctor
         .type_params
         .iter()
@@ -37,6 +38,7 @@ pub(super) fn declaration(
     // Field names shadow module declarations, including before initialization.
     // Constructor parameters are deliberately absent from this scope.
     let mut body = Analyzer::new(world, module, Type::Void);
+    body.applied = signature.applied;
     body.type_arguments = signature.type_arguments;
     body.member_owner = Some((owner.module, owner.item));
     for p in &ctor.params {

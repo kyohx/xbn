@@ -141,4 +141,20 @@ xbn run examples/shipping-labels.xbn
 
 試しに `struct Parcel implements Labeled` を `struct Parcel` に変えてください。`label()` は残っていますが、`print_label(Parcel("東京"))` はコンパイルエラーになります。`implements Labeled` を戻すと、商品と荷物に同じ印字処理を使えます。
 
+## 型引数が異なる契約は別物
+
+[カウンターの例](../examples/generic-sink.xbn)では、整数を受け取る `Sink[int]` を実装しています。`put_one(counter, 7)` は整数を渡せますが、`put_one(counter, "7")` はコンパイルエラーです。文字列を渡すには `Sink[str]` を実装する型が必要です。
+
+```sh
+xbn run examples/generic-sink.xbn
+```
+
+```text
+7
+8
+0
+```
+
+契約側の引数名は `value`、実装側の引数名は `n` です。制約を通した呼び出しでは `sink.put(value=7)` と書きます。具体型への直接呼び出しでは `counter.put(n=7)` と書きます。最後の出力が0なのは、構造体を関数へ値渡ししているためです。
+
 構文や型の詳細は [言語仕様](XBN-LANGUAGE-SPEC.md)を参照してください。

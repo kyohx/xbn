@@ -1,9 +1,9 @@
 use crate::lexer::{Kind, Token, lex, lex_with_nesting};
 use crate::limits::{self, Limit, MAX_AST_DEPTH, MAX_NESTING};
 use crate::{
-    ArgumentName, BinaryOp, CallArguments, Case, Catch, Comparison, Constructor, Declaration,
-    Diagnostic, Expr, ExprKind, Function, IfBranch, InterpolationPart, Item, Name, Parameter,
-    Program, Span, Stmt, StmtKind, Type, UnaryOp,
+    ArgumentName, BinaryOp, CallArguments, Case, Catch, Comparison, Constructor, ContractRef,
+    Declaration, Diagnostic, Expr, ExprKind, Function, IfBranch, InterpolationPart, Item, Name,
+    Parameter, Program, Span, Stmt, StmtKind, Type, UnaryOp,
 };
 
 pub fn parse(source: &str) -> Result<Program, Diagnostic> {
@@ -182,10 +182,11 @@ impl Parser<'_> {
         let opening = self.current().span;
         self.cursor += 1; // interface
         let name = self.name()?;
-        if self.current().kind == Kind::LeftBracket {
+        let (type_params, constraints) = self.type_params()?;
+        if let Some(bound) = constraints.iter().flatten().next() {
             return Err(Diagnostic::new(
-                self.current().span,
-                "インターフェースに型パラメータは指定できません".into(),
+                bound.span,
+                "インターフェース自身の型パラメータには型制約を指定できません".into(),
             ));
         }
         self.line_end()?;
@@ -218,12 +219,13 @@ impl Parser<'_> {
         Ok(Item::Interface {
             name,
             public,
+            type_params,
             methods,
         })
     }
 
     // Store the normalized qualified spelling, not intervening trivia.
-    fn contract_name(&mut self) -> Result<Name, Diagnostic> {
+    fn contract_name(&mut self) -> Result<ContractRef, Diagnostic> {
         let mut name = self.name()?;
         if self.take(Kind::Dot) {
             let member = self.name()?;
@@ -231,7 +233,15 @@ impl Parser<'_> {
             name.text.push_str(&member.text);
             name.span = name.span.through(member.span);
         }
-        Ok(name)
+        let arguments = if self.take(Kind::LeftBracket) {
+            if self.current().kind == Kind::RightBracket {
+                return Err(self.expected("型"));
+            }
+            self.list_until(Kind::RightBracket, "`]`", |parser| parser.child(Self::ty))?
+        } else {
+            Vec::new()
+        };
+        Ok(ContractRef { name, arguments })
     }
 
     fn struct_item(&mut self) -> Result<Item, Diagnostic> {
@@ -494,7 +504,7 @@ impl Parser<'_> {
         })
     }
 
-    fn type_params(&mut self) -> Result<(Vec<Name>, Vec<Option<Name>>), Diagnostic> {
+    fn type_params(&mut self) -> Result<(Vec<Name>, Vec<Option<ContractRef>>), Diagnostic> {
         let mut params = Vec::new();
         let mut constraints = Vec::new();
         if self.take(Kind::LeftBracket) {
@@ -1526,19 +1536,79 @@ mod tests {
     }
 
     #[test]
+    fn parses_generic_interfaces_and_nested_contract_arguments() {
+        let source = "pub interface Pair[A, B]\nfunc put(value: A, other: B)\nendinterface\nstruct S implements api.Pair[int[], dict[str, int?]], api.Pair[str, int]\nendstruct\nfunc f[T, S: api.Pair[T, dict[str, T]]](receiver: S, value: T)\nendfunc\nstruct Holder[T, S: api.Pair[T, str]]\nvalue: S\nendstruct\n";
+        let program = parse(source).unwrap();
+        let Item::Interface {
+            type_params,
+            methods,
+            ..
+        } = &program.items[0]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            type_params
+                .iter()
+                .map(|name| name.text.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+        assert_eq!(methods[0].params[0].ty.to_string(), "A");
+        let Item::Struct { implements, .. } = &program.items[1] else {
+            panic!()
+        };
+        assert_eq!(implements.len(), 2);
+        assert_eq!(implements[0].text, "api.Pair");
+        assert_eq!(
+            implements[0].arguments,
+            [
+                Type::Array(Box::new(Type::Int), 1),
+                Type::Dict(
+                    Box::new(Type::String),
+                    Box::new(Type::Optional(Box::new(Type::Int)))
+                ),
+            ]
+        );
+        assert_eq!(implements[1].arguments, [Type::String, Type::Int]);
+        let Item::Function(function) = &program.items[2] else {
+            panic!()
+        };
+        assert!(function.constraints[0].is_none());
+        let bound = function.constraints[1].as_ref().unwrap();
+        assert_eq!(bound.text, "api.Pair");
+        assert_eq!(
+            bound
+                .arguments
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["T", "dict[str, T]"]
+        );
+        let Item::Struct { constraints, .. } = &program.items[3] else {
+            panic!()
+        };
+        assert!(constraints[0].is_none());
+        let bound = constraints[1].as_ref().unwrap();
+        assert_eq!(bound.arguments[1], Type::String);
+    }
+
+    #[test]
     fn rejects_bodies_fields_modifiers_and_unsupported_contract_forms() {
         for source in [
             "interface A\nf: int\nendinterface",
             "interface A\nfunc f()\nreturn\nendfunc\nendinterface",
             "interface A\nprivate func f()\nendinterface",
             "interface A\npub func f()\nendinterface",
-            "interface A[T]\nendinterface",
+            "interface A[T: B]\nendinterface",
+            "interface A[]\nendinterface",
             "interface A\nfunc f[T](x: T)\nendinterface",
             "struct S[T] implements A\nendstruct",
-            "struct S implements A[int]\nendstruct",
+            "struct S implements A[]\nendstruct",
+            "struct S implements A[int][], B\nendstruct",
             "struct S implements m.\nendstruct",
             "func f[T: A & B]()\nendfunc",
-            "func f[T: A[int]]()\nendfunc",
+            "func f[T: A[]]()\nendfunc",
             "interface A\nfunc f() -> int\n",
         ] {
             assert!(parse(source).is_err(), "{source}");

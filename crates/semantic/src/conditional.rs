@@ -26,26 +26,31 @@ impl Analyzer<'_, '_> {
         // constructing a recursive HIR chain or repeatedly walking its suffix.
         for (branch, (facts, falls)) in checked.iter().zip(outcomes).rev() {
             let known = flow::known_bool(&branch.condition);
-            result = match known {
-                Some(true) => facts,
-                Some(false) => result,
-                None => match (falls, tail_falls) {
-                    (true, true) => optional::intersect(facts, &result),
-                    (true, false) => facts,
-                    (false, true) => result,
-                    (false, false) => optional::Facts::new(),
-                },
-            };
-            tail_falls = match known {
-                Some(true) => falls,
-                Some(false) => tail_falls,
-                None => falls || tail_falls,
-            };
+            (result, tail_falls) = merge_branch(known, (facts, falls), (result, tail_falls));
         }
         self.facts.replace(result);
         Ok(HirStmt::If {
             branches: checked,
             else_body,
         })
+    }
+}
+
+/// Join exactly the paths that can continue after an if/elseif/else.
+/// The symbolic forwarding check and ordinary lowering use the same rule.
+pub(super) fn merge_branch(
+    known: Option<bool>,
+    yes: (optional::Facts, bool),
+    no: (optional::Facts, bool),
+) -> (optional::Facts, bool) {
+    match known {
+        Some(true) => yes,
+        Some(false) => no,
+        None => match (yes.1, no.1) {
+            (true, true) => (optional::intersect(yes.0, &no.0), true),
+            (true, false) => yes,
+            (false, true) => no,
+            (false, false) => (optional::Facts::new(), false),
+        },
     }
 }

@@ -2120,27 +2120,37 @@ endfunc
                    func via[T: Reads](s:T) -> int\nreturn s.read()\nendfunc\n\
                    func direct(s:S) -> int\nreturn s.read()\nendfunc\n\
                    func main()\nlet item=S(1)\nprint(via(item),via[S](item),direct(item))\nendfunc";
-        let mir = lower(&analyze(&parse(src).unwrap()).unwrap());
-        let mut calls = 0;
-        for f in &mir.functions {
-            for b in &f.blocks {
-                if let Some(Terminator::Call { target, .. }) = &b.terminator {
-                    assert!(!matches!(target, CallTarget::Indirect(_)));
-                    if matches!(target, CallTarget::Direct(FunctionId(0))) {
-                        calls += 1;
-                        assert!(!f.blocks.iter().any(|b| matches!(
-                            b.terminator,
-                            Some(Terminator::Call {
-                                target: CallTarget::Runtime(Operation::CopyStruct),
-                                ..
-                            })
-                        )));
+        let generic = src
+            .replace(
+                "interface Reads\nfunc read() -> int",
+                "interface Reads[E]\nfunc read() -> E",
+            )
+            .replace("implements Reads\n", "implements Reads[int]\n")
+            .replace("via[T: Reads](s:T) -> int", "via[E, T: Reads[E]](s:T) -> E")
+            .replace("via[S](item)", "via[int,S](item)");
+        for src in [src, generic.as_str()] {
+            let mir = lower(&analyze(&parse(src).unwrap()).unwrap());
+            let mut calls = 0;
+            for f in &mir.functions {
+                for b in &f.blocks {
+                    if let Some(Terminator::Call { target, .. }) = &b.terminator {
+                        assert!(!matches!(target, CallTarget::Indirect(_)));
+                        if matches!(target, CallTarget::Direct(FunctionId(0))) {
+                            calls += 1;
+                            assert!(!f.blocks.iter().any(|b| matches!(
+                                b.terminator,
+                                Some(Terminator::Call {
+                                    target: CallTarget::Runtime(Operation::CopyStruct),
+                                    ..
+                                })
+                            )));
+                        }
                     }
                 }
             }
+            // `via(item)` and `via[S](item)` share one body; direct has the other call.
+            assert_eq!(calls, 2);
         }
-        // `via(item)` and `via[S](item)` share one body; direct has the other call.
-        assert_eq!(calls, 2);
     }
 
     #[test]
