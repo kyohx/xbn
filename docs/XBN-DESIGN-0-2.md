@@ -323,12 +323,32 @@ struct User implements Named
     endfunc
 endstruct
 
+struct Team implements Named
+    name: str
+
+    func label() -> str
+        return "team:" + self.name
+    endfunc
+endstruct
+
 func show_label[T: Named](value: T)
     print(value.label())
 endfunc
+
+func main()
+    show_label(User("Aya"))
+    show_label[Team](Team("XBN"))
+endfunc
 ```
 
-`show_label(User("Aya"))` と `show_label[User](User("Aya"))` は同じ具体化を呼び出し、どちらも `Aya` を表示する。複数の契約を実装する構造体は `implements A, B` と書く。契約を満たすのは非公開でないインスタンスメソッドに限る。メソッドに `pub` は付けない。
+`show_label(User("Aya"))` と `show_label[User](User("Aya"))` は同じ具体化を呼び出し、どちらも `Aya` を表示する。例の `main()` は型の推論と明示指定を使う。複数の契約を実装する構造体は `implements A, B` と書く。契約を満たすのは非公開でないインスタンスメソッドに限る。メソッドに `pub` は付けない。
+
+期待出力
+
+```text
+Aya
+team:XBN
+```
 
 他のモジュールに公開する契約は `pub interface` と宣言し、利用側は `import` と修飾名で参照する。型引数を持つ契約にも同じ公開範囲を適用する。公開する契約のシグネチャや型制約を通じて、別モジュールに非公開型を公開することはできない。契約名を変数や仮引数、戻り値の型にはできない。配列の要素型、Optional の中身、生成式にも使えない。値の型には具体型か型パラメータを使う。
 
@@ -351,10 +371,32 @@ endinterface
 ジェネリック関数や構造体の型パラメータには、`S: Sink[int]` や `S: Sink[T]` と書ける。制約付きの本体では、その制約が保証するメソッドを呼び出せる。別のジェネリック関数に型パラメータを渡すときも、呼び出し元の制約が型引数まで一致する契約を保証しなければならない。
 
 ```basic
+interface Sink[T]
+    func put(value: T)
+endinterface
+
+struct Counter implements Sink[int]
+    value: int
+
+    func put(n: int = 9)
+        self.value = n
+        print(self.value)
+    endfunc
+endstruct
+
 func put_one[T, S: Sink[T]](sink: S, value: T)
     sink.put(value)
 endfunc
+
+func main()
+    let counter = Counter(0)
+    put_one(counter, 7)
+    put_one[int, Counter](counter, 8)
+    print(counter.value)
+endfunc
 ```
+
+期待出力は `7`、`8`、`0`。値渡しのため、元の `counter` は更新されない。
 
 制約を通す呼び出しでは、契約側の引数の個数と型でメソッドを選び、指定された名前を契約側の同じ位置の仮引数名と照合する。たとえば実装が `put(n: int = 9)` でも、`Sink[int]` を通すなら `sink.put(value=7)` は通り、`sink.put(n=7)` と `sink.put()` は通らない。具体型から直接呼ぶときは実装側の名前と既定値を使える。
 
@@ -380,17 +422,23 @@ interface Closeable
 endinterface
 ```
 
-`Closeable` だけでは `with` を使えない。逆に、状態を問い合わせる必要のない管理対象は `ContextManager[T]` だけを実装できる。次の設計例では、利用者はファイルを操作し、閉じる処理は `LoggedFile` に任せる。
+`Closeable` だけでは `with` を使えない。逆に、状態を問い合わせる必要のない管理対象は `ContextManager[T]` だけを実装できる。次の設計例では、利用者はファイルを操作し、閉じる処理は `LoggedFile` に任せる。`LoggedFile.write()` も通常のメソッドとして使える。
 
 ```basic
 import files
 
 struct LoggedFile implements ContextManager[files.File], Closeable
     private handle: files.File
+    name: str
 
     init(path: str)
         self.handle = files.open(path, "wb")
+        self.name = path
     endinit
+
+    func write(data: bytes)
+        files.write(self.handle, data)
+    endfunc
 
     func enter() -> files.File
         return self.handle
@@ -402,6 +450,7 @@ struct LoggedFile implements ContextManager[files.File], Closeable
 
     func close()
         files.close(self.handle)
+        print(f"closed: {self.name}")
     endfunc
 
     func is_closed() -> bool
@@ -416,6 +465,13 @@ func main()
     endwith
     print(is_closed(log))  ' true
 endfunc
+```
+
+期待出力
+
+```text
+closed: log.txt
+true
 ```
 
 `with file = log` は次の順に実行する。
