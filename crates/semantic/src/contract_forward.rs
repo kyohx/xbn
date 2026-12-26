@@ -21,6 +21,24 @@ pub(super) fn check(
         .enumerate()
         .map(|(i, n)| (n.text.clone(), Type::Param(i)))
         .collect();
+    // Explicit initializers keep field defaults outside the function AST.
+    // Only earlier defaulted fields are in scope here, not init parameters.
+    if matches!(kind, project::FunctionKind::ExplicitConstructor)
+        && let Some(Type::Struct(owner)) = &f.result
+    {
+        let fields = world.field_declarations(owner);
+        let mut defaults = Analyzer::new(world, module, Type::Void);
+        defaults.type_arguments = a.type_arguments.clone();
+        defaults.member_owner = Some((owner.module, owner.item));
+        defaults.unavailable_fields = fields.iter().map(|f| f.name.text.clone()).collect();
+        for field in fields {
+            if let Some(expr) = &field.default {
+                scan_expr(&defaults, expr)?;
+                defaults.unavailable_fields.remove(&field.name.text);
+                defaults.declare_local(&field.name, field.ty.clone(), true)?;
+            }
+        }
+    }
     for p in &f.params {
         if let Some(e) = &p.default {
             scan_expr(&a, e)?;
@@ -65,7 +83,7 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 let ty = d
                     .annotation
                     .clone()
-                    .or_else(|| a.expression(&d.value, false, None).ok().map(|e| e.ty))
+                    .or_else(|| evidence_type(a, &d.value))
                     .unwrap_or(UNKNOWN);
                 a.declare_local(&d.name, ty, true)?;
             }
@@ -178,39 +196,24 @@ fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
             for v in &args.values {
                 scan(v)?;
             }
-            let base = match &target.kind {
-                ExprKind::Index { target, .. } => target.as_ref(),
-                _ => target,
-            };
-            let named = match &base.kind {
-                ExprKind::Name(n) if a.resolve(n)?.is_none() => Some((None, n)),
-                ExprKind::Member { target, name } => match &target.kind {
-                    ExprKind::Name(q)
-                        if a.resolve(q)?.is_none() && a.world.is_import(a.module, q) =>
-                    {
-                        Some((Some(q), name))
+            if let Some((q, n, explicit)) = named_target(a, target)? {
+                // A bound can occur inside any explicit argument, including an
+                // unbounded slot or a stdlib call. Do not resolve unrelated
+                // legacy template types before specialization.
+                if let Some(types) = explicit {
+                    for ty in types {
+                        check_nested_bounds(a, ty, e.span)?;
                     }
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some((q, n)) = named {
-                let explicit = match &target.kind {
-                    ExprKind::Index { type_args, .. } => type_args.as_deref(),
-                    _ => None,
-                };
+                }
                 if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
                     if a.world.contracts.bounds.contains_key(&(id.module, id.item))
                         && let Some(types) = explicit
                     {
-                        let supplied = types
-                            .iter()
-                            .map(|ty| {
-                                a.world
-                                    .type_argument(a.module, ty, &a.type_arguments, n.span)
-                            })
-                            .collect::<Result<_, _>>()?;
-                        a.world.bind_struct_arguments(id, n, Some(supplied))?;
+                        a.world.bind_struct_arguments(
+                            id,
+                            n,
+                            Some(resolve_args(a, types, e.span)?),
+                        )?;
                     }
                 } else if let Ok(group) = a.world.candidates(a.module, q, n) {
                     let mut valid = false;
@@ -274,6 +277,98 @@ fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+type NamedTarget<'s> = (Option<&'s Name>, &'s Name, Option<&'s [Type]>);
+
+fn named_target<'s>(
+    a: &Analyzer<'_, '_>,
+    e: &'s Expr,
+) -> Result<Option<NamedTarget<'s>>, Diagnostic> {
+    let (target, explicit) = match &e.kind {
+        ExprKind::Index {
+            target, type_args, ..
+        } if a.is_generic_target(target)? => (target.as_ref(), type_args.as_deref()),
+        _ => (e, None),
+    };
+    Ok(match &target.kind {
+        ExprKind::Name(n) if a.resolve(n)?.is_none() => Some((None, n, explicit)),
+        ExprKind::Member { target, name } => match &target.kind {
+            ExprKind::Name(q) if a.resolve(q)?.is_none() && a.world.is_import(a.module, q) => {
+                Some((Some(q), name, explicit))
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn resolve_args(a: &Analyzer<'_, '_>, types: &[Type], span: Span) -> Result<Vec<Type>, Diagnostic> {
+    types
+        .iter()
+        .map(|t| a.world.type_argument(a.module, t, &a.type_arguments, span))
+        .collect()
+}
+
+fn check_nested_bounds(a: &Analyzer<'_, '_>, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+    if let Type::Named { module, name, .. } = ty
+        && !(module.is_none() && a.type_arguments.contains_key(&name.text))
+        && let Some(Type::Struct(id)) = a.world.type_named(a.module, module.as_ref(), name)
+        && a.world.contracts.bounds.contains_key(&(id.module, id.item))
+    {
+        a.world
+            .type_argument(a.module, ty, &a.type_arguments, span)?;
+        return Ok(());
+    }
+    if let Type::Struct(_) = ty {
+        return a.world.contracts.check_type(ty, &[], span);
+    }
+    for child in type_walk::children(ty) {
+        check_nested_bounds(a, child, span)?;
+    }
+    Ok(())
+}
+
+// A constructor's result doesn't depend on the types of its arguments.
+// An ordinary function also has a known result if all arity-compatible
+// declarations return the same concrete type. This is evidence only: normal
+// type checking still checks every argument and evaluates every expression.
+fn evidence_type(a: &Analyzer<'_, '_>, e: &Expr) -> Option<Type> {
+    if let Ok(value) = a.expression(e, false, None) {
+        return Some(value.ty);
+    }
+    let ExprKind::Call { target, args } = &e.kind else {
+        return None;
+    };
+    let (q, n, explicit) = named_target(a, target).ok()??;
+    let supplied = explicit
+        .map(|ts| resolve_args(a, ts, e.span))
+        .transpose()
+        .ok()?;
+    if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
+        return a
+            .world
+            .bind_struct_arguments(id, n, supplied)
+            .ok()
+            .map(Type::Struct);
+    }
+    let mut group = a
+        .world
+        .candidates(a.module, q, n)
+        .ok()?
+        .filter(|f| {
+            (f.required..=f.ast.params.len()).contains(&args.values.len())
+                && explicit.is_none_or(|ts| ts.len() == f.ast.type_params.len())
+        })
+        .map(|f| {
+            let ty = f.result();
+            if let Some(ts) = &supplied {
+                return Some(generics::substitute(&ty, ts));
+            }
+            (!generics::has_param(&ty)).then_some(ty)
+        });
+    let first = group.next()??;
+    group.all(|v| v.as_ref() == Some(&first)).then_some(first)
+}
+
 /// The ordinary resolver still checks every argument when concrete types are
 /// available. Here only the source of the *bounded* slots matters. A legacy
 /// expression such as `n + 1` in a different argument need not type-check
@@ -311,10 +406,7 @@ fn prove_forwards(
             if !bound_occurs(&p.ty, bounds) {
                 continue;
             }
-            let ty = a
-                .expression(v, false, None)
-                .map(|e| e.ty)
-                .unwrap_or(UNKNOWN);
+            let ty = evidence_type(a, v).unwrap_or(UNKNOWN);
             // Branch/early-exit narrowing is rechecked in ordinary typing.
             // An Optional with a known payload does not obtain its payload's
             // contract here: this check only rules out free type parameters.
@@ -329,7 +421,15 @@ fn prove_forwards(
             .enumerate()
             .filter(|(i, _)| bounds[*i].is_some())
         {
-            proof[i] = slot.unwrap_or(UNKNOWN);
+            proof[i] = slot.filter(|ty| *ty != UNKNOWN).ok_or_else(|| {
+                Diagnostic::new(
+                    span,
+                    format!(
+                        "型引数 `{}` が要求するインターフェースを、この呼び出し元で保証できません",
+                        f.ast.type_params[i].text
+                    ),
+                )
+            })?;
         }
     }
     a.world.check_function_args(f, &proof, span)

@@ -76,3 +76,27 @@ func test_contracts()
         test.assert_equal(contracts.calls(), 5)
     endtry
 endfunc
+
+func choose[X: contracts.Fails](v: X, n: int) -> int
+    return 9
+endfunc
+
+func choose[X](v: X, n: float) -> int
+    return 4
+endfunc
+
+func choose_by_adds[T: contracts.Adds](v: T) -> int
+    return choose(v, 1)
+endfunc
+
+func choose_without_contract[T](v: T) -> int
+    return choose(v, 1)
+endfunc
+
+func test_forwarding_uses_the_callers_declared_contract()
+    let both = Meter(10, [0])
+    test.assert_equal(choose(both, 1), 9)
+    test.assert_equal(choose_by_adds(both), 4)
+    test.assert_equal(choose_by_adds(Flat(20)), 4)
+    test.assert_equal(choose_without_contract(both), 4)
+endfunc

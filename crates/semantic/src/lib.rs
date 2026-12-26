@@ -1599,7 +1599,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Ok(builtin);
                 }
             }
-            let functions: Vec<_> = self.world.candidates(self.module, module, name)?.collect();
+            let mut functions: Vec<_> = self.world.candidates(self.module, module, name)?.collect();
+            let has_bounded_overload = functions.len() > 1
+                && !self.type_arguments.is_empty()
+                && functions
+                    .iter()
+                    .any(|f| f.ast.constraints.iter().any(Option::is_some));
+            let site = (self.module.0, span.start);
+            if has_bounded_overload
+                && let Some(chosen) = self.world.checked_overloads.borrow().get(&site)
+            {
+                functions.retain(|f| f.source_key() == *chosen);
+            }
             let mut candidates = functions.iter().copied().filter(|function| {
                 (function.required..=function.ast.params.len()).contains(&args.len())
             });
@@ -1702,6 +1713,21 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             )?;
             let (function, inferred) = resolved.candidate;
             check_names(function)?;
+            // A concrete type may implement more contracts than the template
+            // promises. Keep its checked declaration; re-type the arguments.
+            if has_bounded_overload
+                && self
+                    .world
+                    .abstract_bounds
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|bounds| bounds.iter().any(Option::is_some))
+            {
+                self.world
+                    .checked_overloads
+                    .borrow_mut()
+                    .insert(site, function.source_key());
+            }
             let arguments = resolved.arguments.values;
             let result = generics::substitute(&function.result(), &inferred);
             generics::validate(&result, span)?;

@@ -135,3 +135,53 @@ fn forwarding_uses_only_bounded_slots_and_checks_defaults_and_deep_results() {
     );
     lower(DECLS, &optional, "print(typed(3,Log(1)))").unwrap();
 }
+
+#[test]
+fn explicit_initializer_field_defaults_require_the_owners_bound() {
+    let need = "func tag[T: Left]() -> int\nreturn 7\nendfunc\n";
+    for ctor in ["", "init()\nendinit\n"] {
+        let source = |bound: &str| {
+            format!("{need}struct Box[T{bound}]\ncount:int=tag[T]()\n{ctor}endstruct\n")
+        };
+        for main in ["", "print(Box[Log]().count)"] {
+            let err = lower(DECLS, &source(""), main).unwrap_err();
+            assert!(err.message.contains("Left"), "{err:?}");
+            lower(DECLS, &source(": Left"), main).unwrap();
+        }
+    }
+    // Defaults see earlier fields, not same-named init parameters.
+    let source = "func need[X:Left](v:X) -> int\nreturn v.write()\nendfunc\nstruct Box[T]\na:Log=Log(0)\nb:int=need(a)\ninit(a:T)\nendinit\nendstruct\n";
+    lower(DECLS, source, "print(Box[int](4).b)").unwrap();
+}
+
+#[test]
+fn every_explicit_type_argument_must_support_its_nested_bounds() {
+    let prefix =
+        "struct Box[T: Left]\nx:T\nendstruct\nfunc ignore[A,B:Left]() -> int\nreturn 4\nendfunc\n";
+    for ty in ["Box[T]", "Box[T][]", "dict[str,Box[T]]"] {
+        let source = |bound: &str| {
+            format!("{prefix}func f[T{bound}]() -> int\nreturn ignore[{ty},Log]()\nendfunc\n")
+        };
+        for main in ["", "print(f[Log]())"] {
+            let e = lower(DECLS, &source(""), main).unwrap_err();
+            assert!(e.message.contains("Left"), "{ty}: {e:?}");
+            lower(DECLS, &source(": Left"), main).unwrap();
+        }
+    }
+}
+
+#[test]
+fn symbolic_arguments_do_not_erase_known_constructor_or_factory_results() {
+    let prefix = "func read[T:Left](x:T) -> int\nreturn x.write()\nendfunc\nfunc factory(n:int)->Log\nreturn Log(n)\nendfunc\n";
+    for make in ["Log(n+1)", "factory(n+1)"] {
+        for call in [
+            format!("return read({make})"),
+            format!("let known={make}\nreturn read(known)"),
+            format!("return read[Log]({make})"),
+        ] {
+            let source = format!("{prefix}func run[X](n:X)->int\n{call}\nendfunc\n");
+            lower(DECLS, &source, "print(run(3))").unwrap();
+            assert!(lower(DECLS, &source, "print(run(false))").is_err());
+        }
+    }
+}

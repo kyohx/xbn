@@ -76,7 +76,7 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
     }
 }
 
-fn has_param(ty: &Type) -> bool {
+pub(super) fn has_param(ty: &Type) -> bool {
     matches!(ty, Type::Param(_)) || type_walk::children(ty).any(has_param)
 }
 
