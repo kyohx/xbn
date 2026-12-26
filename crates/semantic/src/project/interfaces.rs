@@ -109,6 +109,44 @@ impl<'a> World<'a> {
         Ok(id)
     }
 
+    /// Render nominal arguments in the caller's import namespace. Formatting
+    /// is diagnostic-only: normalized declaration IDs still decide equality.
+    pub(crate) fn describe_candidate(
+        &self,
+        caller: ModuleId,
+        contract: &types::Contract,
+    ) -> String {
+        fn qualify(world: &World<'_>, caller: ModuleId, ty: &Type) -> Type {
+            let mut copy = type_walk::map_children(ty, |t| {
+                Ok::<_, std::convert::Infallible>(qualify(world, caller, t))
+            })
+            .unwrap();
+            if let Type::Struct(n) | Type::Enum(n) = &mut copy
+                && n.module != caller.0
+            {
+                let qualifier = world.modules[caller.0]
+                    .imports
+                    .iter()
+                    .filter(|(_, id)| id.0 == n.module)
+                    .map(|(alias, _)| alias)
+                    .min();
+                n.name = match qualifier {
+                    Some(alias) => format!("{alias}.{}", n.name),
+                    None => format!("module#{}.{}", n.module, n.name),
+                };
+            }
+            copy
+        }
+        self.contracts.describe(&types::Contract {
+            decl: contract.decl,
+            arguments: contract
+                .arguments
+                .iter()
+                .map(|t| qualify(self, caller, t))
+                .collect(),
+        })
+    }
+
     pub(super) fn lower_contract_wrapper(
         &self,
         w: &generics::ContractWrapper,

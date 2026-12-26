@@ -164,10 +164,10 @@ pub(super) fn complete_call_contract_inference(
                 }
             }
         }
-        return complete_contract_inference(a.world, f, slots, span);
+        return complete_contract_inference(a, f, slots, span);
     }
     let before = abstract_call.then(|| slots.clone());
-    complete_contract_inference(a.world, f, slots, span)?;
+    complete_contract_inference(a, f, slots, span)?;
     if let Some(before) = before {
         let fixed: Vec<_> = before
             .iter()
@@ -188,11 +188,12 @@ pub(super) fn complete_call_contract_inference(
 /// Constraints may refer to the same unknown parameter; solve them together
 /// before deciding whether a candidate is unique.
 pub(super) fn complete_contract_inference(
-    world: &World<'_>,
+    a: &Analyzer<'_, '_>,
     f: &project::DeclaredFunction<'_>,
     slots: &mut Vec<Option<Type>>,
     span: Span,
 ) -> Result<(), Diagnostic> {
+    let world = a.world;
     let Some((owner, bounds)) = function_bounds(world, f) else {
         return Ok(());
     };
@@ -216,15 +217,20 @@ pub(super) fn complete_contract_inference(
         bounds: &'a [Option<types::Contract>],
         owner: types::DeclId,
         span: Span,
-        solutions: Vec<(Vec<Option<Type>>, Vec<String>)>,
+        solutions: Vec<(Vec<Option<Type>>, Vec<&'a types::Contract>)>,
         error: Option<Diagnostic>,
         work: usize,
-        pending: Vec<(Vec<Option<Type>>, Vec<bool>, Vec<String>)>,
+        pending: Vec<(Vec<Option<Type>>, Vec<bool>, Vec<&'a types::Contract>)>,
     }
-    impl Search<'_> {
-        fn visit(&mut self, slots: Vec<Option<Type>>, mut done: Vec<bool>, trace: Vec<String>) {
+    impl<'a> Search<'a> {
+        fn visit(
+            &mut self,
+            slots: Vec<Option<Type>>,
+            mut done: Vec<bool>,
+            trace: Vec<&'a types::Contract>,
+        ) {
             // Identical inferred type tuples are the same specialization.
-            let mut best: Option<(usize, Vec<(Vec<Option<Type>>, String)>)> = None;
+            let mut best: Option<(usize, Vec<(Vec<Option<Type>>, &'a types::Contract)>)> = None;
             for (i, bound) in self.bounds.iter().enumerate() {
                 let Some(bound) = bound.as_ref().filter(|_| !done[i]) else {
                     continue;
@@ -255,7 +261,7 @@ pub(super) fn complete_contract_inference(
                     }
                     let mut inferred = slots.clone();
                     if match_contract(bound, candidate, &mut inferred) {
-                        alternatives.push((inferred, self.contracts.describe(candidate)));
+                        alternatives.push((inferred, candidate));
                     }
                 }
                 if alternatives.is_empty() {
@@ -351,14 +357,23 @@ pub(super) fn complete_contract_inference(
         [] => Err(search
             .error
             .unwrap_or_else(|| Diagnostic::new(span, "型引数を推論できません".into()))),
-        [(_, a), (_, b), ..] => Err(Diagnostic::new(
-            span,
-            format!(
-                "契約の型引数の推論が曖昧です: {} / {}。型引数を明示してください",
-                a.join(", "),
-                b.join(", ")
-            ),
-        )),
+        [(_, left), (_, right), ..] => {
+            let trace = |items: &[&types::Contract]| {
+                items
+                    .iter()
+                    .map(|c| world.describe_candidate(a.module, c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            Err(Diagnostic::new(
+                span,
+                format!(
+                    "契約の型引数の推論が曖昧です: {} / {}。型引数を明示してください",
+                    trace(left),
+                    trace(right)
+                ),
+            ))
+        }
     }
 }
 

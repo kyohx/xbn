@@ -190,3 +190,127 @@ fn wide_contract_inference_has_a_bounded_search_and_an_explicit_escape() {
     let explicit = vec!["int,Counter"; count].join(",");
     lower("", &funcs, &format!("wide[{explicit}]({actual})")).unwrap();
 }
+
+const PUT: &str = "func put[T,S:Sink[T]](s:S, value:T)\ns.put(value)\nendfunc";
+
+#[test]
+fn conversions_in_unconstrained_callers_prove_their_result_not_their_operand() {
+    let dual = "Dual(0)";
+    for (expr, arg, receiver) in [
+        ("int(v)", "\"7\"", dual),
+        ("str(v)", "7", dual),
+        ("int(float(v))", "\"7\"", dual),
+        ("byte(v)", "7", "ByteSink()"),
+        ("bool(v)", "1", "BoolSink()"),
+        ("float(v)", "1", "FloatSink()"),
+    ] {
+        let decls = [
+            ("ByteSink", "byte"),
+            ("BoolSink", "bool"),
+            ("FloatSink", "float"),
+        ]
+        .iter()
+        .map(|(name, ty)| {
+            format!("struct {name} implements Sink[{ty}]\nfunc put(v:{ty})\nendfunc\nendstruct")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+        let f = format!("{PUT}\nfunc send[V](v:V)\nput({receiver},{expr})\nendfunc");
+        lower(&decls, &f, &format!("send({arg})")).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    let checked = |expr: &str, decls: &str, main: &str| {
+        lower(
+            decls,
+            &format!("{PUT}\nfunc send[V](v:V)\nput(Counter(0),{expr})\nendfunc"),
+            main,
+        )
+    };
+    assert!(checked("v", "", "").is_err()); // The template itself has no guarantee.
+    assert!(checked("str(v)", "", "").is_err());
+    assert!(checked("int(v)", "", "send(Counter(0))").is_err()); // Verify on specialization.
+    // A function-valued local has its own result, not that of the builtin.
+    let f = format!(
+        "{PUT}\nfunc show(v:int)->str\nreturn str(v)\nendfunc\nfunc send[V](v:V)\nlet convert=show\nput(Counter(0),convert(v))\nendfunc"
+    );
+    let e = lower("", &f, "").unwrap_err();
+    assert!(e.message.contains("Sink[str]"), "{e:?}");
+    // Source names of scalar conversions are reserved, so rebinding is a syntax error.
+    let e = lower("", "", "let int=1").unwrap_err();
+    assert!(e.message.contains("名前"), "{e:?}");
+}
+
+#[test]
+fn optional_forwarding_uses_only_facts_on_reachable_paths() {
+    let check = |code: &str, arg: &str| {
+        lower(
+            "",
+            &format!("{PUT}\nfunc send[V](n:int?,v:V)\n{code}\nendfunc"),
+            arg,
+        )
+    };
+    let call = "put(Counter(0),n)";
+    for body in [
+        format!("if n != null then\n{call}\nendif"),
+        format!("if n == null then\nreturn\nendif\n{call}"),
+        format!("if n == null then\nfor i=1 to 1\nreturn\nnext\nendif\n{call}"),
+        format!("if n == null then\nswitch 1\ncase 1\nreturn\nendswitch\nendif\n{call}"),
+        format!("if n == null then\ntry\nreturn\nfinally\nprint(0)\nendtry\nendif\n{call}"),
+        format!("if n == null then\nwhile true\nreturn\nendwhile\nendif\n{call}"),
+        format!("while n != null\n{call}\nbreak\nendwhile"),
+        "let other:int?=1\nput(Counter(0),other)".into(),
+        "let other:int?=int(v)\nput(Counter(0),other)".into(),
+    ] {
+        check(&body, "send(7,3)\nsend(null,3)").unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    }
+    for body in [
+        call.into(),
+        format!("if n != null then\nn=null\n{call}\nendif"),
+        format!("if n == null then\nfor i=2 to 1\nreturn\nnext\nendif\n{call}"),
+        format!("if n == null then\nswitch 2\ncase 1\nreturn\nendswitch\nendif\n{call}"),
+        format!("if n == null then\nwhile true\nbreak\nendwhile\nendif\n{call}"),
+        format!("if n != null then\nlet n:int?=null\n{call}\nendif"),
+    ] {
+        let e = check(&body, "").unwrap_err();
+        assert!(e.message.contains("Sink[int?]"), "{body}: {e:?}");
+    }
+    let decl = "struct Nullable implements Sink[int?]\nfunc put(n:int?)\nendfunc\nendstruct";
+    lower(
+        decl,
+        &format!("{PUT}\nfunc send[V](n:int?,v:V)\nput(Nullable(),n)\nendfunc"),
+        "send(null,0)",
+    )
+    .unwrap();
+}
+
+#[test]
+fn ambiguous_nominal_type_arguments_are_distinguishable_in_the_diagnostic() {
+    use crate::{Module, ModuleId, analyze_project};
+    let check = |call: &str| {
+        let main = xb_syntax::parse(&format!("import .left\nimport .right\ninterface Marker[T]\nendinterface\nstruct Both implements Marker[left.Item], Marker[right.Item]\nendstruct\nfunc choose[T,S:Marker[T]](s:S)\nendfunc\nfunc main()\n{call}\nendfunc")).unwrap();
+        let item = xb_syntax::parse("pub struct Item\nvalue:int\nendstruct").unwrap();
+        analyze_project(
+            &[
+                Module {
+                    program: &main,
+                    imports: [("left".into(), ModuleId(1)), ("right".into(), ModuleId(2))].into(),
+                },
+                Module {
+                    program: &item,
+                    imports: Default::default(),
+                },
+                Module {
+                    program: &item,
+                    imports: Default::default(),
+                },
+            ],
+            &[ModuleId(1), ModuleId(2), ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    let e = check("choose(Both())").unwrap_err();
+    assert!(
+        e.message.contains("Marker[left.Item]") && e.message.contains("Marker[right.Item]"),
+        "{e:?}"
+    );
+    check("choose[left.Item,Both](Both())\nchoose[right.Item,Both](Both())").unwrap();
+}

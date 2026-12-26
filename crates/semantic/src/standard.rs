@@ -35,6 +35,18 @@ pub(super) fn public_type(ty: PublicType) -> Type {
     }
 }
 
+/// Scalar conversion result does not depend on its operand type.
+pub(super) fn conversion_type(name: &str) -> Option<Type> {
+    Some(match name {
+        "int" => Type::Int,
+        "str" => Type::String,
+        "float" => Type::Float,
+        "bool" => Type::Bool,
+        "byte" => Type::Byte,
+        _ => return None,
+    })
+}
+
 impl Analyzer<'_, '_> {
     pub(super) fn standard_call(
         &self,
