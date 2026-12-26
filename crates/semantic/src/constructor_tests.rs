@@ -261,7 +261,10 @@ fn self_cannot_escape_even_after_initialization_and_nested_fields_require_a_valu
 #[test]
 fn exit_signal_is_not_a_catch_but_an_invalid_code_is() {
     let input = |body| format!("import system\n{}", program("n:int", "code:int", body, ""));
+    fails(&input("system.exit(0, now=1)"), "必要な型は `bool`");
     for body in [
+        "try\nsystem.exit(0, now=true)\nfinally\nprint(self.n)\nendtry",
+        "try\nsystem.exit(code, true)\ncatch e:ValueError\nself.n=1\nendtry",
         "try\nsystem.exit(0)\ncatch e:ValueError\nprint(self.n)\nendtry",
         "try\nsystem.exit(255)\ncatch e:Error\nprint(self.n)\nendtry",
         "try\nsystem.exit(code)\ncatch e:ValueError\nself.n=1\nendtry",
@@ -270,6 +273,10 @@ fn exit_signal_is_not_a_catch_but_an_invalid_code_is() {
         check(&input(body)).unwrap_or_else(|err| panic!("{body}: {err:?}"));
     }
     for body in [
+        "try\nsystem.exit(256, true)\ncatch e:ValueError\nprint(self.n)\nendtry",
+        "try\nsystem.exit(code, true)\ncatch e:ValueError\nreturn\nendtry",
+        "try\nsystem.exit(0, false)\nfinally\nprint(self.n)\nendtry",
+        "try\nsystem.exit(0, code == 0)\nfinally\nprint(self.n)\nendtry",
         "try\nsystem.exit(256)\ncatch e:ValueError\nprint(self.n)\nendtry",
         "try\nsystem.exit(code)\ncatch e:ValueError\nreturn\nendtry",
         "try\nsystem.exit(0)\nfinally\nprint(self.n)\nendtry",

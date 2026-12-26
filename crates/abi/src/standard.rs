@@ -354,6 +354,7 @@ functions! {
     Gc.collect() -> Int => GcCollect;
     Gc.pending() -> Bool => GcPending;
     System.exit(code: Int) -> Void => SystemExit;
+    System.exit(code: Int, now: Bool) -> Void => SystemExit;
     System.os() -> String => SystemOs;
     System.monotonic_ns() -> Int => SystemMonotonic;
     System.run(program: String, args: Strings) -> Public(ProcessResult) => SystemRun;

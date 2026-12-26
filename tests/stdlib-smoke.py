@@ -139,7 +139,28 @@ def windows_native(xbn, work):
         raise AssertionError(f"Unexpected test summary: {summary!r}")
 
 
+def system_exit(xbn):
+    source = FIXTURES / "m8/exit-now.xbn"
+    cmd = [xbn, "run", source, "--"]
+    cleanup = b"inner\nouter true\n"
+    caught = b"inner\ncaught\nouter true\ncontinued\n"
+    for mode in ("named", "positional"):
+        run([*cmd, mode, "12", source], status=12)
+    for code in (0, 12, 255):
+        for mode, output in (("omitted", b"code\n" + cleanup),
+                             ("normal", b"code\nnow\n" + cleanup),
+                             ("immediate", b"code\nnow\n")):
+            run([*cmd, mode, code, source], status=code, stdout=output)
+    for code in (-1, 256):
+        for mode in ("normal", "immediate"):
+            run([*cmd, mode, code, source], stdout=b"code\nnow\n" + caught)
+    for mode, code, output in (("cancel", 12, b"code\nnow\n"), ("throw", 12, b"code\nnow\n"),
+                               ("immediate", "invalid", b"code\n")):
+        run([*cmd, mode, code, source], stdout=output + caught)
+
+
 def standard_library(xbn, work, http, tls, wrong_host):
+    system_exit(xbn)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
     for data in [b"\r\nhello\r\nfinal", b"\nhello\nfinal"]:
         fixture(xbn, STDLIB / "console.xbn", stdin=data, stdout=b"prompt>\nhello\nfinal\nnull\nEOF\n")

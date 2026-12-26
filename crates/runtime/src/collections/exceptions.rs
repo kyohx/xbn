@@ -44,8 +44,33 @@ pub(super) fn exception_value(kind: ExceptionKind, message: String) -> Word {
     }))
 }
 
-pub(super) unsafe fn request_exit(code: Word, slot: *mut Word) -> Result<Word, i32> {
+fn exit_immediately(code: u8) -> ! {
+    unsafe extern "C" {
+        fn _Exit(status: std::ffi::c_int) -> !;
+    }
+
+    #[cfg(windows)]
+    {
+        // The desktop CRT may call ExitProcess, which can run DLL/FLS callbacks.
+        // Terminating our own process bypasses them and does not return on success.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        }
+        // SAFETY: the current-process pseudo-handle is always valid.
+        unsafe { TerminateProcess(GetCurrentProcess(), u32::from(code)) };
+    }
+    // C99 immediate termination; also preserve the status if the Windows call fails.
+    // SAFETY: _Exit accepts any C int and does not return.
+    unsafe { _Exit(i32::from(code)) }
+}
+
+pub(super) unsafe fn request_exit(code: Word, now: bool, slot: *mut Word) -> Result<Word, i32> {
     let code = u8::try_from(code).map_err(|_| VALUE_ERROR)?;
+    if now {
+        exit_immediately(code);
+    }
     unsafe { pending(slot, Handle::new(Object::Exit(code))) };
     Err(EXIT_SIGNAL)
 }
