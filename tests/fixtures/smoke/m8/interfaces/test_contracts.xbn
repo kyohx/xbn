@@ -1,0 +1,102 @@
+import test
+import .contracts
+
+struct Meter implements contracts.Adds, contracts.Fails
+    total: int
+    history: int[]
+
+    func add(n: int, factor: int = 9) -> int
+        self.total += n * factor
+        append(self.history, self.total)
+        contracts.mark(4)
+        return self.total
+    endfunc
+
+    func add_before_failure(ignored: int)
+        contracts.mark(6)
+    endfunc
+endstruct
+
+struct Box[T: contracts.Adds]
+    item: T
+
+    func add_one() -> int
+        return self.item.add(1)
+    endfunc
+endstruct
+
+struct Flat implements contracts.Adds
+    base: int
+
+    func add(value: int, scale: int) -> int
+        return self.base + value + scale
+    endfunc
+endstruct
+
+func forward[T: contracts.Adds](items: T[]) -> int
+    return contracts.apply[T](items)
+endfunc
+
+func change_copy[T: contracts.Adds](value: T)
+    value.add(2)
+endfunc
+
+func fails[T: contracts.Fails](item: T)
+    item.add_before_failure()
+endfunc
+
+func test_contracts()
+    let meter = Meter(10, [0])
+    let items = [meter]
+    contracts.reset()
+    test.assert_equal(forward(items), 16)
+    test.assert_equal(contracts.calls(), 1234)
+    test.assert_equal(items[0].total, 16)
+    test.assert_equal(meter.total, 10)
+    test.assert_equal(meter.history[1], 16)
+
+    test.assert_equal(meter.add(n=2), 28)
+    change_copy(meter)
+    test.assert_equal(meter.total, 28)
+    test.assert_equal(meter.history[3], 34)
+
+    let box = Box[Meter](meter)
+    test.assert_equal(box.add_one(), 30)
+    test.assert_equal(box.item.total, 30)
+    test.assert_equal(meter.total, 28)
+    let other = [Flat(20)]
+    test.assert_equal(contracts.apply[Flat](other), 25)
+    test.assert_equal(forward(other), 25)
+
+    contracts.reset()
+    try
+        fails(meter)
+        test.assert(false)
+    catch error: ValueError
+        test.assert_equal(contracts.calls(), 5)
+    endtry
+endfunc
+
+func choose[X: contracts.Fails](v: X, n: int) -> int
+    return 9
+endfunc
+
+func choose[X](v: X, n: float) -> int
+    return 4
+endfunc
+
+func choose_by_adds[T: contracts.Adds](v: T) -> int
+    return choose(v, 1)
+endfunc
+
+func choose_without_contract[T](v: T) -> int
+    return choose(v, 1)
+endfunc
+
+func test_forwarding_uses_the_callers_declared_contract()
+    let both = Meter(10, [0])
+    test.assert_equal(choose(both, 1), 9)
+    test.assert_equal(choose_by_adds(both), 4)
+    test.assert_equal(choose_by_adds(Flat(20)), 4)
+    test.assert_equal(choose_without_contract(both), 4)
+endfunc

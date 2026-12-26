@@ -94,9 +94,16 @@ pub enum Item {
         public: bool,
         ty: Type,
     },
+    Interface {
+        name: Name,
+        public: bool,
+        methods: Vec<Function>,
+    },
     Struct {
         name: Name,
         type_params: Vec<Name>,
+        constraints: Vec<Option<Name>>,
+        implements: Vec<Name>,
         public: bool,
         fields: Vec<Parameter>,
         methods: Vec<Function>,
@@ -134,6 +141,8 @@ pub struct Function {
     pub property: bool,
     pub name: Name,
     pub type_params: Vec<Name>,
+    /// Empty when unconstrained, otherwise one optional contract per type parameter.
+    pub constraints: Vec<Option<Name>>,
     pub public: bool,
     pub params: Vec<Parameter>,
     pub result: Option<Type>,

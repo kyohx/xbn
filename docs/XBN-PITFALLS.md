@@ -126,4 +126,19 @@ endfunc
 
 [計測値のサンプル](../examples/readings.xbn)では、`Reading[T]` が最新の値を1つ保持します。`Reading[int]` の `update(21)` は整数を保存します。`update("21")` はコンパイルエラーです。文字列を保存するには `Reading[str]` を使います。
 
+## 同じメソッドを持っていても、同じ契約を実装したことにはならない
+
+[ラベルの印字](../examples/shipping-labels.xbn)では、`print_label` は `Labeled` を実装した商品と荷物を受け取ります。
+
+```sh
+xbn run examples/shipping-labels.xbn
+```
+
+```text
+商品: 本
+宛先: 東京
+```
+
+試しに `struct Parcel implements Labeled` を `struct Parcel` に変えてください。`label()` は残っていますが、`print_label(Parcel("東京"))` はコンパイルエラーになります。`implements Labeled` を戻すと、商品と荷物に同じ印字処理を使えます。
+
 構文や型の詳細は [言語仕様](XBN-LANGUAGE-SPEC.md)を参照してください。

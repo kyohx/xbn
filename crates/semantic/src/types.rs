@@ -4,13 +4,29 @@ use xb_syntax::{Item, Nominal};
 
 use super::*;
 
-pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDiagnostic> {
+#[path = "interfaces_resolve.rs"]
+mod interfaces;
+pub(super) use interfaces::{DeclId, InterfaceContracts};
+
+type Bounds<'a> = &'a [Option<DeclId>];
+
+#[derive(Clone, Copy, Default)]
+struct Scope<'a> {
+    params: &'a [Name],
+    bounds: Bounds<'a>,
+}
+
+pub(super) fn resolve(
+    modules: &[Module<'_>],
+) -> Result<(Vec<Program>, InterfaceContracts), ProjectDiagnostic> {
     let mut names = Vec::with_capacity(modules.len());
     for (index, module) in modules.iter().enumerate() {
         let mut namespace = HashMap::new();
         for (item, decl) in module.program.items.iter().enumerate() {
-            if let Item::Alias { name, .. } | Item::Struct { name, .. } | Item::Enum { name, .. } =
-                decl
+            if let Item::Alias { name, .. }
+            | Item::Struct { name, .. }
+            | Item::Enum { name, .. }
+            | Item::Interface { name, .. } = decl
                 && namespace.insert(name.text.as_str(), item).is_some()
             {
                 return Err(ProjectDiagnostic {
@@ -24,7 +40,12 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
         }
         names.push(namespace);
     }
-    let resolver = Resolver { modules, names };
+    let mut resolver = Resolver {
+        modules,
+        names,
+        contracts: InterfaceContracts::default(),
+    };
+    resolver.contracts = interfaces::collect(&resolver)?;
     let mut programs = Vec::with_capacity(modules.len());
     for (index, module) in modules.iter().enumerate() {
         let mut program = module.program.clone();
@@ -32,10 +53,15 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
             module: ModuleId(index),
             diagnostic,
         };
-        for item in &mut program.items {
+        for (item_index, item) in program.items.iter_mut().enumerate() {
+            let bounds = resolver
+                .contracts
+                .bounds
+                .get(&(index, item_index))
+                .map_or(&[][..], |b| b.as_slice());
             match item {
                 Item::Alias { ty, .. } => resolver
-                    .ty(index, ty, &[], &mut Vec::new())
+                    .ty(index, ty, Scope::default(), &mut Vec::new())
                     .map_err(check)?,
                 Item::Struct {
                     fields,
@@ -45,6 +71,10 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                     ..
                 } => {
                     check_params(type_params).map_err(check)?;
+                    let scope = Scope {
+                        params: type_params,
+                        bounds,
+                    };
                     let mut seen = HashSet::new();
                     let mut has_default = false;
                     for field in fields {
@@ -64,12 +94,14 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                             )));
                         }
                         resolver
-                            .ty(index, &mut field.ty, type_params, &mut Vec::new())
+                            .ty(index, &mut field.ty, scope, &mut Vec::new())
                             .map_err(check)?;
                     }
                     if let Some(c) = constructor {
                         c.body.type_params.clone_from(type_params);
-                        resolver.function(index, &mut c.body).map_err(check)?;
+                        resolver
+                            .function(index, &mut c.body, bounds)
+                            .map_err(check)?;
                     }
                     // Ordinary methods may share a name; fields and properties never do.
                     let mut ordinary = HashSet::new();
@@ -113,13 +145,24 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                     for method in methods {
                         // Members inherit the owner parameters, never a separate parameter list.
                         method.type_params.clone_from(type_params);
-                        resolver.function(index, method).map_err(check)?;
+                        resolver.function(index, method, bounds).map_err(check)?;
                     }
                 }
                 Item::Function(function) => {
-                    resolver.function(index, function).map_err(check)?;
+                    resolver.function(index, function, bounds).map_err(check)?;
                 }
-                Item::Declaration(decl) => resolver.declaration(index, decl, &[]).map_err(check)?,
+                Item::Interface {
+                    public, methods, ..
+                } => {
+                    for method in methods.iter_mut() {
+                        // Only the contract module is in scope, not the implementing type.
+                        resolver.function(index, method, &[]).map_err(check)?;
+                        interfaces::check_signature(&resolver, method, *public).map_err(check)?;
+                    }
+                }
+                Item::Declaration(decl) => resolver
+                    .declaration(index, decl, Scope::default())
+                    .map_err(check)?,
                 _ => {}
             }
         }
@@ -145,7 +188,8 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
             }
         }
     }
-    Ok(programs)
+    interfaces::check_implementations(&programs, &mut resolver.contracts)?;
+    Ok((programs, resolver.contracts))
 }
 
 fn check_layout(
@@ -187,23 +231,28 @@ fn enum_type_arguments(name: &Name) -> Diagnostic {
 struct Resolver<'a, 'b> {
     modules: &'a [Module<'b>],
     names: Vec<HashMap<&'b str, usize>>,
+    contracts: InterfaceContracts,
 }
 
 impl Resolver<'_, '_> {
-    fn function(&self, index: usize, function: &mut xb_syntax::Function) -> Result<(), Diagnostic> {
+    fn function(
+        &self,
+        index: usize,
+        function: &mut xb_syntax::Function,
+        bounds: Bounds<'_>,
+    ) -> Result<(), Diagnostic> {
         check_params(&function.type_params)?;
+        let scope = Scope {
+            params: &function.type_params,
+            bounds,
+        };
         for parameter in &mut function.params {
-            self.ty(
-                index,
-                &mut parameter.ty,
-                &function.type_params,
-                &mut Vec::new(),
-            )?;
+            self.ty(index, &mut parameter.ty, scope, &mut Vec::new())?;
         }
         if let Some(ty) = &mut function.result {
-            self.ty(index, ty, &function.type_params, &mut Vec::new())?;
+            self.ty(index, ty, scope, &mut Vec::new())?;
         }
-        self.body(index, &mut function.statements, &function.type_params)?;
+        self.body(index, &mut function.statements, scope)?;
         Ok(())
     }
 
@@ -211,7 +260,7 @@ impl Resolver<'_, '_> {
         &self,
         caller: usize,
         ty: &mut Type,
-        params: &[Name],
+        scope: Scope<'_>,
         active: &mut Vec<(usize, usize)>,
     ) -> Result<(), Diagnostic> {
         match ty {
@@ -221,7 +270,10 @@ impl Resolver<'_, '_> {
                 arguments,
             } => {
                 if module.is_none()
-                    && let Some(index) = params.iter().position(|param| param.text == name.text)
+                    && let Some(index) = scope
+                        .params
+                        .iter()
+                        .position(|param| param.text == name.text)
                 {
                     if !arguments.is_empty() {
                         return Err(concrete_type_arguments(name));
@@ -230,7 +282,7 @@ impl Resolver<'_, '_> {
                     return Ok(());
                 }
                 for arg in arguments.iter_mut() {
-                    self.ty(caller, arg, params, active)?;
+                    self.ty(caller, arg, scope, active)?;
                 }
                 if module.is_none()
                     && arguments.is_empty()
@@ -284,6 +336,12 @@ impl Resolver<'_, '_> {
                                 "構造体の型引数の個数が不正です".into(),
                             ));
                         }
+                        self.contracts.check_arguments(
+                            (index, item),
+                            &id.arguments,
+                            scope.bounds,
+                            name.span,
+                        )?;
                         Type::Struct(id)
                     }
                     Item::Enum { public, .. } if module.is_none() || *public => {
@@ -291,6 +349,9 @@ impl Resolver<'_, '_> {
                             return Err(enum_type_arguments(name));
                         }
                         Type::Enum(id)
+                    }
+                    Item::Interface { public, .. } if module.is_none() || *public => {
+                        return Err(interfaces::value_type(name));
                     }
                     Item::Alias { public, ty, .. } if module.is_none() || *public => {
                         if !id.arguments.is_empty() {
@@ -305,12 +366,14 @@ impl Resolver<'_, '_> {
                         active.push((index, item));
                         let mut ty = ty.clone();
                         // A foreign alias is also checked in its own file. Keep this diagnostic's span local.
-                        self.ty(index, &mut ty, &[], active).map_err(|mut error| {
-                            if caller != index {
-                                error.span = name.span;
-                            }
-                            error
-                        })?;
+                        self.ty(index, &mut ty, Scope::default(), active).map_err(
+                            |mut error| {
+                                if caller != index {
+                                    error.span = name.span;
+                                }
+                                error
+                            },
+                        )?;
                         active.pop();
                         ty
                     }
@@ -323,18 +386,18 @@ impl Resolver<'_, '_> {
             | Type::Array(element, _)
             | Type::Stream(element)
             | Type::Set(element) => {
-                self.ty(caller, element, params, active)?;
+                self.ty(caller, element, scope, active)?;
             }
             Type::Dict(key, value) => {
-                self.ty(caller, key, params, active)?;
-                self.ty(caller, value, params, active)?;
+                self.ty(caller, key, scope, active)?;
+                self.ty(caller, value, scope, active)?;
             }
             Type::Function(args, result) => {
                 for arg in args {
-                    self.ty(caller, arg, params, active)?;
+                    self.ty(caller, arg, scope, active)?;
                 }
                 if let Some(result) = result {
-                    self.ty(caller, result, params, active)?;
+                    self.ty(caller, result, scope, active)?;
                 }
             }
             _ => {}
@@ -346,10 +409,10 @@ impl Resolver<'_, '_> {
         &self,
         module: usize,
         decl: &mut Declaration,
-        params: &[Name],
+        scope: Scope<'_>,
     ) -> Result<(), Diagnostic> {
         if let Some(ty) = &mut decl.annotation {
-            self.ty(module, ty, params, &mut Vec::new())
+            self.ty(module, ty, scope, &mut Vec::new())
                 .map_err(|mut err| {
                     if err.span.start == err.span.end {
                         err.span = decl.name.span;
@@ -360,12 +423,12 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
-    fn body(&self, module: usize, body: &mut [Stmt], params: &[Name]) -> Result<(), Diagnostic> {
+    fn body(&self, module: usize, body: &mut [Stmt], scope: Scope<'_>) -> Result<(), Diagnostic> {
         walk::statements_mut(
             &mut BodyResolver {
                 resolver: self,
                 module,
-                params,
+                scope,
             },
             body,
         )
@@ -375,7 +438,7 @@ impl Resolver<'_, '_> {
 struct BodyResolver<'a, 'b, 'c> {
     resolver: &'a Resolver<'b, 'c>,
     module: usize,
-    params: &'a [Name],
+    scope: Scope<'a>,
 }
 
 impl walk::VisitMut for BodyResolver<'_, '_, '_> {
@@ -383,7 +446,7 @@ impl walk::VisitMut for BodyResolver<'_, '_, '_> {
 
     fn statement(&mut self, stmt: &mut Stmt) -> Result<(), Diagnostic> {
         if let StmtKind::Declare(decl) = &mut stmt.kind {
-            self.resolver.declaration(self.module, decl, self.params)?;
+            self.resolver.declaration(self.module, decl, self.scope)?;
         }
         walk::statement_mut(self, stmt)
     }
@@ -391,7 +454,7 @@ impl walk::VisitMut for BodyResolver<'_, '_, '_> {
     fn catch(&mut self, catch: &mut xb_syntax::Catch) -> Result<(), Diagnostic> {
         if let Some(ty) = &mut catch.ty {
             self.resolver
-                .ty(self.module, ty, self.params, &mut Vec::new())?;
+                .ty(self.module, ty, self.scope, &mut Vec::new())?;
         }
         walk::statements_mut(self, &mut catch.body)
     }

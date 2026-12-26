@@ -56,6 +56,7 @@ struct Formatter {
     previous: Option<Kind>,
     previous_prefix: bool,
     method_prefix: bool,
+    in_interface: bool,
     argument_start: bool,
     after_argument_equal: bool,
     after_comment: bool,
@@ -81,7 +82,15 @@ impl Formatter {
         let method_prefix = kind == Kind::Ident
             && ((self.statement_start && matches!(text, "property" | "private"))
                 || (self.method_prefix && text == "property"));
+        let opens_interface = kind == Kind::Ident
+            && text == "interface"
+            && self.block_depth == 0
+            && (self.statement_start || self.previous == Some(Kind::Pub));
         if self.statement_start && !comment {
+            if self.in_interface && kind == Kind::Ident && text == "endinterface" {
+                self.block_depth -= 1;
+                self.in_interface = false;
+            }
             if constructor == Some(false) {
                 self.block_depth -= 1;
             }
@@ -133,6 +142,10 @@ impl Formatter {
             return;
         }
 
+        if opens_interface {
+            self.in_interface = true;
+            self.block_depth += 1;
+        }
         if (self.previous == Some(Kind::Pub)
             && matches!(kind, Kind::Func | Kind::Struct | Kind::Enum))
             || (kind == Kind::Func && self.previous == Some(Kind::Ident) && self.method_prefix)
@@ -169,6 +182,8 @@ impl Formatter {
         }
         self.line_depth = self.block_depth;
         match kind {
+            // Contract signatures do not open a function body.
+            Func if self.in_interface => {}
             Func | Struct | Enum | If | Else | ElseIf | While | For | Try | Catch | Finally
             | With | Case => {
                 self.block_depth += 1;
@@ -390,6 +405,19 @@ mod tests {
         assert_format(
             "pub struct Boxed\nn:int\nfunc add(x:int)\nself.n+=x\nendfunc\nendstruct\n",
             "pub struct Boxed\n    n: int\n    func add(x: int)\n        self.n += x\n    endfunc\nendstruct\n",
+        );
+    }
+
+    #[test]
+    fn formats_interfaces_without_indenting_each_signature_as_a_body() {
+        assert_format(
+            "pub /* api */ interface Named\nfunc label( )->str\nfunc put( value:int =3,other:int=value )\nendinterface\nstruct S implements m . Named ,Other\nfunc put(x:int)\nendfunc\nendstruct\nfunc use_it[T : m . Named,U](v:T,u:U)\nendfunc\n",
+            "pub /* api */ interface Named\n    func label() -> str\n    func put(value: int = 3, other: int = value)\nendinterface\nstruct S implements m.Named, Other\n    func put(x: int)\n    endfunc\nendstruct\nfunc use_it[T: m.Named, U](v: T, u: U)\nendfunc\n",
+        );
+        // Outside declaration positions the new words remain ordinary names.
+        assert_format(
+            "func interface(endinterface:int,implements:int)\ninterface(endinterface,implements)\nendfunc\n",
+            "func interface(endinterface: int, implements: int)\n    interface(endinterface, implements)\nendfunc\n",
         );
     }
 

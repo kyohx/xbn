@@ -150,3 +150,59 @@ test ! -e "$check_dir/incomplete.o"
 cp "$fixtures/methods/generic_model.xbn" "$check_dir"
 printf 'import .generic_model\nfunc main()\n    let v=generic_model.IntSlot[str]("s")\nendfunc\n' > "$check_dir/fixed-alias.xbn"
 check_rejects "$check_dir/fixed-alias.xbn" '具体型を指す `IntSlot` に型引数は指定できません'
+
+# Identical names and methods in different modules do not identify the same contract.
+cp "$fixtures/m8/interfaces/contracts.xbn" "$check_dir/contracts.xbn"
+cat > "$check_dir/other.xbn" <<'XBN'
+pub interface Adds
+    func add(n: int, factor: int) -> int
+endinterface
+XBN
+cat > "$check_dir/wrong-contract.xbn" <<'XBN'
+import .contracts
+import .other
+
+struct Meter implements other.Adds
+    total: int
+
+    func add(n: int, factor: int) -> int
+        return self.total + n * factor
+    endfunc
+endstruct
+
+func main()
+    print(contracts.apply[Meter]([Meter(0)]))
+endfunc
+XBN
+check_rejects "$check_dir/wrong-contract.xbn" 'Adds'
+grep -Fq 'contracts.apply[Meter]' "$workdir/stderr"
+
+# An implements clause cannot make an incompletely initialized self escape.
+cat > "$check_dir/partial-receiver.xbn" <<'XBN'
+interface Reads
+    func read() -> int
+endinterface
+
+struct Meter implements Reads
+    value: int
+
+    init(n: int)
+        inspect(self)
+        self.value = n
+    endinit
+
+    func read() -> int
+        return self.value
+    endfunc
+endstruct
+
+func inspect[T: Reads](item: T)
+    print(item.read())
+endfunc
+
+func main()
+    print(Meter(9).read())
+endfunc
+XBN
+check_rejects "$check_dir/partial-receiver.xbn" 'self'
+grep -Fq 'inspect(self)' "$workdir/stderr"
