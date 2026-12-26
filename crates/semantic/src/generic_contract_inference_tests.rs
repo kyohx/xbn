@@ -314,3 +314,218 @@ fn ambiguous_nominal_type_arguments_are_distinguishable_in_the_diagnostic() {
     );
     check("choose[left.Item,Both](Both())\nchoose[right.Item,Both](Both())").unwrap();
 }
+
+/// Compare a deferred expression's fixed result against the ordinary checker
+/// resolving a concrete invocation. An annotation must not be required merely
+/// to infer the same contract argument.
+fn fixed_forward(
+    expr: &str,
+    result: &str,
+    argument: &str,
+    prefix: &str,
+    declarations: &str,
+    typed: bool,
+) -> Result<HirProgram, Diagnostic> {
+    let source = format!(
+        "{prefix}\ninterface Mark[T]\nendinterface\n\
+         struct Marked implements Mark[{result}]\nendstruct\n\
+         func consume[T,R:Mark[T]](r:R,v:T)->int\nreturn 1\nendfunc\n\
+         {declarations}\nfunc project[V](v:V)->int\n{}\nendfunc\n\
+         func main()\nprint(project({argument}))\nendfunc",
+        if typed {
+            format!("let r:{result}={expr}\nreturn consume(Marked(),r)")
+        } else {
+            format!("return consume(Marked(),{expr})")
+        }
+    );
+    analyze(&xb_syntax::parse(&source)?)
+}
+
+#[test]
+fn every_fixed_operator_and_unqualified_builtin_result_can_prove_an_inferred_contract() {
+    let closed = "struct Closed implements Closeable\nfunc close()\nendfunc\nfunc is_closed()->bool\nreturn true\nendfunc\nendstruct";
+    for (expr, result, arg) in [
+        ("v == 1", "bool", "3"),
+        ("v != 1", "bool", "3"),
+        ("v < 1", "bool", "3"),
+        ("v <= 1", "bool", "3"),
+        ("v > 1", "bool", "3"),
+        ("v >= 1", "bool", "3"),
+        ("v and true", "bool", "true"),
+        ("v or false", "bool", "true"),
+        ("not v", "bool", "true"),
+        ("~v", "int", "3"),
+        ("v // 1", "int", "3"),
+        ("v % 1", "int", "3"),
+        ("v & 1", "int", "3"),
+        ("v | 1", "int", "3"),
+        ("v ^ 1", "int", "3"),
+        ("v << 1", "int", "3"),
+        ("v >> 1", "int", "3"),
+        ("v / 1", "float", "3"),
+        ("f\"{v}\"", "str", "3"),
+        ("format(\"{}\",v)", "str", "3"),
+        ("format(\"{}:{}\",v,1)", "str", "3"),
+        ("len(v)", "int", "[2]"),
+        ("len(v,1)", "int", "[[2]]"),
+        ("contains(v,1)", "bool", "{1,2}"),
+        ("contains(v,key=1)", "bool", "{1:2}"),
+        ("contains(v,value=1)", "bool", "{1,2}"),
+        ("encode(v)", "bytes", "\"a\""),
+        ("slice(v,0,1)", "bytes", "b\"a\""),
+        ("decode(v)", "str", "b\"a\""),
+        ("input(v)", "str", "\"x\""),
+        ("input()", "str", "0"),
+        ("read_line()", "str?", "0"),
+        ("int(v)", "int", "\"3\""),
+        ("float(v)", "float", "\"3\""),
+        ("str(v)", "str", "3"),
+        ("bool(v)", "bool", "3"),
+        ("byte(v)", "byte", "3"),
+        ("is_closed(v)", "bool", "Closed()"),
+        ("f\"{int(v)}\"", "str", "\"3\""),
+        ("f\"{len(v)}\"", "str", "[1,2]"),
+        ("format(\"{}\",int(v))", "str", "\"3\""),
+        ("len(encode(f\"{v}\"))", "int", "3"),
+    ] {
+        for typed in [false, true] {
+            fixed_forward(expr, result, arg, "", closed, typed)
+                .unwrap_or_else(|e| panic!("{expr}, {typed}: {e:?}"));
+        }
+    }
+    for kind in xb_abi::ExceptionKind::ALL {
+        let expr = format!("{}(v)", kind.name());
+        fixed_forward(&expr, kind.name(), "\"message\"", "", "", false)
+            .unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+}
+
+#[test]
+fn a_fixed_result_does_not_waive_concrete_type_arity_or_name_checks() {
+    let mimic = "struct Mimic\nfunc close()\nendfunc\nfunc is_closed()->bool\nreturn true\nendfunc\nendstruct";
+    let wrong_contract = format!(
+        "interface Closeable\nfunc close()\nfunc is_closed()->bool\nendinterface\n{}",
+        mimic.replace("struct Mimic", "struct Mimic implements Closeable")
+    );
+    for (expr, result, arg, decl) in [
+        ("v // 1", "int", "\"str\"", ""),
+        ("v / 1", "float", "false", ""),
+        ("v and true", "bool", "3", ""),
+        ("v < 1", "bool", "\"x\"", ""),
+        ("not v", "bool", "3", ""),
+        ("len(v)", "int", "3", ""),
+        ("len(v,1,2)", "int", "[2]", ""),
+        ("len(target=v)", "int", "[2]", ""),
+        ("contains(v,key=1)", "bool", "{2,3}", ""),
+        ("slice(v,0)", "bytes", "b\"a\"", ""),
+        ("decode(v)", "str", "3", ""),
+        ("format(\"{}\",v,0)", "str", "3", ""),
+        ("format(v,1)", "str", "\"{}\"", ""),
+        ("format(\"{:d}\",v)", "str", "\"x\"", ""),
+        ("ValueError(v)", "ValueError", "3", ""),
+        ("is_closed(v)", "bool", "Mimic()", mimic),
+        ("is_closed(v)", "bool", "Mimic()", wrong_contract.as_str()),
+    ] {
+        for typed in [false, true] {
+            assert!(
+                fixed_forward(expr, result, arg, "", decl, typed).is_err(),
+                "{expr}: {typed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn type_dependent_results_and_shadowed_builtins_are_not_replaced_by_fixed_evidence() {
+    for (expr, result, arg) in [
+        ("v", "int", "3"),
+        ("+v", "int", "3"),
+        ("-v", "int", "3"),
+        ("v+1", "int", "3"),
+        ("v-1", "int", "3"),
+        ("v*1", "int", "3"),
+        ("v**1", "int", "3"),
+        ("v+\"x\"", "str", "\"a\""),
+        ("copy(v)", "int[]", "[1,2]"),
+        ("array(v,2)", "int[]", "1"),
+        ("get(v,1)", "int?", "{1:2}"),
+        ("keys(v)", "int[]", "{1:2}"),
+        ("values(v)", "int[]", "{1:2}"),
+        ("union(v,{1})", "set[int]", "{1,2}"),
+        ("intersection(v,{1})", "set[int]", "{1,2}"),
+    ] {
+        assert!(
+            fixed_forward(expr, result, arg, "", "", false).is_err(),
+            "{expr}"
+        );
+        // A local annotation is an ordinary explicit constraint on successful
+        // instantiations, not a permission to infer the result of an expression.
+        fixed_forward(expr, result, arg, "", "", true).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    let shadow_closed = "func is_closed(x:int)->str\nreturn str(x)\nendfunc";
+    fixed_forward("is_closed(v)", "str", "3", "", shadow_closed, false).unwrap();
+    assert!(fixed_forward("is_closed(v)", "bool", "3", "", shadow_closed, false).is_err());
+    assert!(fixed_forward("len(1)", "int", "3", "", "", false).is_err());
+    let shadow = "func len(x:int)->str\nreturn str(x)\nendfunc";
+    fixed_forward("len(v)", "str", "3", "", shadow, false).unwrap();
+    assert!(fixed_forward("len(v)", "int", "3", "", shadow, false).is_err());
+    let ambiguous = format!("{shadow}\nfunc len(x:str)->int\nreturn 3\nendfunc");
+    assert!(fixed_forward("len(v)", "str", "3", "", &ambiguous, false).is_err());
+    let local = format!(
+        "{PUT}\nfunc show(v:int)->str\nreturn str(v)\nendfunc\nfunc send[V](v:V)\nlet len=show\nput(Counter(0),len(v))\nendfunc"
+    );
+    assert!(
+        lower("", &local, "")
+            .unwrap_err()
+            .message
+            .contains("Sink[str]")
+    );
+    let local = local.replace("Counter(0)", "Dual(0)");
+    lower("", &local, "send(3)").unwrap();
+}
+
+#[test]
+fn typed_json_results_and_abi_overloads_keep_their_distinct_inference_rules() {
+    use crate::{Module, ModuleId, analyze_project};
+    use xb_abi::standard::Module as Std;
+    let check = |expr: &str, result: &str, arg: &str| {
+        let source = format!(
+            "import json\nimport math\nimport regex\n\
+            interface Mark[T]\nendinterface\nstruct Marked implements Mark[{result}]\nendstruct\n\
+            func consume[T,R:Mark[T]](r:R,v:T)->int\nreturn 1\nendfunc\n\
+            func project[V](v:V)->int\nreturn consume(Marked(),{expr})\nendfunc\n\
+            func main()\nprint(project({arg}))\nendfunc"
+        );
+        let program = xb_syntax::parse(&source).unwrap();
+        analyze_project(
+            &[Module {
+                program: &program,
+                imports: [Std::Json, Std::Math, Std::Regex]
+                    .into_iter()
+                    .map(|m| (m.name().into(), ModuleId::for_standard(m)))
+                    .collect(),
+            }],
+            &[ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    for (expr, result, arg) in [
+        ("json.encode(v)", "str", "3"),
+        ("json.encode(value=v)", "str", "3"),
+        ("json.decode[int](v)", "int", "\"3\""),
+        ("regex.is_match(v,\"x\")", "bool", "\"x\""),
+        ("math.sqrt(v)", "float", "4"),
+    ] {
+        check(expr, result, arg).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    for (expr, result, arg) in [
+        ("json.encode(v,1)", "str", "3"),
+        ("json.encode[int](v)", "str", "3"),
+        ("json.encode(v)", "str", "b\"abc\""),
+        ("json.decode[int](data=v)", "int", "\"3\""),
+        ("json.decode[int](v)", "int", "3"),
+        ("math.abs(v)", "int", "3"),
+    ] {
+        assert!(check(expr, result, arg).is_err(), "{expr}");
+    }
+}

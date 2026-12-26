@@ -569,7 +569,16 @@ fn replay_known_operands(
     };
     let kind = match &e.kind {
         ExprKind::Call { target, args } => {
-            let base = if named_target(a, target).ok()?.is_some() {
+            let named = named_target(a, target).ok()?;
+            let builtin_format = named.is_some_and(|(q, name, explicit)| {
+                q.is_none()
+                    && explicit.is_none()
+                    && name.text == "format"
+                    && !a.world.has_function(a.module, name)
+                    && a.world.type_named(a.module, None, name).is_none()
+                    && !a.world.contract_named(a.module, None, name)
+            });
+            let base = if named.is_some() {
                 target.clone()
             } else if let ExprKind::Member {
                 target: receiver,
@@ -592,7 +601,24 @@ fn replay_known_operands(
                     values: args
                         .values
                         .iter()
-                        .map(&mut operand)
+                        .enumerate()
+                        .map(|(i, arg)| {
+                            if i == 0 && builtin_format {
+                                // The pattern is checked as a compile-time constant.
+                                // Preserve that fact when replaying with typed locals.
+                                let value = a.expression(arg, true, Some(&Type::String)).ok()?;
+                                let ConstantValue::Text(text) = evaluate_constant(&value).ok()?
+                                else {
+                                    return None;
+                                };
+                                Some(Expr {
+                                    span: arg.span,
+                                    kind: ExprKind::String(String::from_utf8(text).ok()?),
+                                })
+                            } else {
+                                operand(arg)
+                            }
+                        })
                         .collect::<Option<_>>()?,
                     names: args.names.clone(),
                 },
@@ -609,6 +635,18 @@ fn replay_known_operands(
             target: Box::new(operand(target)?),
             name: name.clone(),
         },
+        ExprKind::Interpolated(parts) => ExprKind::Interpolated(
+            parts
+                .iter()
+                .map(|part| match part {
+                    InterpolationPart::Text(text) => Some(InterpolationPart::Text(text.clone())),
+                    InterpolationPart::Value { expr, format } => Some(InterpolationPart::Value {
+                        expr: operand(expr)?,
+                        format: format.clone(),
+                    }),
+                })
+                .collect::<Option<_>>()?,
+        ),
         ExprKind::Array(values) => {
             ExprKind::Array(values.iter().map(&mut operand).collect::<Option<_>>()?)
         }
@@ -680,6 +718,17 @@ fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> 
             Type::Optional(inner) => Some(*inner),
             _ => None,
         },
+        ExprKind::Unary(op, operand) if deferred_operand(a, operand, cache) => {
+            fixed_unary_result(*op)
+        }
+        ExprKind::Binary(op, lhs, rhs)
+            if deferred_operand(a, lhs, cache) || deferred_operand(a, rhs, cache) =>
+        {
+            fixed_binary_result(*op)
+        }
+        ExprKind::Interpolated(parts) if parts.iter().any(|part| {
+            matches!(part, InterpolationPart::Value { expr, .. } if deferred_operand(a,expr,cache))
+        }) => Some(Type::String),
         ExprKind::Array(values) => {
             let element = cached_evidence(a, values.first()?, cache)?;
             // Only a numeric first element can change type due to a later
@@ -704,6 +753,13 @@ fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> 
         ExprKind::Call { target, args } => call_result_evidence(a, target, args, e.span, cache),
         _ => None,
     }
+}
+
+// No successful concrete check means the ordinary resolver must run again
+// on specialization. A fixed result type is evidence only of that result;
+// it does not prove that an operand satisfies a contract.
+fn deferred_operand(a: &Analyzer<'_, '_>, expr: &Expr, cache: &mut EvidenceCache) -> bool {
+    cached_evidence(a, expr, cache).is_none_or(|ty| generics::has_param(&ty))
 }
 
 fn common_result(mut results: impl Iterator<Item = Option<Type>>) -> Option<Type> {
@@ -796,13 +852,25 @@ fn call_result_evidence(
                 .map(Type::Struct);
         }
         if let Some(module) = q.and_then(|q| a.world.standard_module(a.module, q)) {
-            // The generic JSON decoder returns its explicit type argument.
+            // These two typed JSON functions are not ABI overloads. Their
+            // result is fixed by the direction or by the explicit result type.
             if module == xb_abi::standard::Module::Json
-                && n.text == "decode"
-                && let Some(types) = &supplied
-                && let [ty] = types.as_slice()
+                && matches!(n.text.as_str(), "decode" | "encode")
             {
-                return Some(ty.clone());
+                if args.values.len() != 1 || !deferred_operand(a, &args.values[0], cache) {
+                    return None;
+                }
+                return match (n.text.as_str(), supplied.as_deref()) {
+                    ("decode", Some([ty])) => {
+                        argument_names::check(args, &["text"], None).ok()?;
+                        Some(ty.clone())
+                    }
+                    ("encode", None) => {
+                        argument_names::check(args, &["value"], None).ok()?;
+                        Some(Type::String)
+                    }
+                    _ => None,
+                };
             }
             if explicit.is_some() {
                 return None;
@@ -826,16 +894,37 @@ fn call_result_evidence(
                 possible.map(|entry| Some(standard::language_type(entry.result))),
             );
         }
-        // A conversion fixes its result even if the operand type is known only
-        // after specialization. Never use this for a user function/local with
-        // the same name, or to accept an already known invalid operand.
+        // Follow the same dispatch order as the ordinary call checker. An
+        // exception constructor precedes ordinary names; other builtins must
+        // not shadow an ordinary function, local, or imported declaration.
+        if q.is_none()
+            && explicit.is_none()
+            && let Some(kind) = ExceptionKind::named(&n.text)
+        {
+            argument_names::check(args, &["message"], None).ok()?;
+            return (args.values.len() == 1 && deferred_operand(a, &args.values[0], cache))
+                .then_some(Type::Exception(kind));
+        }
+        if a.world.contract_named(a.module, q, n) {
+            return None;
+        }
         if q.is_none()
             && explicit.is_none()
             && !a.world.has_function(a.module, n)
-            && let [operand] = args.values.as_slice()
-            && let Some(result) = standard::conversion_type(&n.text)
-            && cached_evidence(a, operand, cache).is_none_or(|t| generics::has_param(&t))
+            && let Some(result) = standard::fixed_builtin_result(&n.text, args.values.len())
+            && args
+                .values
+                .iter()
+                .any(|arg| deferred_operand(a, arg, cache))
         {
+            if let Some((formals, rest)) = argument_names::builtin(&n.text) {
+                argument_names::check(args, formals, rest).ok()?;
+            } else if n.text == "contains" {
+                // The 2nd name depends on the concrete receiver shape.
+                argument_names::check(args, &["target", "key"], None)
+                    .or_else(|_| argument_names::check(args, &["target", "value"], None))
+                    .ok()?;
+            }
             return Some(result);
         }
         let group = a.world.candidates(a.module, q, n).ok()?;

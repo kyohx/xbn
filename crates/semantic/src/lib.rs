@@ -1245,11 +1245,13 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             }
             ExprKind::Unary(op, operand) => {
                 let mut operand = self.expression(operand, constant, None)?;
-                let ty = match op {
-                    UnaryOp::Positive | UnaryOp::Negate if operand.ty == Type::Float => Type::Float,
-                    UnaryOp::Positive | UnaryOp::Negate | UnaryOp::BitNot => Type::Int,
-                    UnaryOp::Not => Type::Bool,
-                };
+                let ty = fixed_unary_result(*op).unwrap_or_else(|| {
+                    if operand.ty == Type::Float {
+                        Type::Float
+                    } else {
+                        Type::Int
+                    }
+                });
                 promote(&mut operand, &ty);
                 require_type(&operand, &ty)?;
                 if *op == UnaryOp::Positive {
@@ -1927,6 +1929,35 @@ fn promote(value: &mut HirExpr, expected: &Type) {
     }
 }
 
+/// A result type independent of operand types, provided ordinary type
+/// checking succeeds. Arithmetic with a type-dependent result is excluded.
+fn fixed_unary_result(op: UnaryOp) -> Option<Type> {
+    match op {
+        UnaryOp::Not => Some(Type::Bool),
+        UnaryOp::BitNot => Some(Type::Int),
+        UnaryOp::Positive | UnaryOp::Negate => None,
+    }
+}
+
+fn fixed_binary_result(op: BinaryOp) -> Option<Type> {
+    match op {
+        BinaryOp::Compare(_) | BinaryOp::And | BinaryOp::Or => Some(Type::Bool),
+        BinaryOp::IntegerDivide
+        | BinaryOp::Remainder
+        | BinaryOp::BitAnd
+        | BinaryOp::BitOr
+        | BinaryOp::BitXor
+        | BinaryOp::ShiftLeft
+        | BinaryOp::ShiftRight => Some(Type::Int),
+        BinaryOp::Divide => Some(Type::Float),
+        BinaryOp::Add
+        | BinaryOp::Subtract
+        | BinaryOp::Multiply
+        | BinaryOp::Power
+        | BinaryOp::Coalesce => None,
+    }
+}
+
 fn binary(
     op: BinaryOp,
     mut lhs: HirExpr,
@@ -1989,11 +2020,7 @@ fn binary(
             promote(&mut rhs, &operand_type);
             require_type(&lhs, &operand_type)?;
             require_type(&rhs, &operand_type)?;
-            let ty = if matches!(op, BinaryOp::Compare(_)) {
-                Type::Bool
-            } else {
-                operand_type
-            };
+            let ty = fixed_binary_result(op).unwrap_or(operand_type);
             return Ok(collections::builtin(
                 Operation::Numeric,
                 vec![
@@ -2007,7 +2034,7 @@ fn binary(
             ));
         }
     }
-    let (operand_type, ty) = match op {
+    let operand_type = match op {
         BinaryOp::Add
         | BinaryOp::Subtract
         | BinaryOp::Multiply
@@ -2017,17 +2044,18 @@ fn binary(
         | BinaryOp::BitOr
         | BinaryOp::BitXor
         | BinaryOp::ShiftLeft
-        | BinaryOp::ShiftRight => (Type::Int, Type::Int),
-        BinaryOp::And | BinaryOp::Or => (Type::Bool, Type::Bool),
+        | BinaryOp::ShiftRight => Type::Int,
+        BinaryOp::And | BinaryOp::Or => Type::Bool,
         BinaryOp::Coalesce => unreachable!("coalesce is typed separately"),
         BinaryOp::Compare(Comparison::Equal | Comparison::NotEqual)
             if matches!(lhs.ty, Type::Bool | Type::Enum(_)) =>
         {
-            (lhs.ty.clone(), Type::Bool)
+            lhs.ty.clone()
         }
-        BinaryOp::Compare(_) => (Type::Int, Type::Bool),
+        BinaryOp::Compare(_) => Type::Int,
         _ => unreachable!("numeric operator is resolved above"),
     };
+    let ty = fixed_binary_result(op).unwrap_or_else(|| operand_type.clone());
     promote(&mut lhs, &operand_type);
     promote(&mut rhs, &operand_type);
     require_type(&lhs, &operand_type)?;

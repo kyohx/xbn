@@ -35,14 +35,20 @@ pub(super) fn public_type(ty: PublicType) -> Type {
     }
 }
 
-/// Scalar conversion result does not depend on its operand type.
-pub(super) fn conversion_type(name: &str) -> Option<Type> {
-    Some(match name {
-        "int" => Type::Int,
-        "str" => Type::String,
-        "float" => Type::Float,
-        "bool" => Type::Bool,
-        "byte" => Type::Byte,
+/// Fixed result of a valid unqualified builtin call at this arity. This
+/// describes the result, not admissibility of the argument types or names.
+pub(super) fn fixed_builtin_result(name: &str, arity: usize) -> Option<Type> {
+    Some(match (name, arity) {
+        ("int", 1) | ("len", 1 | 2) => Type::Int,
+        ("str" | "decode", 1) | ("input", 0 | 1) => Type::String,
+        ("float", 1) => Type::Float,
+        ("bool" | "is_closed", 1) | ("contains", 2) => Type::Bool,
+        ("byte", 1) => Type::Byte,
+        ("encode", 1) | ("slice", 3) => Type::Bytes,
+        ("format", 1..) => Type::String,
+        ("read_line", 0) => Type::Optional(Box::new(Type::String)),
+        // copy, array, get, keys, values, union and intersection depend on
+        // operand types; mutating operations have no result to forward.
         _ => return None,
     })
 }
@@ -237,24 +243,22 @@ impl Analyzer<'_, '_> {
             return Err(Diagnostic::new(span, "変換には引数が1つ必要です".into()));
         };
         let mut value = self.expression(arg, false, None)?;
-        let (op, ty) = match (name.text.as_str(), &value.ty) {
+        let op = match (name.text.as_str(), &value.ty) {
             ("int", Type::Int | Type::Byte) => {
                 promote(&mut value, &Type::Int);
                 return Ok(value);
             }
-            ("int", Type::Float | Type::String) => (Operation::IntCast, Type::Int),
+            ("int", Type::Float | Type::String) => Operation::IntCast,
             ("float", Type::Float | Type::Int | Type::Byte) => {
                 promote(&mut value, &Type::Float);
                 return Ok(value);
             }
-            ("float", Type::String) => (Operation::FloatCast, Type::Float),
+            ("float", Type::String) => Operation::FloatCast,
             ("bool", Type::Bool) | ("str", Type::String) => return Ok(value),
             ("bool", Type::Int | Type::Byte | Type::Float | Type::String | Type::Array(..)) => {
-                (Operation::BoolCast, Type::Bool)
+                Operation::BoolCast
             }
-            ("str", _) if collections::print_tag(&value.ty).is_some() => {
-                (Operation::StrCast, Type::String)
-            }
+            ("str", _) if collections::print_tag(&value.ty).is_some() => Operation::StrCast,
             _ => {
                 return Err(Diagnostic::new(
                     span,
@@ -262,6 +266,7 @@ impl Analyzer<'_, '_> {
                 ));
             }
         };
+        let ty = fixed_builtin_result(&name.text, args.len()).expect("scalar conversion");
         let tag = collections::print_tag(&value.ty).unwrap_or(xb_abi::PRINT_ARRAY);
         Ok(collections::builtin(
             op,
