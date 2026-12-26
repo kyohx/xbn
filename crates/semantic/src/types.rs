@@ -71,8 +71,11 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                         c.body.type_params.clone_from(type_params);
                         resolver.function(index, &mut c.body).map_err(check)?;
                     }
+                    // Ordinary methods may share a name; fields and properties never do.
+                    let mut ordinary = HashSet::new();
                     for method in methods.iter() {
-                        if !seen.insert(method.name.text.as_str()) {
+                        let name = method.name.text.as_str();
+                        if seen.contains(name) || (method.property && ordinary.contains(name)) {
                             return Err(check(Diagnostic::new(
                                 method.name.span,
                                 format!(
@@ -80,6 +83,11 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                                     method.name.text
                                 ),
                             )));
+                        }
+                        if method.property {
+                            seen.insert(name);
+                        } else {
+                            ordinary.insert(name);
                         }
                         if method.property {
                             if let Some(param) = method.params.first() {
@@ -99,12 +107,6 @@ pub(super) fn resolve(modules: &[Module<'_>]) -> Result<Vec<Program>, ProjectDia
                             return Err(check(Diagnostic::new(
                                 param.span,
                                 "メソッド独自の型パラメータは指定できません".into(),
-                            )));
-                        }
-                        if let Some(param) = method.params.iter().find(|p| p.default.is_some()) {
-                            return Err(check(Diagnostic::new(
-                                param.name.span,
-                                "メソッドの仮引数に既定値は指定できません".into(),
                             )));
                         }
                     }

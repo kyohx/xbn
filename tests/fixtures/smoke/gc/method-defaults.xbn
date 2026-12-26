@@ -1,0 +1,61 @@
+import .support
+import gc
+
+struct Box[T]
+    value: T
+
+    func change(value: T, first: int = replace(value), last: int = mark(first + 1)) -> T
+        print("body", self.value, first, last)
+        self.value = value
+        return self.value
+    endfunc
+
+    func change(flag: bool) -> T
+        return self.value
+    endfunc
+
+    func fail(a: int, b: int = fail_now(), c: int = mark(999))
+        print("unreachable")
+    endfunc
+endstruct
+
+let boxes = [Box[int](31)]
+
+func index() -> int
+    print("receiver")
+    return 0
+endfunc
+
+func mark(value: int) -> int
+    print("mark", value)
+    return value
+endfunc
+
+func replace(value: int) -> int
+    print("replace", value)
+    boxes[0] = Box[int](53)
+    support.discard_cycle()
+    support.drain()
+    return value + 1
+endfunc
+
+func fail_now() -> int
+    throw ValueError("default")
+endfunc
+
+func main()
+    print(boxes[index()].change(mark(5)), boxes[0].value)
+    print(boxes[0].change(flag=true))
+    try
+        boxes[index()].fail(mark(7))
+    catch e: ValueError
+        print("caught", boxes[0].value)
+    endtry
+    try
+        boxes[index()].fail(fail_now())
+    catch e: ValueError
+        print("argument failed")
+    endtry
+    support.drain()
+    print(gc.pending())
+endfunc

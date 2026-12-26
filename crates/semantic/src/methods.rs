@@ -20,16 +20,23 @@ impl<'w, 's> Analyzer<'w, 's> {
         Ok(())
     }
 
-    pub(super) fn lookup_method(
-        &self,
+    pub(super) fn lookup_methods<'m>(
+        &'m self,
         owner: &xb_syntax::Nominal,
         name: &Name,
-    ) -> Result<Option<&project::DeclaredFunction<'s>>, Diagnostic> {
-        let method = self.world.method(self.module, owner, name)?;
-        if let Some(m) = method {
-            self.check_member_access(owner, name, m.ast.private)?;
+    ) -> Result<
+        Option<impl Iterator<Item = &'m project::DeclaredFunction<'s>> + Clone + use<'m, 's, 'w>>,
+        Diagnostic,
+    > {
+        let Some(all) = self.world.methods(self.module, owner, name)? else {
+            return Ok(None);
+        };
+        let inside = self.member_owner == Some((owner.module, owner.item));
+        let visible = all.filter(move |m| inside || !m.ast.private);
+        if visible.clone().next().is_none() {
+            self.check_member_access(owner, name, true)?;
         }
-        Ok(method)
+        Ok(Some(visible))
     }
 
     pub(super) fn is_self_name(&self, name: &Name) -> bool {
@@ -46,12 +53,12 @@ impl<'w, 's> Analyzer<'w, 's> {
         self.expression(source, false, None)
     }
 
-    pub(super) fn method_call(
+    pub(super) fn method_call<'m, 'a: 'm>(
         &self,
         source: &Expr,
         mut receiver: HirExpr,
         name: &Name,
-        method: &project::DeclaredFunction<'_>,
+        methods: impl Iterator<Item = &'m project::DeclaredFunction<'a>> + Clone,
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
@@ -85,37 +92,75 @@ impl<'w, 's> Analyzer<'w, 's> {
             return Err(Diagnostic::new(base.span, "Optional 型の変数から取り出した構造体は、別の変数に代入してからメソッドを呼び出してください".into()));
         }
         Self::borrow_record(source, &mut receiver, false)?;
-        let params = &method.ast.params;
-        argument_names::check_positions(
-            actual,
-            argument_names::Position::Argument,
-            params.len(),
-            |i| params.get(i).map(|p| p.name.text.as_str()),
-        )?;
-        if actual.values.len() != params.len() {
-            return Err(argument_count(
-                span,
-                &name.text,
-                actual.values.len(),
-                [(params.len(), params.len())],
-            ));
-        }
         let Type::Struct(owner) = &receiver.ty else {
             unreachable!()
         };
-        let arguments = self
-            .check_arguments(
-                &actual.values,
-                params
-                    .iter()
-                    .map(|p| generics::substitute(&p.ty, &owner.arguments)),
+        let n = actual.values.len();
+        let mut candidates = methods
+            .clone()
+            .filter(|m| (m.required..=m.ast.params.len()).contains(&n));
+        let Some(first) = candidates.next() else {
+            return Err(argument_count(
+                span,
+                &name.text,
+                n,
+                methods.map(|m| (m.required, m.ast.params.len())),
+            ));
+        };
+        let names = |method: &project::DeclaredFunction<'_>| {
+            let params = &method.ast.params;
+            argument_names::check_positions(
+                actual,
+                argument_names::Position::Argument,
+                params.len(),
+                |i| params.get(i).map(|p| p.name.text.as_str()),
             )
-            .map_err(|error| error.in_context(format!("メソッド `{}`", name.text)))?;
+        };
+        if !actual.names.is_empty() && candidates.clone().next().is_none() {
+            names(first)?;
+        }
+        let mut member_calls = if candidates.clone().next().is_some()
+            && actual.values.iter().any(overload::member_call_argument)
+        {
+            vec![None; n]
+        } else {
+            Vec::new()
+        };
+        let resolved = overload::resolve(
+            std::iter::once(first).chain(candidates),
+            |method| {
+                let params = &method.ast.params;
+                Ok(overload::Match {
+                    candidate: method,
+                    arity: params.len(),
+                    arguments: self
+                        .check_overload_arguments(
+                            &actual.values,
+                            params
+                                .iter()
+                                .map(|p| generics::substitute(&p.ty, &owner.arguments)),
+                            &mut member_calls,
+                        )
+                        .map_err(|e| e.in_context(format!("メソッド `{}`", name.text)))?,
+                })
+            },
+            || {
+                Diagnostic::new(
+                    span,
+                    format!(
+                        "メソッド `{}` の引数の型に一致する定義がありません",
+                        name.text
+                    ),
+                )
+            },
+            name.span,
+        )?;
+        let method = resolved.candidate;
+        names(method)?;
+        let arguments = resolved.arguments;
         let result = generics::substitute(&method.result(), &owner.arguments);
         generics::validate(&result, span)?;
-        let id = self
-            .world
-            .member_call_id(method, owner, params.len(), span)?;
+        let id = self.world.member_call_id(method, owner, n, span)?;
         let mut args = vec![receiver];
         args.extend(arguments.values);
         Ok(HirExpr {
@@ -147,7 +192,7 @@ mod tests {
             |method: &str| format!("struct S\nx: int\n{method}\nendstruct\nfunc main()\nendfunc");
         for (member, expected) in [
             ("func x()\nendfunc", "重複"),
-            ("func m()\nendfunc\nfunc m(x: int)\nendfunc", "重複"),
+            ("func m(x: int)\nendfunc\nfunc m(y: int)\nendfunc", "重複"),
             ("func m(self: int)\nendfunc", "再宣言"),
             (
                 "func m()\nif true then\nlet self = 1\nendif\nendfunc",
@@ -160,7 +205,7 @@ mod tests {
             ("pub x2: int", "pub"),
             ("static func m()\nendfunc", "static"),
             ("func m[T](a: T)\nendfunc", "型パラメータ"),
-            ("func m(a: int = 1)\nendfunc", "既定値"),
+            ("func m(a: int = 1, b: int)\nendfunc", "末尾"),
             ("func m()\nendfunc\ny: int", "フィールドは"),
         ] {
             rejected(&src(member), expected);
@@ -229,6 +274,52 @@ mod tests {
         ] {
             rejected(&src(stmt), expected);
         }
+    }
+
+    #[test]
+    fn overloads_check_types_before_names_and_respect_the_receiver_scope() {
+        let make = |decl: &str, call: &str| {
+            format!(
+                "struct S\nx: int\n{decl}\nendstruct\nfunc main()\nlet s = S(0)\n{call}\nendfunc"
+            )
+        };
+        let f = |params: &str| format!("func f({params})\nendfunc");
+        let pair = |a: &str, b: &str| format!("{}\n{}", f(a), f(b));
+        for (declarations, stmt, expected) in [
+            (
+                pair("i: int, amount: float", "n: float, value: int"),
+                "s.f(i=1, amount=2)",
+                "曖昧",
+            ),
+            (pair("i: int", "n: float"), "s.f(n=1)", "引数名"),
+            (pair("i: int", "n: int = 0"), "", "重複"),
+            (
+                format!("{}\nfunc f(i: int) -> int\nreturn 1\nendfunc", f("j: int")),
+                "",
+                "重複",
+            ),
+            (
+                format!(
+                    "{}\nproperty func f() -> int\nreturn 1\nendfunc",
+                    f("n: int")
+                ),
+                "",
+                "重複",
+            ),
+            (f("a: int = b, b: int = 1"), "", "b"),
+            (f("v: int = self.x"), "", "self"),
+            (
+                format!("private {}\n{}", f("i: int"), f("w: str")),
+                "s.f(1)",
+                "メソッド",
+            ),
+        ] {
+            rejected(&make(&declarations, stmt), expected);
+        }
+        let code = "struct G[T]\nx: T\nfunc f(i: T)\nendfunc\nfunc f(j: int)\nendfunc\nendstruct\nalias GI = G[int]\nfunc main()\nlet g = GI(0)\ng.f(i=1)\nendfunc";
+        rejected(code, "曖昧");
+        let code = "struct S\nx: int\nconstructor()\nself.fill()\nendconstructor\nfunc fill(n: int = 1)\nself.x = n\nendfunc\nendstruct\nfunc main()\nendfunc";
+        rejected(code, "初期化中");
     }
 
     #[test]

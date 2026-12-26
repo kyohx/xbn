@@ -1,0 +1,22 @@
+const extra = 4
+
+pub struct Score[T]
+    value: T
+    func choose(n: float) -> int
+        return 1
+    endfunc
+    private func choose(n: int, plus: int = n + extra) -> int
+        return plus
+    endfunc
+    func inside(n: int) -> int
+        return self.choose(n)
+    endfunc
+    func select_value(n: T, v: T = n) -> T
+        return v
+    endfunc
+    func select_value() -> T
+        return self.value
+    endfunc
+endstruct
+
+pub alias IntScore = Score[int]
