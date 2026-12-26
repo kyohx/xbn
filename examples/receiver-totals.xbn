@@ -10,9 +10,13 @@ struct Total
         return self.value + self.value // 10
     endfunc
 
-    func add(amount: int)
-        self.value += amount
+    func add(amount: int, times: int = 1)
+        self.value += amount * times
         self.updates += 1
+    endfunc
+
+    func add(amount: str)
+        self.add(int(amount))
     endfunc
 endstruct
 
@@ -22,4 +26,7 @@ func main()
     print(sales["books"].value, sales["food"].value)  ' 1500 700
     print(sales["books"].changes)  ' 1
     print(sales["books"].with_tax)  ' 1650
+    sales["food"].add(10, times=2)
+    sales["food"].add("3")
+    print(sales["food"].value)  ' 723
 endfunc

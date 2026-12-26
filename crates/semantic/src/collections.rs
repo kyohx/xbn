@@ -193,8 +193,8 @@ impl Analyzer<'_, '_> {
                 "フィールド参照には構造体が必要です".into(),
             ));
         };
-        if borrow && let Some(method) = self.lookup_method(id, name)? {
-            if method.ast.property {
+        if borrow && let Some(method) = self.lookup_methods(id, name)? {
+            if method.clone().next().unwrap().ast.property {
                 return Err(Diagnostic::new(
                     name.span,
                     format!("プロパティ `{}` には代入できません", name.text),

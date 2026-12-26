@@ -96,6 +96,22 @@ true false
 exit true false
 OUTPUT
 
+gc_case method-defaults 1 0 0 <<'OUTPUT'
+receiver
+mark 5
+replace 5
+mark 7
+body 31 6 7
+5 53
+53
+receiver
+mark 7
+caught 53
+receiver
+argument failed
+false
+OUTPUT
+
 gc_case generic-methods 1 0 0 <<'OUTPUT'
 31 53
 31

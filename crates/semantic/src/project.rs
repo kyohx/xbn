@@ -174,7 +174,7 @@ impl DeclaredFunction<'_> {
 struct DeclaredStruct<'a> {
     fields: &'a [Parameter],
     explicit: Option<usize>,
-    methods: HashMap<&'a str, usize>,
+    methods: HashMap<&'a str, Vec<usize>>,
     public: bool,
     type_arity: usize,
     constructor: Option<usize>,
@@ -291,13 +291,16 @@ impl<'a> World<'a> {
                                 return Err(ProjectDiagnostic { module, diagnostic: Diagnostic::new(span,
                                     "メソッドは受け手の借用を stream に持ち出せないため、`yield` は使えません".into()) });
                             }
-                            member_functions
-                                .insert(method.name.text.as_str(), world.functions.len());
+                            let group = member_functions
+                                .entry(method.name.text.as_str())
+                                .or_default();
+                            let required =
+                                register_overload(&world.functions, group, method, module)?;
                             world.functions.push(DeclaredFunction {
                                 ast: Cow::Borrowed(method),
                                 id: next_id(type_params, &mut concrete_count),
                                 module,
-                                required: method.params.len(),
+                                required,
                                 first_default: 0,
                                 applied: Vec::new(),
                                 yields: false,
@@ -428,30 +431,7 @@ impl<'a> World<'a> {
                         let Symbol::Functions(group) = symbol else {
                             return Err(duplicate(module, &ast.name));
                         };
-                        if group.iter().any(|id| {
-                            world.functions[*id]
-                                .ast
-                                .params
-                                .iter()
-                                .map(|p| &p.ty)
-                                .eq(ast.params.iter().map(|p| &p.ty))
-                        }) {
-                            return Err(duplicate(module, &ast.name));
-                        }
-                        let required = ast
-                            .params
-                            .iter()
-                            .take_while(|p| p.default.is_none())
-                            .count();
-                        if let Some(parameter) =
-                            ast.params[required..].iter().find(|p| p.default.is_none())
-                        {
-                            return Err(report(Diagnostic::new(
-                                parameter.name.span,
-                                "デフォルト引数は仮引数の末尾に並べてください".into(),
-                            )));
-                        }
-                        group.push(world.functions.len());
+                        let required = register_overload(&world.functions, group, ast, module)?;
                         world.functions.push(DeclaredFunction {
                             ast: Cow::Borrowed(ast),
                             id,
@@ -747,6 +727,23 @@ impl<'a> World<'a> {
                 .map(|field| field.name.text.clone())
                 .collect();
         }
+        // An omitted-argument method wrapper receives the already pinned receiver
+        // in slot zero. Keep its slot out of the lexical scope of defaults.
+        let receiver_slots = if let FunctionKind::Method(ty) = &function.kind {
+            let span = function.ast.name.span;
+            let local = analyzer.allocate_local(ty, span)?;
+            if let Type::Struct(owner) = ty {
+                analyzer.member_owner = Some((owner.module, owner.item));
+            }
+            args.push(HirExpr {
+                span,
+                ty: ty.clone(),
+                kind: HirExprKind::Local(local),
+            });
+            1
+        } else {
+            0
+        };
         // Reserve the ABI prefix for caller-supplied fields. Field names stay
         // unavailable in defaults until their own declaration has been reached.
         for p in function
@@ -758,7 +755,7 @@ impl<'a> World<'a> {
         {
             analyzer.declare_local(&p.name, p.ty.clone(), true)?;
         }
-        let mut incoming = (0..arity as u32).map(LocalId);
+        let mut incoming = (receiver_slots..receiver_slots + arity as u32).map(LocalId);
         for parameter in &function.ast.params {
             let ty = parameter.ty.clone();
             let supplied = if !parameter.private || parameter.default.is_none() {
@@ -803,6 +800,15 @@ impl<'a> World<'a> {
             // Defaults have already produced all physical fields. Avoid a second
             // generated call frame just to allocate the record.
             self.construct_record(args, function.result(), span)
+        } else if receiver_slots != 0 {
+            HirExpr {
+                span,
+                ty: function.result(),
+                kind: HirExprKind::Call {
+                    callee: Callee::Method(function.id),
+                    args,
+                },
+            }
         } else {
             direct_call(function.id, args, function.result(), span)
         };
@@ -811,7 +817,7 @@ impl<'a> World<'a> {
         } else {
             HirStmt::Return(Some(call))
         });
-        Ok(analyzer.function(statements, arity))
+        Ok(analyzer.function(statements, arity + receiver_slots as usize))
     }
 
     pub(super) fn binding(
@@ -894,14 +900,17 @@ impl<'a> World<'a> {
         namespace.types.get(name.text.as_str()).cloned()
     }
 
-    pub(super) fn method(
-        &self,
+    pub(super) fn methods<'m>(
+        &'m self,
         caller: ModuleId,
         id: &Nominal,
         name: &Name,
-    ) -> Result<Option<&DeclaredFunction<'a>>, Diagnostic> {
+    ) -> Result<
+        Option<impl Iterator<Item = &'m DeclaredFunction<'a>> + Clone + use<'m, 'a>>,
+        Diagnostic,
+    > {
         let record = &self.structs[&(id.module, id.item)];
-        let Some(&index) = record.methods.get(name.text.as_str()) else {
+        let Some(indices) = record.methods.get(name.text.as_str()) else {
             return Ok(None);
         };
         if caller.0 != id.module && !record.public {
@@ -913,7 +922,7 @@ impl<'a> World<'a> {
                 ),
             ));
         }
-        Ok(Some(&self.functions[index]))
+        Ok(Some(indices.iter().map(|&i| &self.functions[i])))
     }
 
     pub(super) fn struct_arity(&self, id: &Nominal) -> usize {
@@ -1248,6 +1257,41 @@ impl<'a> World<'a> {
         }
         Ok(functions)
     }
+}
+
+// Both namespaces use the same signature and trailing-default rules.
+fn register_overload(
+    functions: &[DeclaredFunction<'_>],
+    group: &mut Vec<usize>,
+    ast: &Function,
+    module: ModuleId,
+) -> Result<usize, ProjectDiagnostic> {
+    if group.iter().any(|&id| {
+        functions[id]
+            .ast
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .eq(ast.params.iter().map(|p| &p.ty))
+    }) {
+        return Err(duplicate(module, &ast.name));
+    }
+    let required = ast
+        .params
+        .iter()
+        .take_while(|p| p.default.is_none())
+        .count();
+    if let Some(p) = ast.params[required..].iter().find(|p| p.default.is_none()) {
+        return Err(ProjectDiagnostic {
+            module,
+            diagnostic: Diagnostic::new(
+                p.name.span,
+                "デフォルト引数は仮引数の末尾に並べてください".into(),
+            ),
+        });
+    }
+    group.push(functions.len());
+    Ok(required)
 }
 
 fn duplicate(module: ModuleId, name: &Name) -> ProjectDiagnostic {

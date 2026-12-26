@@ -1186,9 +1186,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 let receiver = self.receiver_value(target)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.lookup_method(id, name)?
+                    && let Some(method) = self.lookup_methods(id, name)?
                 {
-                    if !method.ast.property {
+                    if !method.clone().next().unwrap().ast.property {
                         return Err(Diagnostic::new(
                             name.span,
                             format!(
@@ -1675,7 +1675,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             {
                 let receiver = self.receiver_value(source)?;
                 if let Type::Struct(id) = &receiver.ty
-                    && let Some(method) = self.lookup_method(id, name)?
+                    && let Some(method) = self.lookup_methods(id, name)?
                 {
                     return self.method_call(source, receiver, name, method, actual, span);
                 }
