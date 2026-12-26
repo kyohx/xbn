@@ -535,7 +535,17 @@ impl Init<'_, '_> {
                 {
                     return Ok(ex);
                 }
-                ex.join(Edge::Throw(None), s.clone());
+                // A wrapping integer array update only reads and writes a word.
+                // The index and operand exceptions were recorded above.
+                let wrapping_update = self.world.checks == OverflowChecks::Off
+                    && matches!(&target.ty, Type::Array(element, _) if **element == Type::Int)
+                    && matches!(
+                        operator,
+                        Some(NumericBinary::Add | NumericBinary::Subtract | NumericBinary::Multiply)
+                    );
+                if !wrapping_update {
+                    ex.join(Edge::Throw(None), s.clone());
+                }
                 Edge::Next
             }
             If {

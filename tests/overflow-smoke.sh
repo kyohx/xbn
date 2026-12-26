@@ -103,10 +103,48 @@ OUT
 cmp "$overflow_dir/checked" "$overflow_dir/default"
 "$xbn" run --overflow-checks=on "$overflow_dir/main.xbn" -- --overflow-checks=off > "$overflow_dir/on"
 cmp "$overflow_dir/default" "$overflow_dir/on"
+"$xbn" run --overflow-checks=off "$overflow_dir/main.xbn" -- --overflow-checks=off > "$overflow_dir/run-off"
+cmp "$overflow_dir/wrapped" "$overflow_dir/run-off"
 "$xbn" build --emit=obj --overflow-checks=off "$overflow_dir/main.xbn" -o "$overflow_dir/program.o"
 cc "$overflow_dir/program.o" "$workdir/target/release/libxb_runtime.a" $native_libs -o "$overflow_dir/program"
 "$overflow_dir/program" --overflow-checks=off > "$overflow_dir/off"
 cmp "$overflow_dir/wrapped" "$overflow_dir/off"
+
+# Check each operation independently, since the first error stops evaluation.
+{
+    cat <<'XBN'
+import test
+struct Item
+    n: int
+endstruct
+func test_checked()
+    const HI = 9223372036854775807
+    const LO = -9223372036854775808
+    let hi = HI
+    let lo = LO
+    let a = [hi, lo, hi]
+    let item = Item(hi)
+XBN
+    for statement in 'print(hi + 1)' 'print(lo - 1)' 'print(hi * 2)' 'print(-lo)' \
+        'print(lo // -1)' 'print(2 ** 63)' 'print(3 ** 4294967296)' \
+        'a[0] += 1' 'a[1] -= 1' 'a[2] *= 2' 'item.n += 1' 'hi += 1'; do
+        cat <<XBN
+    try
+        $statement
+        test.assert(false, "$statement")
+    catch e: OverflowError
+    endtry
+XBN
+    done
+    cat <<'XBN'
+    test.assert_equal(a[0], HI)
+    test.assert_equal(a[1], LO)
+    test.assert_equal(a[2], HI)
+endfunc
+XBN
+} > "$overflow_dir/test_checked.xbn"
+"$xbn" test --overflow-checks=on --quiet "$overflow_dir/test_checked.xbn" > "$overflow_dir/result"
+grep -Fq '1 passed, 0 failed, 0 errors' "$overflow_dir/result"
 
 cat > "$overflow_dir/test_wrap.xbn" <<'XBN'
 import test
@@ -121,6 +159,13 @@ if "$xbn" test --quiet --overflow-checks=on "$overflow_dir/test_wrap.xbn" > "$ov
 fi
 grep -Fq OverflowError "$workdir/stderr"
 
+overflow_rejects() {
+    if "$xbn" check --overflow-checks="$1" "$overflow_dir/$2.xbn" 2> "$workdir/stderr"; then
+        exit 1
+    fi
+    grep -Fq "$3" "$workdir/stderr"
+}
+
 cat > "$overflow_dir/constructor.xbn" <<'XBN'
 struct Box
     n: int
@@ -133,25 +178,47 @@ func main()
 endfunc
 XBN
 "$xbn" check --overflow-checks=on "$overflow_dir/constructor.xbn"
-if "$xbn" check --overflow-checks=off "$overflow_dir/constructor.xbn" 2> "$workdir/stderr"; then
-    exit 1
-fi
-grep -Fq '未初期化のフィールド' "$workdir/stderr"
+overflow_rejects off constructor '未初期化のフィールド'
 sed 's/let x = .*/let x = 1/' "$overflow_dir/constructor.xbn" > "$overflow_dir/missing.xbn"
+cat > "$overflow_dir/array-ctor.xbn" <<'XBN'
+struct Box
+    n: int
+    init(items: int[])
+        try
+            items[0] += 1
+            self.n = 1
+        catch e: OverflowError
+        endtry
+    endinit
+endstruct
+func main()
+    let b = Box([9223372036854775807])
+endfunc
+XBN
+"$xbn" check --overflow-checks=off "$overflow_dir/array-ctor.xbn"
+overflow_rejects on array-ctor '未初期化のフィールド'
+sed 's/OverflowError/IndexError/' "$overflow_dir/array-ctor.xbn" > "$overflow_dir/index-ctor.xbn"
+
 cat > "$overflow_dir/constant.xbn" <<'XBN'
 const BAD = 9223372036854775807 + 1
 func main()
 endfunc
 XBN
+cat > "$overflow_dir/enum.xbn" <<'XBN'
+enum Limits
+    High = 9223372036854775807
+    Invalid
+endenum
+func main()
+endfunc
+XBN
+sed 's/const BAD = .*/const BAD = 9223372036854775808/' "$overflow_dir/constant.xbn" > "$overflow_dir/literal.xbn"
 for mode in on off; do
-    if "$xbn" check --overflow-checks="$mode" "$overflow_dir/missing.xbn" 2> "$workdir/stderr"; then
-        exit 1
-    fi
-    grep -Fq '未初期化のフィールド' "$workdir/stderr"
-    if "$xbn" check --overflow-checks="$mode" "$overflow_dir/constant.xbn" 2> "$workdir/stderr"; then
-        exit 1
-    fi
-    grep -Fq '定数式が int の範囲を超えています' "$workdir/stderr"
+    overflow_rejects "$mode" missing '未初期化のフィールド'
+    overflow_rejects "$mode" index-ctor '未初期化のフィールド'
+    overflow_rejects "$mode" enum '列挙値が int の範囲外です'
+    overflow_rejects "$mode" literal '整数リテラルが int の範囲を超えています'
+    overflow_rejects "$mode" constant '定数式が int の範囲を超えています'
 done
 if "$xbn" check --overflow-checks=invalid "$overflow_dir/main.xbn" 2> "$workdir/stderr"; then
     exit 1
