@@ -2,10 +2,17 @@
 import net
 import test
 
+func close_resource[T: Closeable](resource: T)
+    resource.close()
+    test.assert(is_closed(resource))
+    test.assert(resource.is_closed())
+endfunc
+
 func main()
     let listener: net.TcpListener = net.tcp_listen("127.0.0.1", 0)
     let client: net.TcpStream = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
     let server = net.tcp_accept(listener)
+    test.assert(not listener.is_closed())
     test.assert(not is_closed(listener))
     with active = listener
         test.assert(net.tcp_local_port(active) > 0)
@@ -15,6 +22,7 @@ func main()
         net.tcp_local_port(listener)
         throw AssertionError("TCP の待ち受けが閉じていません")
     catch error: NetworkError
+        close_resource(listener)
         net.tcp_close(listener)
     endtry
     test.assert_equal(len(net.tcp_read(server, 0)), 0, "0バイトの読み取り")
@@ -41,6 +49,7 @@ func main()
     test.assert_equal(len(net.tcp_read(server, 65536)), 0)
     test.assert(not is_closed(server))
     let borrowed = server
+    close_resource(server)
     net.tcp_close(server)
     test.assert(is_closed(borrowed))
     try
@@ -58,6 +67,7 @@ func main()
         test.assert_equal(packet.sender_host, "127.0.0.1", "UDP 送信元")
         test.assert_equal(packet.sender_port, port, "UDP 送信ポート")
     endwith
+    close_resource(socket)
     test.assert(is_closed(socket))
     try
         net.udp_recv(socket)

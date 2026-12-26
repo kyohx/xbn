@@ -156,26 +156,49 @@ impl Analyzer<'_, '_> {
                         "`is_closed()` には引数が1つ必要です".into(),
                     ));
                 };
-                let value = self.expression(value, false, None)?;
-                use PublicType::{File, TcpListener, TcpStream, UdpSocket};
-                if !matches!(
-                    value.ty,
-                    Type::Stream(_) | Type::Standard(File | TcpStream | TcpListener | UdpSocket)
-                ) {
+                let source = value;
+                let receiver = self.receiver_value(source)?;
+                if matches!(receiver.ty, Type::Stream(_))
+                    || closeable::close_op(&receiver.ty).is_some()
+                {
+                    return Ok(Some(collections::builtin(
+                        Operation::IsClosed,
+                        vec![receiver],
+                        Type::Bool,
+                        span,
+                    )));
+                }
+                let conforms = match &receiver.ty {
+                    Type::Struct(id) => self.world.contracts.implements_closeable(id),
+                    Type::Param(_) => {
+                        self.receiver_contract(&receiver.ty, name)? == Some(closeable::ID)
+                    }
+                    _ => false,
+                };
+                if !conforms {
                     return Err(Diagnostic::new(
-                        value.span,
+                        source.span,
                         format!(
-                            "`is_closed()` にはストリーム、ファイルハンドル、ソケットのいずれかが必要です。引数の型は `{}` です",
-                            value.ty
+                            "`is_closed()` には Closeable を実装した値またはストリームが必要です。引数の型は `{}` です",
+                            receiver.ty
                         ),
                     ));
                 }
-                return Ok(Some(collections::builtin(
-                    Operation::IsClosed,
-                    vec![value],
-                    Type::Bool,
-                    span,
-                )));
+                let signatures = self
+                    .world
+                    .contract_methods(closeable::ID, name)
+                    .expect("predeclared Closeable method");
+                return self
+                    .method_call(
+                        source,
+                        receiver,
+                        name,
+                        signatures,
+                        Some(closeable::ID),
+                        &CallArguments::default(),
+                        span,
+                    )
+                    .map(Some);
             }
             "input" if args.len() <= 1 => (Operation::Input, Type::String),
             "read_line" if args.is_empty() => {

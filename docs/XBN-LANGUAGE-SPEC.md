@@ -812,6 +812,12 @@ endfunc
 
 別モジュールで使う契約は `pub interface` で公開し、`labels.Labeled` のように参照する。異なるモジュールにある同名の契約は別の宣言である。公開する契約のシグネチャや公開宣言の制約に、非公開の型や契約は使えない。
 
+##### 組み込みの Closeable
+
+資源を閉じる構造体は `implements Closeable` を宣言し、公開メソッド `close()` と `is_closed() -> bool` を定義する。[ゲートの例](../examples/closeable.xbn)のように、組み込み関数 `is_closed(value)` からも状態を問い合わせられる。利用者が宣言した同名のインターフェースは別の契約となる。
+
+`T: Closeable` を指定した関数では `value.close()`、`value.is_closed()`、`is_closed(value)` を使える。ファイルとソケットもこの契約を満たす。`Closeable` の実装だけでは `with` の対象にはならない。
+
 ### 5.4 モジュール
 
 `import string` は標準モジュールを読み込み、`import .math_utils` はローカルの `math_utils.xbn` を読み込む。ローカル import はドット1個と名前で記述する。`import` の直後には1文字以上のスペースかタブが必要で、`.` とモジュール名の間に空白やコメントは置けない。`import.math_utils`、`import. math_utils`、`import . math_utils` は構文エラーとする。公開された関数は `math_utils.square(5)`、公開型は `math_utils.Point` のように修飾して参照する。公開には `pub` を使う。

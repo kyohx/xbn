@@ -11,7 +11,12 @@ impl<'a> World<'a> {
     ) -> bool {
         let ns = &self.modules[caller.0];
         match qualifier {
-            None => ns.contracts.contains_key(name.text.as_str()),
+            None => {
+                ns.contracts.contains_key(name.text.as_str())
+                    || (name.text == closeable::NAME
+                        && !ns.types.contains_key(name.text.as_str())
+                        && !ns.symbols.contains_key(name.text.as_str()))
+            }
             Some(q) => ns
                 .imports
                 .get(&q.text)

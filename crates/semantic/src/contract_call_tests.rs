@@ -352,3 +352,135 @@ endfunc
     let converted = "struct No\nvalue:int\nendstruct\nfunc make(n:int,a:float)->Log\nreturn Log(n)\nendfunc\nfunc make(n:int,a:str)->No\nreturn No(n)\nendfunc\nfunc read[T:Left](v:T)->int\nreturn v.write()\nendfunc\nfunc via[X](n:X)->int\nreturn read(make(n+1,1))\nendfunc\n";
     lower(DECLS, converted, "print(via(3))").unwrap();
 }
+
+const RESOURCE: &str = "struct S implements Closeable
+closed:bool
+func close()
+self.closed=true
+endfunc
+func is_closed()->bool
+return self.closed
+endfunc
+endstruct
+";
+
+#[test]
+fn builtin_closeable_requires_its_own_declaration_and_public_signatures() {
+    let use_s = "print(is_closed(S(false)))";
+    lower(RESOURCE, "", use_s).unwrap();
+    for wrong in [
+        RESOURCE.replace(" implements Closeable", ""),
+        format!(
+            "interface Closeable\nfunc close()\nfunc is_closed()->bool\nendinterface\n{RESOURCE}"
+        ),
+        RESOURCE.replace("func close()", "private func close()"),
+        RESOURCE.replace("func is_closed()", "private func is_closed()"),
+        RESOURCE.replace("func is_closed()->bool", "func is_closed(x:int=0)->bool"),
+        RESOURCE.replace("func close()", "func other()"),
+    ] {
+        assert!(lower(&wrong, "", use_s).is_err(), "{wrong}");
+    }
+    lower(
+        "interface Closeable\nfunc close()\nfunc is_closed()->bool\nendinterface\n",
+        RESOURCE,
+        "S(false).close()",
+    )
+    .unwrap();
+    assert!(
+        lower(
+            RESOURCE,
+            "func test[T:Closeable](v:T)\nprint(v.missing())\nendfunc\n",
+            ""
+        )
+        .is_err()
+    );
+    assert!(
+        lower(
+            RESOURCE,
+            "func accept[T:Closeable](v:T)\nv.close()\nendfunc\n",
+            "accept(1)"
+        )
+        .is_err()
+    );
+    assert!(lower(RESOURCE, "", "with v=S(false)\nendwith").is_err());
+    let partial = RESOURCE.replace(
+        "closed:bool",
+        "closed:bool\ninit()\nprint(is_closed(self))\nself.closed=true\nendinit",
+    );
+    assert!(lower(&partial, "", "").is_err());
+}
+
+#[test]
+fn forwarding_from_standard_calls_uses_only_guaranteed_result_types() {
+    use xb_abi::standard::Module as Std;
+    let check = |extra: &str, body: &str, main: &str| {
+        let program = xb_syntax::parse(&format!(
+            "import files\nimport net\nimport regex\nimport math\n\
+             func query[T:Closeable](v:T)->bool\nreturn is_closed(v)\nendfunc\n\
+             {extra}func relay[X](v:X)->bool\n{body}\nendfunc\nfunc main()\n{main}\nendfunc"
+        ))?;
+        analyze_project(
+            &[Module {
+                program: &program,
+                imports: [Std::Files, Std::Net, Std::Regex, Std::Math]
+                    .into_iter()
+                    .map(|m| (m.name().into(), ModuleId::for_standard(m)))
+                    .collect(),
+            }],
+            &[ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    for (expr, arg) in [
+        (r#"files.open("data",mode=v)"#, r#""rb""#),
+        (r#"net.tcp_listen("localhost",v)"#, "0"),
+        (r#"net.tcp_connect("localhost",v)"#, "80"),
+        (r#"net.udp_bind("localhost",v)"#, "0"),
+    ] {
+        for body in [
+            format!("return query({expr})"),
+            format!("let handle={expr}\nreturn query(handle)"),
+        ] {
+            check("", &body, &format!("print(relay({arg}))")).unwrap();
+            // The ABI's result is evidence, not permission to skip argument checks.
+            assert!(check("", &body, "print(relay(false))").is_err());
+        }
+    }
+    for bad in [
+        "files.open(4,v)",
+        "files.open(v)",
+        "files.missing(v)",
+        "files.read_text(v)",
+        "v",
+    ] {
+        assert!(
+            check("", &format!("return query({bad})"), "").is_err(),
+            "{bad}"
+        );
+    }
+    // Overloaded is_match returns bool for both pattern types.
+    let factory = "func choose(x:bool)->files.File\nreturn files.open(\"data\",\"rb\")\nendfunc\n\
+                   func choose(x:str)->int\nreturn 1\nendfunc\n";
+    check(
+        factory,
+        "return query(choose(regex.is_match(v,\"s\")))",
+        "print(relay(\"s\"),relay(regex.compile(\"s\")))",
+    )
+    .unwrap();
+    // abs has different return types. Neither overload may be silently picked
+    // to prove the contract, even when a particular specialization would fit.
+    for (resource_arg, other_arg, input) in [("int", "float", "1"), ("float", "int", "1.5")] {
+        let factory = format!(
+            "func choose(x:{resource_arg})->files.File\nreturn files.open(\"data\",\"rb\")\nendfunc\n\
+                               func choose(x:{other_arg})->int\nreturn 1\nendfunc\n"
+        );
+        assert!(
+            check(
+                &factory,
+                "return query(choose(math.abs(v)))",
+                &format!("print(relay({input}))")
+            )
+            .is_err()
+        );
+    }
+}

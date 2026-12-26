@@ -127,12 +127,15 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | 型 | `true` になる条件 |
 | --- | --- |
 | `stream[T]` | 反復を終え、後始末が済んだ |
+| `Closeable` を実装した構造体 | 公開メソッド `is_closed()` が `true` を返した |
 | `files.File` | `files.close()` や `with` で閉じた |
 | `net.TcpStream` | `net.tcp_close()` や `with` で閉じた |
 | `net.TcpListener` | `net.tcp_close()` や `with` で閉じた |
 | `net.UdpSocket` | `net.udp_close()` や `with` で閉じた |
 
 ストリームの作成直後、値を生成している間、`yield` で一時停止している間は `false` を返す。最後の値を受け取った直後も、反復を終えるまでは `false` を返す。後始末から例外が伝播した場合も、その反復は終了し、`true` を返す。
+
+標準のファイル・ソケットでは `handle.close()` も既存のクローズ関数を呼ぶ。`handle.is_closed()` は `is_closed(handle)` と同じ状態を返す。
 
 ファイルを末尾まで読んだ場合や TCP の相手が送信を終えた場合も、手元のハンドルが開いていれば `false` を返す。同じ値を共有する変数からは同じ状態が見える。
 

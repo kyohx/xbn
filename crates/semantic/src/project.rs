@@ -220,6 +220,36 @@ fn next_id(type_params: &[Name], count: &mut usize) -> FunctionId {
 }
 
 impl<'a> World<'a> {
+    fn register_contract_methods(
+        &mut self,
+        owner: types::DeclId,
+        module: ModuleId,
+        methods: &'a [Function],
+    ) -> Result<(), ProjectDiagnostic> {
+        for (ordinal, method) in methods.iter().enumerate() {
+            let group = self
+                .contract_groups
+                .entry(owner)
+                .or_default()
+                .entry(&method.name.text)
+                .or_default();
+            let i = self.signatures.len();
+            let required = register_overload(&self.signatures, group, method, module)?;
+            self.signature_keys.push((owner, ordinal));
+            self.signatures.push(DeclaredFunction {
+                ast: Cow::Borrowed(method),
+                id: FunctionId(i),
+                module,
+                required,
+                first_default: 0,
+                applied: Vec::new(),
+                yields: false,
+                kind: FunctionKind::Ordinary,
+            });
+        }
+        Ok(())
+    }
+
     fn new(
         modules: &'a [Module<'_>],
         programs: &'a [Program],
@@ -244,6 +274,9 @@ impl<'a> World<'a> {
             instances: RefCell::default(),
             enums: HashMap::new(),
         };
+        if world.contracts.uses_closeable() {
+            world.register_contract_methods(closeable::ID, ModuleId(0), &*closeable::SIGNATURES)?;
+        }
         let mut main = None;
         let mut tests = Vec::new();
         let mut concrete_count = 0;
@@ -268,28 +301,7 @@ impl<'a> World<'a> {
                         methods,
                     } => {
                         namespace.contracts.insert(&name.text, *public);
-                        for (ordinal, method) in methods.iter().enumerate() {
-                            let group = world
-                                .contract_groups
-                                .entry(owner)
-                                .or_default()
-                                .entry(&method.name.text)
-                                .or_default();
-                            let i = world.signatures.len();
-                            let required =
-                                register_overload(&world.signatures, group, method, module)?;
-                            world.signature_keys.push((owner, ordinal));
-                            world.signatures.push(DeclaredFunction {
-                                ast: Cow::Borrowed(method),
-                                id: FunctionId(i),
-                                module,
-                                required,
-                                first_default: 0,
-                                applied: Vec::new(),
-                                yields: false,
-                                kind: FunctionKind::Ordinary,
-                            });
-                        }
+                        world.register_contract_methods(owner, module, methods)?;
                     }
                     Item::Alias { name, ty, public } => {
                         if *public {
