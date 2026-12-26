@@ -87,7 +87,7 @@ check_xbn_test() {
         return 1
     }
     test ! -s "$workdir/stderr" || { cat "$workdir/stderr" >&2; return 1; }
-    grep -qx '1 passed, 0 failed, 0 errors' "$workdir/stdout"
+    grep -qx "${2:-1} passed, 0 failed, 0 errors" "$workdir/stdout"
 }
 
 check_runtime_diagnostic() {

@@ -34,7 +34,7 @@ check_xbn_test "$fixtures/m8/struct-defaults/test_struct_defaults.xbn"
 
 check_xbn_test "$fixtures/m8/generic-modules/test_generic_modules.xbn"
 
-check_xbn_test "$fixtures/m8/interfaces/test_contracts.xbn"
+check_xbn_test "$fixtures/m8/interfaces/test_contracts.xbn" 2
 
 build examples/shipping-labels.xbn
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
