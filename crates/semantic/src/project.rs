@@ -193,6 +193,7 @@ pub(super) struct World<'a> {
     // A signature index is internal to this table; no contract is a runtime function.
     signature_keys: Vec<(types::DeclId, usize)>,
     template_owners: HashMap<(usize, usize), types::DeclId>,
+    pub(super) forbidden_forwards: RefCell<HashSet<(usize, usize, usize)>>,
     pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::DeclId>>>>,
     pub(super) contract_sites: RefCell<HashMap<(usize, usize), types::DeclId>>,
     functions: Vec<DeclaredFunction<'a>>,
@@ -227,6 +228,7 @@ impl<'a> World<'a> {
             signatures: Vec::new(),
             signature_keys: Vec::new(),
             template_owners: HashMap::new(),
+            forbidden_forwards: RefCell::default(),
             abstract_bounds: RefCell::default(),
             contract_sites: RefCell::default(),
             functions: Vec::new(),

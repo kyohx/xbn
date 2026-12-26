@@ -3,8 +3,8 @@ pub use xb_abi::numeric::Binary as NumericBinary;
 mod argument_names;
 mod collections;
 mod conditional;
-mod contract_forward;
 mod constructors;
+mod contract_forward;
 mod flow;
 mod format;
 mod generics;
@@ -1663,6 +1663,21 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         return Err(Diagnostic::new(span, "型引数の個数が不正です".into()));
                     }
                     if !inferred.is_empty() {
+                        if !self.type_arguments.is_empty()
+                            && self.world.forbidden_forwards.borrow().contains(&(
+                                self.module.0,
+                                span.start,
+                                function.ast.name.span.start,
+                            ))
+                        {
+                            return Err(Diagnostic::new(
+                                span,
+                                format!(
+                                    "関数 `{}` が要求するインターフェースは呼び出し元の型パラメータで保証されていません",
+                                    name.text
+                                ),
+                            ));
+                        }
                         self.world.check_function_args(function, &inferred, span)?;
                     }
                     let parameters = function

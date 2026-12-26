@@ -94,17 +94,44 @@ fn declared_bound_survives_generic_struct_fields_and_forwarded_values() {
 #[test]
 fn specializing_an_unbounded_template_does_not_grant_an_interface() {
     let need = "func need[T:Left](x:T) -> int\nreturn x.write()\nendfunc\n";
-    for call in ["return need(v)", "return need[X](v)", "let alias_v=v\nreturn need(alias_v)", "let values=[v]\nreturn need(values[0])"] {
-        let f=format!("{need}func delegate[X](v:X) -> int\n{call}\nendfunc\n");
+    for call in [
+        "return need(v)",
+        "return need[X](v)",
+        "let alias_v=v\nreturn need(alias_v)",
+        "let values=[v]\nreturn need(values[0])",
+    ] {
+        let f = format!("{need}func delegate[X](v:X) -> int\n{call}\nendfunc\n");
         for main in ["", "print(delegate(Log(0)))"] {
-            let e=lower(DECLS,&f,main).unwrap_err();
-            assert!(e.span.start < e.span.end,"{call}: {e:?}");
+            let e = lower(DECLS, &f, main).unwrap_err();
+            assert!(e.span.start < e.span.end, "{call}: {e:?}");
         }
     }
     // Existing templates may perform numeric operations once X is known. This
     // is unrelated to the following call, whose argument has concrete type Log.
-    let good=format!("{need}func numeric[X](v:X, known:Log) -> int\nlet n=v+1\nprint(n)\nreturn need(known)\nendfunc\n");
-    lower(DECLS,&good,"print(numeric(12,Log(0)))").unwrap();
-    let not_forwarded=format!("{need}func named[X](v:X) -> int\nlet known=Log(1)\nreturn need(known)\nendfunc\n");
-    lower(DECLS,&not_forwarded,"print(named(Log(0)))").unwrap();
+    let good = format!(
+        "{need}func numeric[X](v:X, known:Log) -> int\nlet n=v+1\nprint(n)\nreturn need(known)\nendfunc\n"
+    );
+    lower(DECLS, &good, "print(numeric(12,Log(0)))").unwrap();
+    let not_forwarded =
+        format!("{need}func named[X](v:X) -> int\nlet known=Log(1)\nreturn need(known)\nendfunc\n");
+    lower(DECLS, &not_forwarded, "print(named(Log(0)))").unwrap();
+}
+
+#[test]
+fn forwarding_uses_only_bounded_slots_and_checks_defaults_and_deep_results() {
+    let need = "func need[T:Left](x:T, count:int) -> int\nreturn x.write(count)\nendfunc\n";
+    let identity = "func id[A](v:A)->A\nreturn v\nendfunc\n";
+    let bad_default =
+        format!("{need}func delegate[A](x:A, n:int=need(x,0)) -> int\nreturn n\nendfunc\n");
+    assert!(lower(DECLS, &bad_default, "").is_err());
+    let bad_deep = format!(
+        "{need}{identity}func delegate[A](x:A) -> int\nlet copy=[id(id(x))]\nreturn need(copy[0],0)\nendfunc\n"
+    );
+    assert!(lower(DECLS, &bad_deep, "print(delegate(Log(0)))").is_err());
+    let good = format!("{need}func numeric[A](n:A) -> int\nreturn need(Log(1),n+1)\nendfunc\n");
+    lower(DECLS, &good, "print(numeric(2))").unwrap();
+    let optional = format!(
+        "{need}func typed[A](n:A, x:Log?) -> int\nif x!=null then\nreturn need(x,2)\nendif\nreturn 0\nendfunc\n"
+    );
+    lower(DECLS, &optional, "print(typed(3,Log(1)))").unwrap();
 }
