@@ -306,7 +306,7 @@ endfunc
 
 インターフェースは、構造体に求めるメソッドの契約を表す。異なる具体型に同じ操作を要求できるが、実行時に型を調べて呼び出し先を選ぶことはない。コンパイラは具体型ごとに契約を検査し、その型のメソッドを直接呼び出す。
 
-### 宣言、実装、利用
+### 通常のインターフェース
 
 契約にはメソッド名、引数、戻り値を書く。フィールドやメソッドの本体、仮引数の既定値は書けない。構造体は `implements` で契約を指定する。たとえば `show_label` に渡せるのは、単に `label()` を持つ型ではなく、`Named` を実装する型である。
 
@@ -352,7 +352,13 @@ team:XBN
 
 他のモジュールに公開する契約は `pub interface` と宣言し、利用側は `import` と修飾名で参照する。型引数を持つ契約にも同じ公開範囲を適用する。公開する契約のシグネチャや型制約を通じて、別モジュールに非公開型を公開することはできない。契約名を変数や仮引数、戻り値の型にはできない。配列の要素型、Optional の中身、生成式にも使えない。値の型には具体型か型パラメータを使う。
 
-### 型引数と適合
+適合検査ではメソッド名、引数の個数・順序・型、戻り値型を照合する。仮引数の名前は一致しなくてよい。型エイリアスは展開して比較する。暗黙変換や既定引数で契約の不足を補わない。
+
+制約を通す呼び出しでは、契約側の引数の個数と型でメソッドを選び、指定された名前を契約側の同じ位置の仮引数名と照合する。具体型から直接呼ぶときは実装側の名前と既定値を使える。
+
+### ジェネリックインターフェース
+
+#### 型引数と適合
 
 `interface Sink[T]` のように宣言した契約では、メソッドの型に `T` を使える。構造体宣言の `implements Sink[int]` は `T` を `int` に置き換えた契約を指す。型引数は宣言と同じ個数を同じ順序で指定し、省略しない。
 
@@ -362,11 +368,11 @@ interface Sink[T]
 endinterface
 ```
 
-この契約の `put(value: T)` に対し、`Sink[int]` の実装には `put(value: int)` が要る。メソッド名、引数の個数・順序・型、戻り値型が一致しなければコンパイルエラーとする。仮引数の名前は一致しなくてよい。型エイリアスは展開して比較する。暗黙変換や既定引数で契約の不足を補わない。
+この契約の `put(value: T)` に対し、`Sink[int]` の実装には `put(value: int)` が要る。型引数を代入した後は通常のインターフェースと同じ規則で適合を検査する。
 
 `Sink[int]` と `Sink[str]` は別の契約である。同じ構造体が両方を宣言する場合、それぞれのシグネチャに一致する実装が要る。型エイリアスの展開後に同じ契約が重複する宣言は拒否する。戻り値型だけが異なるメソッドは、通常のメソッドと同じく定義できない。
 
-### 型制約と推論
+#### 型制約と推論
 
 ジェネリック関数や構造体の型パラメータには、`S: Sink[int]` や `S: Sink[T]` と書ける。制約付きの本体では、その制約が保証するメソッドを呼び出せる。別のジェネリック関数に型パラメータを渡すときも、呼び出し元の制約が型引数まで一致する契約を保証しなければならない。
 
@@ -398,7 +404,7 @@ endfunc
 
 期待出力は `7`、`8`、`0`。値渡しのため、元の `counter` は更新されない。
 
-制約を通す呼び出しでは、契約側の引数の個数と型でメソッドを選び、指定された名前を契約側の同じ位置の仮引数名と照合する。たとえば実装が `put(n: int = 9)` でも、`Sink[int]` を通すなら `sink.put(value=7)` は通り、`sink.put(n=7)` と `sink.put()` は通らない。具体型から直接呼ぶときは実装側の名前と既定値を使える。
+実装が `put(n: int = 9)` でも、`Sink[int]` を通すなら `sink.put(value=7)` は通り、`sink.put(n=7)` と `sink.put()` は通らない。
 
 型引数の明示指定は宣言順にすべてを書く。省略した呼び出しでは、まず実引数から型を求める。`put_one(counter, 7)` で `counter` の型が `Counter` なら、`S = Counter`、`T = int` となる。ここで求めた型や明示した型を変更せず、`Counter` が `Sink[int]` を実装するか調べる。
 
@@ -406,23 +412,69 @@ endfunc
 
 v0.2 では、インターフェースの継承、1つの型パラメータへの複数制約、ジェネリック構造体自身の `implements` は扱わない。
 
-### `with` の終了処理
+### Closeable
 
-処理系は `ContextManager[T]` と `Closeable` を別の契約として提供する。名前やメソッドの形が同じでも、利用者が定義した契約は宣言 ID が異なる。その契約だけを実装した型には、`with` も組み込みの `is_closed()` も使えない。`with` が要求するのは `ContextManager[T]`。開始時にブロックへ渡す値の型が `T` であり、終了処理を持つ管理対象と同じ型でなくてよい。
+処理系が提供する `Closeable` は、資源を閉じる操作と、その状態を問い合わせる操作の契約である。構造体で `implements Closeable` を宣言し、両方のメソッドを定義する。
 
 ```basic
-interface ContextManager[T]
-    func enter() -> T
-    func exit()
-endinterface
-
 interface Closeable
     func close()
     func is_closed() -> bool
 endinterface
 ```
 
-`Closeable` だけでは `with` を使えない。逆に、状態を問い合わせる必要のない管理対象は `ContextManager[T]` だけを実装できる。次の設計例では、利用者はファイルを操作し、閉じる処理は `LoggedFile` に任せる。`LoggedFile.write()` も通常のメソッドとして使える。
+次の例は、クローズ前後の状態を持つ構造体である。
+
+```basic
+struct Resource implements Closeable
+    private closed: bool = false
+
+    func close()
+        self.closed = true
+    endfunc
+
+    func is_closed() -> bool
+        return self.closed
+    endfunc
+endstruct
+
+func main()
+    let resource = Resource()
+    print(is_closed(resource))
+    resource.close()
+    print(is_closed(resource))
+endfunc
+```
+
+期待出力
+
+```text
+false
+true
+```
+
+`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` は処理系が `Closeable` に適合させる。既存のクローズ操作と状態問い合わせを利用する。
+
+`is_closed(value)` は `Closeable` に適合する値の `is_closed()` を呼ぶ。`T: Closeable` の型パラメータでも呼べる。状態を調べるだけで、読み込みやクローズはしない。`stream[T]` への問い合わせは [従来の規則](XBN-STANDARD-LIBRARY.md#17-クローズ状態) のままで、本体を開始・再開しない。
+
+名前やメソッドの形が同じでも、利用者が定義した契約は宣言 ID が異なる。その契約だけを実装した型は、組み込みの `is_closed()` の対象にならない。
+
+### ContextManager
+
+処理系が提供する `ContextManager[T]` は、`with` の開始・終了処理の契約である。開始時にブロックへ渡す値の型が `T` であり、終了処理を持つ管理対象と同じ型でなくてよい。
+
+```basic
+interface ContextManager[T]
+    func enter() -> T
+    func exit()
+endinterface
+```
+
+`with` が要求するのは処理系の `ContextManager[T]` である。同名の利用者定義の契約だけを実装した型は拒否する。`Closeable` だけでは `with` を使えない。資源のクローズ状態を持たない管理対象は `ContextManager[T]` だけを実装できる。
+
+#### 使用例
+
+`LoggedFile` は両方の契約を実装する。次の例では、利用者はファイルを操作し、終了処理は `LoggedFile` に任せる。`LoggedFile.write()` も通常のメソッドとして使える。
 
 ```basic
 import files
@@ -474,6 +526,8 @@ closed: log.txt
 true
 ```
 
+#### with の評価順と終了処理
+
 `with file = log` は次の順に実行する。
 
 1. 右辺を一度評価し、通常のメソッド呼び出しと同じ規則で管理対象を保持する。一時値も保持する。ブロック内で元の変数や格納先を置き換えても、終了時に対象を取り直さない。
@@ -488,11 +542,11 @@ true
 
 `exit()` は例外を引数に取らず、戻り値で例外を抑制しない。正常に戻れば元の例外や制御移動が続く。`exit()` から例外が伝播した場合は [`finally` の規則](XBN-LANGUAGE-SPEC.md#61-例外と診断) に従う。元の例外は新しい例外に置き換え、保留中の戻りや制御移動、通常の終了要求は取り消す。
 
-#### 標準ハンドルと状態問い合わせ
+#### 標準ハンドル
 
-対象は `files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` の4型である。各ハンドル型 `H` は、処理系が `ContextManager[H]` と `Closeable` の両方に適合させる。`enter()` は開き直さず同じハンドルを返し、`exit()` はその型の既存のクローズ操作を呼ぶ。既存の `with` の構文と動作は変わらない。別名で持っているハンドルや、ブロックから返したハンドルにも、閉じた状態が反映される。
+`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` の各ハンドル型 `H` は、処理系が `ContextManager[H]` に適合させる。`enter()` は開き直さず同じハンドルを返し、`exit()` はその型の既存のクローズ操作を呼ぶ。既存の `with` の構文と動作は変わらない。別名で持っているハンドルや、ブロックから返したハンドルにも、閉じた状態が反映される。
 
-`is_closed(value)` は `Closeable` に適合する値の `is_closed()` を呼ぶ。`T: Closeable` の型パラメータでも呼べる。状態を調べるだけで、読み込みやクローズはしない。`stream[T]` への問い合わせは [従来の規則](XBN-STANDARD-LIBRARY.md#17-クローズ状態) のままで、本体を開始・再開しない。この問い合わせだけでストリームを `with` に渡せるわけではない。
+ストリームは `is_closed()` で状態を問い合わせられるが、それだけでは `with` に渡せない。
 
 ### コンパイラ実装
 
