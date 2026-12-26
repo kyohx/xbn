@@ -1,5 +1,6 @@
 mod array_reads;
 mod exceptions;
+mod integer_ranges;
 mod iteration;
 mod stable;
 mod testing;
@@ -173,6 +174,9 @@ pub enum Instruction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegerBinary {
+    Add,
+    Subtract,
+    Multiply,
     Divide,
     Remainder,
     BitAnd,
@@ -489,6 +493,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         },
         current: Some(BlockId(0)),
         array_reads: array_reads::Reads::default(),
+        ranges: integer_ranges::Facts::default(),
         loop_targets: Vec::new(),
         span: Span { start: 0, end: 0 },
         handlers: Vec::new(),
@@ -582,6 +587,7 @@ struct Builder {
     program: MirFunction,
     current: Option<BlockId>,
     array_reads: array_reads::Reads,
+    ranges: integer_ranges::Facts,
     loop_targets: Vec<LoopTargets>,
     locals: Vec<Slot>,
     temporaries: Vec<Slot>,
@@ -933,7 +939,10 @@ impl Builder {
 
             self.start(body_block);
             self.array_reads = reads;
+            let facts = self.ranges.mark();
+            self.ranges.assume(&branch.condition, &branch.body, 4);
             self.statements(&branch.body);
+            self.ranges.restore(facts);
             self.finish(Terminator::Jump(join));
             self.start(next);
         }
@@ -1025,6 +1034,7 @@ impl Builder {
         step: &HirExpr,
         body: &[HirStmt],
     ) {
+        let range = self.ranges.loop_bounds(start, end, step);
         let in_bounds = bounded_array(start, end, step)
             .filter(|&array| stable::stable_length(body, array))
             .map(|array| (array, slot));
@@ -1064,7 +1074,10 @@ impl Builder {
         self.store(slot, value);
         self.push_loop_targets(exit, advance, self.locals.len());
         self.loop_targets.last_mut().unwrap().in_bounds = in_bounds;
+        let facts = self.ranges.mark();
+        self.ranges.push(slot, range);
         self.statements(body);
+        self.ranges.restore(facts);
         self.loop_targets.pop();
 
         self.finish(Terminator::Jump(advance));
@@ -1404,6 +1417,11 @@ impl Builder {
                 .call(expr, true)
                 .expect("call expression returns a value"),
             HirExprKind::Unary(op, operand) => {
+                if *op == UnaryOp::Negate && self.ranges.get(operand).0 > i64::MIN {
+                    let operand = self.expression(operand);
+                    let zero = self.integer(0);
+                    return self.integer_binary(IntegerBinary::Subtract, zero, operand);
+                }
                 let operand = self.expression(operand);
                 match op {
                     UnaryOp::Negate => {
@@ -1434,6 +1452,23 @@ impl Builder {
             HirExprKind::Binary(op, lhs, rhs) => {
                 if *op == BinaryOp::Coalesce {
                     return self.coalesce(lhs, rhs);
+                }
+                if matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
+                    && expr.ty == Type::Int
+                    && self
+                        .ranges
+                        .get(lhs)
+                        .result(*op, self.ranges.get(rhs))
+                        .is_some()
+                {
+                    let lhs = self.expression(lhs);
+                    let rhs = self.expression(rhs);
+                    let op = match op {
+                        BinaryOp::Add => IntegerBinary::Add,
+                        BinaryOp::Subtract => IntegerBinary::Subtract,
+                        _ => IntegerBinary::Multiply,
+                    };
+                    return self.integer_binary(op, lhs, rhs);
                 }
                 let lhs = self.expression(lhs);
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {

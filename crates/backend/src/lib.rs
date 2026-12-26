@@ -413,6 +413,9 @@ fn define_body<'a>(
                     let rhs = storage.read_value(&mut builder, rhs);
                     let ins = builder.ins();
                     let result = match op {
+                        IntegerBinary::Add => ins.iadd(lhs, rhs),
+                        IntegerBinary::Subtract => ins.isub(lhs, rhs),
+                        IntegerBinary::Multiply => ins.imul(lhs, rhs),
                         IntegerBinary::Divide => ins.sdiv(lhs, rhs),
                         IntegerBinary::Remainder => ins.srem(lhs, rhs),
                         IntegerBinary::BitAnd => ins.band(lhs, rhs),
