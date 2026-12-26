@@ -276,7 +276,14 @@ impl<'a> World<'a> {
             instances: RefCell::default(),
             enums: HashMap::new(),
         };
-        if world.contracts.uses_closeable() {
+        if world.contracts.uses_builtin(context_manager::ID) {
+            world.register_contract_methods(
+                context_manager::ID,
+                ModuleId(0),
+                &*context_manager::SIGNATURES,
+            )?;
+        }
+        if world.contracts.uses_builtin(closeable::ID) {
             world.register_contract_methods(closeable::ID, ModuleId(0), &*closeable::SIGNATURES)?;
         }
         let mut main = None;

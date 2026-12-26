@@ -1,0 +1,40 @@
+import files
+
+struct LoggedFile implements ContextManager[files.File], Closeable
+    private handle: files.File
+    name: str
+
+    init(path: str)
+        self.handle = files.open(path, "wb")
+        self.name = path
+    endinit
+
+    func write(data: bytes)
+        files.write(self.handle, data)
+    endfunc
+
+    func enter() -> files.File
+        return self.handle
+    endfunc
+
+    func exit()
+        self.close()
+    endfunc
+
+    func close()
+        files.close(self.handle)
+        print(f"closed: {self.name}")
+    endfunc
+
+    func is_closed() -> bool
+        return is_closed(self.handle)
+    endfunc
+endstruct
+
+func main()
+    let log = LoggedFile("log.txt")
+    with file = log
+        files.write(file, b"hello")
+    endwith
+    print(is_closed(log))  ' true
+endfunc

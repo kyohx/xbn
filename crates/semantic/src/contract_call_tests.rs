@@ -519,3 +519,76 @@ fn contract_defaults_cannot_acquire_a_bound_from_future_implementation() {
         .is_err()
     );
 }
+
+const MANAGER: &str = "struct Manager implements ContextManager[int]
+n:int
+func enter()->int
+return self.n
+endfunc
+func exit()
+self.n=0
+endfunc
+endstruct
+";
+
+#[test]
+fn context_manager_checks_nominal_signature_and_bound_type() {
+    let f = "func use[R,M:ContextManager[R]](m:M)->R\nwith v=m\nreturn v\nendwith\nendfunc\n";
+    lower(MANAGER, f, "let n:int=use(Manager(4))\nprint(n)").unwrap();
+    for bad in [
+        MANAGER.replace(" implements ContextManager[int]", ""),
+        MANAGER.replace("int]", "str]"),
+        MANAGER.replace("ContextManager[int]", "ContextManager"),
+        MANAGER.replace("ContextManager[int]", "ContextManager[int, str]"),
+        MANAGER.replace("func enter()", "private func enter()"),
+        MANAGER.replace("func exit()", "func exit(unused:int=0)"),
+        format!(
+            "interface ContextManager[T]\nfunc enter()->T\nfunc exit()\nendinterface\n{MANAGER}"
+        ),
+    ] {
+        assert!(
+            lower(&bad, "", "with n=Manager(4)\nprint(n)\nendwith").is_err(),
+            "{bad}"
+        );
+    }
+    let stream = "func values() -> stream[int]\nyield 1\nendfunc\n";
+    assert!(lower("", stream, "with v=values()\nendwith").is_err());
+    for unbound in [
+        "func use[M](m:M)\nwith v=m\nendwith\nendfunc\n",
+        "func use[M](m:M)\nlet saved=m\nif true then\nwith v=saved\nendwith\nendif\nendfunc\n",
+    ] {
+        let error = lower("", unbound, "").unwrap_err();
+        assert!(error.message.contains("ContextManager"), "{error:?}");
+    }
+}
+
+#[test]
+fn standard_handle_contract_infers_its_own_type_not_an_arbitrary_result() {
+    use xb_abi::standard::Module as Std;
+    let check = |main: &str| {
+        let program = xb_syntax::parse(&format!(
+            "import files\nimport net\nfunc use[R,M:ContextManager[R]](m:M)->R\nlet v=m.enter()\nm.exit()\nreturn v\nendfunc\nfunc main()\n{main}\nendfunc"
+        ))?;
+        analyze_project(
+            &[Module {
+                program: &program,
+                imports: [Std::Files, Std::Net]
+                    .into_iter()
+                    .map(|m| (m.name().into(), ModuleId::for_standard(m)))
+                    .collect(),
+            }],
+            &[ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    let file = "let f=files.open(\"none\", \"rb\")\n";
+    check(&format!("{file}let same:files.File=use(f)\nsame.exit()")).unwrap();
+    for bad in [
+        "let wrong:net.TcpStream=use(f)",
+        "let wrong=use[int, files.File](f)",
+        "f.enter(1)",
+        "f.exit(0)",
+    ] {
+        assert!(check(&format!("{file}{bad}")).is_err(), "{bad}");
+    }
+}

@@ -249,6 +249,9 @@ pub(super) fn complete_contract_inference(
                         .get(*i)
                         .and_then(Option::as_ref)
                         .map_or(&[], std::slice::from_ref),
+                    ty if bound.decl == context_manager::ID => {
+                        context_manager::native(ty).map_or(&[], std::slice::from_ref)
+                    }
                     _ => &[],
                 };
                 let mut alternatives = Vec::new();

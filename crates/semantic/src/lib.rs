@@ -4,6 +4,7 @@ mod argument_names;
 mod closeable;
 mod collections;
 mod conditional;
+mod context_manager;
 mod constructors;
 mod contract_forward;
 mod flow;
@@ -29,6 +30,7 @@ mod regression;
 mod type_walk;
 mod types;
 mod walk;
+mod with_resource;
 
 use project::World;
 pub use project::{
@@ -83,6 +85,11 @@ pub struct ConstructorFrame {
 #[derive(Debug)]
 pub enum HirStmt {
     Block(Vec<HirStmt>),
+    /// Own this exact receiver or call result in a fresh hidden local, without copying a record.
+    Pin {
+        local: LocalId,
+        value: HirExpr,
+    },
     Store {
         local: LocalId,
         value: HirExpr,
@@ -847,59 +854,6 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 body: vec![iterate],
                 catches: Vec::new(),
                 finally: Some(vec![HirStmt::Call(close)]),
-            },
-        ]))
-    }
-
-    fn with_resource(
-        &mut self,
-        name: &Name,
-        resource: &Expr,
-        body: &[Stmt],
-    ) -> Result<HirStmt, Diagnostic> {
-        use xb_abi::standard::PublicType::{File, TcpListener, TcpStream, UdpSocket};
-
-        let value = self.expression(resource, false, None)?;
-        let close = match value.ty {
-            Type::Standard(File) => Operation::FilesClose,
-            Type::Standard(TcpStream | TcpListener) => Operation::TcpClose,
-            Type::Standard(UdpSocket) => Operation::UdpClose,
-            _ => {
-                return Err(Diagnostic::new(
-                    resource.span,
-                    format!(
-                        "`with` にはファイルまたはソケットのハンドルが必要です。式の型は `{}` です",
-                        value.ty
-                    ),
-                ));
-            }
-        };
-        self.scopes.push(HashMap::new());
-        let local = self.declare_local(name, value.ty.clone(), false)?;
-        let body = self.statements(body)?;
-        self.scopes.pop();
-
-        let cleanup = collections::builtin(
-            close,
-            vec![HirExpr {
-                span: name.span,
-                ty: value.ty.clone(),
-                kind: HirExprKind::Local(local),
-            }],
-            Type::Void,
-            name.span,
-        );
-        // Acquire before installing the finally handler, and keep the local alive through cleanup.
-        Ok(HirStmt::Block(vec![
-            HirStmt::Store {
-                local,
-                value,
-                initialize: true,
-            },
-            HirStmt::Try {
-                body,
-                catches: Vec::new(),
-                finally: Some(vec![HirStmt::Call(cleanup)]),
             },
         ]))
     }
@@ -1751,6 +1705,18 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } = &target.kind
             {
                 let receiver = self.receiver_value(source)?;
+                if matches!(name.text.as_str(), "enter" | "exit")
+                    && let Some(close) = closeable::close_op(&receiver.ty)
+                {
+                    if !actual.values.is_empty() {
+                        return Err(argument_count(span, &name.text, actual.values.len(), [(0, 0)]));
+                    }
+                    return Ok(if name.text == "enter" {
+                        HirExpr { span, ..receiver }
+                    } else {
+                        collections::builtin(close, vec![receiver], Type::Void, span)
+                    });
+                }
                 if let Some((op, ty)) = closeable::handle_method(&receiver, name, actual, span)? {
                     return Ok(collections::builtin(op, vec![receiver], ty, span));
                 }

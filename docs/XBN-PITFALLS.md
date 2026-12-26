@@ -157,4 +157,15 @@ xbn run examples/generic-sink.xbn
 
 契約側の引数名は `value`、実装側の引数名は `n` です。制約を通した呼び出しでは `sink.put(value=7)` と書きます。具体型への直接呼び出しでは `counter.put(n=7)` と書きます。最後の出力が0なのは、構造体を関数へ値渡ししているためです。
 
+## `with` で後始末をするのは右辺の管理対象
+
+[ログファイルの例](../examples/logged-file.xbn)では、`with file = log` の中で `files.write(file, b"hello")` と書きます。`file` は書き込み用のファイルで、後始末の担当は `log` です。ブロックを抜けると `log.exit()` がファイルを閉じ、ファイル名を表示します。
+
+例を空のディレクトリで実行すると、`log.txt` に `hello` を書き、次の2行を表示します。
+
+```text
+closed: log.txt
+true
+```
+
 構文や型の詳細は [言語仕様](XBN-LANGUAGE-SPEC.md)を参照してください。
