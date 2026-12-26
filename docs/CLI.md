@@ -9,6 +9,19 @@ xbn --help
 xbn --version
 ```
 
+## 整数オーバーフロー検査
+
+`build`、`run`、`test`、`check` では、入力の前に `--overflow-checks=on` または `--overflow-checks=off` を一度だけ指定できる。既定は `on` で、整数演算のオーバーフロー時に `OverflowError` を送出する。`off` では対象の整数演算が64ビットの範囲で折り返す。指定は読み込むモジュールにも適用され、`check` も同じ設定で例外経路を解析する。[演算の規則](XBN-LANGUAGE-SPEC.md#31-演算と代入)
+
+```sh
+xbn check --overflow-checks=off examples/hello.xbn
+xbn build --emit=obj --overflow-checks=off examples/hello.xbn -o ./hello.o
+xbn run --overflow-checks=off examples/hello.xbn
+xbn test --quiet --overflow-checks=on tests/fixtures/smoke/test-module/test_assertions.xbn
+```
+
+`run` では、入力ファイルの後に置いた `--overflow-checks=off` はプログラムの引数になる。`--` を省略した場合も同じ。
+
 ## 実行ファイルを生成する
 
 ```sh
