@@ -101,6 +101,54 @@ impl Facts {
         if r.0 > r.1 { Interval::ANY } else { r }
     }
 
+    // A single small straight-line loop may use a checked fallback. Only
+    // duplicate non-owning int assignments and their scalar expressions.
+    pub fn versionable(&mut self, body: &[HirStmt], slot: Slot, range: Interval) -> bool {
+        let mut budget = 32usize;
+        let mut expressions = Vec::new();
+        fn visit<'a>(x: &'a HirExpr, budget: &mut usize, found: &mut Vec<&'a HirExpr>) -> bool {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            match &x.kind {
+                HirExprKind::Int(_) | HirExprKind::Local(_) => true,
+                HirExprKind::Unary(_, a) => {
+                    if matches!(x.kind, HirExprKind::Unary(UnaryOp::Negate, _)) {
+                        found.push(x)
+                    }
+                    visit(a, budget, found)
+                }
+                HirExprKind::Binary(op, l, r) => {
+                    if matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply) {
+                        found.push(x)
+                    }
+                    visit(l, budget, found) && visit(r, budget, found)
+                }
+                HirExprKind::Call {
+                    callee: Callee::Builtin(Operation::Get),
+                    args,
+                } if x.ty == Type::Int => args.iter().all(|a| visit(a, budget, found)),
+                _ => false,
+            }
+        }
+        if body.is_empty() || body.len()>4 || !body.iter().all(|stmt| matches!(stmt,
+            HirStmt::Store{value,..} if value.ty==Type::Int && visit(value,&mut budget,&mut expressions)))
+        {return false}
+        let scope = self.mark();
+        self.push(slot, range);
+        let needs = |e: &HirExpr, f: &Self| match &e.kind {
+            HirExprKind::Unary(_, x) => f.get(x).0 == i64::MIN,
+            HirExprKind::Binary(op, l, r) => f.get(l).result(*op, f.get(r)).is_none(),
+            _ => false,
+        };
+        expressions.retain(|e| needs(e, self));
+        self.push(slot, IO32);
+        let profitable = expressions.iter().any(|e| !needs(e, self));
+        self.restore(scope);
+        profitable
+    }
+
     // Only refine small, straight-line branches. Unsupported statements or
     // writes to this local suppress the fact for the whole branch. Int locals
     // are values and calls cannot take their address.
@@ -141,3 +189,7 @@ impl Facts {
         self.push(local_slot(*local), r)
     }
 }
+
+// Conservative, common subdomain for signed offsets. The runtime guard only
+// compares endpoints with constants; it cannot overflow or signal early.
+pub(super) const IO32: Interval = Interval(i32::MIN as i64, i32::MAX as i64);

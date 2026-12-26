@@ -494,6 +494,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         current: Some(BlockId(0)),
         array_reads: array_reads::Reads::default(),
         ranges: integer_ranges::Facts::default(),
+        versioned_loop: false,
         loop_targets: Vec::new(),
         span: Span { start: 0, end: 0 },
         handlers: Vec::new(),
@@ -588,6 +589,7 @@ struct Builder {
     current: Option<BlockId>,
     array_reads: array_reads::Reads,
     ranges: integer_ranges::Facts,
+    versioned_loop: bool,
     loop_targets: Vec<LoopTargets>,
     locals: Vec<Slot>,
     temporaries: Vec<Slot>,
@@ -1035,6 +1037,13 @@ impl Builder {
         body: &[HirStmt],
     ) {
         let range = self.ranges.loop_bounds(start, end, step);
+        let direction = self.ranges.get(step);
+        let eligible = !self.versioned_loop
+            && !self.program.managed_slots.is_empty() // never multiply idle/busy GC copies
+            && self.program.yield_kind.is_none()
+            && (direction.0 > 0 || direction.1 < 0)
+            && (range.0 < integer_ranges::IO32.0 || range.1 > integer_ranges::IO32.1)
+            && self.ranges.versionable(body, slot, range);
         let in_bounds = bounded_array(start, end, step)
             .filter(|&array| stable::stable_length(body, array))
             .map(|array| (array, slot));
@@ -1049,8 +1058,39 @@ impl Builder {
 
         self.start(setup);
         let ascending = self.compare(Comparison::Greater, step, zero);
-        let bind = self.new_block();
         let exit = self.new_block();
+        let bounds = (start,end,step,ascending);
+        if eligible {
+            self.versioned_loop = true;
+            let normal = self.new_block();
+            let fast = self.new_block();
+            let (low,high) = if direction.0>0 { (start,end) } else { (end,start) };
+            let fact = integer_ranges::IO32;
+            if range.0 < fact.0 {
+                let min = self.integer(fact.0);
+                let valid = self.compare(Comparison::GreaterEqual, low, min);
+                let next = self.new_block();
+                self.branch(valid,next,normal);
+                self.start(next);
+            }
+            if range.1 > fact.1 {
+                let max = self.integer(fact.1);
+                let valid = self.compare(Comparison::LessEqual, high, max);
+                self.branch(valid,fast,normal);
+            } else {
+                self.finish(Terminator::Jump(fast));
+            }
+            self.start(fast);
+            self.for_body(slot,bounds,body,exit,in_bounds,integer_ranges::Interval(range.0.max(fact.0),range.1.min(fact.1)));
+            self.start(normal);
+        }
+        self.for_body(slot,bounds,body,exit,in_bounds,range);
+        self.start(exit);
+    }
+
+    fn for_body(&mut self,slot:Slot,bounds:(ValueId,ValueId,ValueId,ValueId),body:&[HirStmt],exit:BlockId,in_bounds:Option<(LocalId,Slot)>,range:integer_ranges::Interval) {
+        let (start,end,step,ascending)=bounds;
+        let bind = self.new_block();
         let advance = self.new_block();
         let candidate = self.new_slot();
         self.store(candidate, start);
@@ -1088,8 +1128,6 @@ impl Builder {
         self.store(candidate, next);
         self.mark_safepoint();
         self.finish(Terminator::Jump(bind));
-
-        self.start(exit);
     }
 
     fn for_in(&mut self, slot: Slot, element: &Type, iterable: &HirExpr, body: &[HirStmt]) {
