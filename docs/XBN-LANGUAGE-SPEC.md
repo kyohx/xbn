@@ -701,15 +701,17 @@ endstruct
 
 #### コンストラクター
 
-`constructor(引数) … endconstructor` を宣言すると、`型名(...)` の引数はフィールドではなくコンストラクターの仮引数に対応する。コンパイラは仮引数の型とフィールドの初期化を検査する。
+`init(引数) … endinit` を宣言すると、`型名(...)` の引数はフィールドではなくコンストラクターの仮引数に対応する。コンパイラは仮引数の型とフィールドの初期化を検査する。
+
+`init` と `endinit` はこの宣言を開く位置と閉じる位置でだけ特別な意味を持つ。関数名やフィールド名にも使える。
 
 ```basic
 struct Counter
     private count: int
 
-    constructor(start: int = 0)
+    init(start: int = 0)
         self.count = start
-    endconstructor
+    endinit
 endstruct
 ```
 

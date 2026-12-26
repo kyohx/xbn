@@ -16,7 +16,7 @@ struct Parts
     others: support.Node[] = next_default()
     saved: support.Node[] = roots
 
-    constructor(mode: int)
+    init(mode: int)
         support.drain()
         print(self.saved[0].value, self.others[0].value)
         self.roots = support.cycle(53)
@@ -32,7 +32,7 @@ struct Parts
             support.drain()
             print(self.roots[0].value)
         endtry
-    endconstructor
+    endinit
 endstruct
 
 func use(mode: int)

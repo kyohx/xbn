@@ -4,9 +4,9 @@ import gc
 struct Hold[T]
     private value: T
 
-    constructor(input: T)
+    init(input: T)
         self.value = input
-    endconstructor
+    endinit
 
     property func kept() -> T
         support.discard_cycle()

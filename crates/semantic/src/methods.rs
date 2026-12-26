@@ -318,7 +318,7 @@ mod tests {
         }
         let code = "struct G[T]\nx: T\nfunc f(i: T)\nendfunc\nfunc f(j: int)\nendfunc\nendstruct\nalias GI = G[int]\nfunc main()\nlet g = GI(0)\ng.f(i=1)\nendfunc";
         rejected(code, "曖昧");
-        let code = "struct S\nx: int\nconstructor()\nself.fill()\nendconstructor\nfunc fill(n: int = 1)\nself.x = n\nendfunc\nendstruct\nfunc main()\nendfunc";
+        let code = "struct S\nx: int\ninit()\nself.fill()\nendinit\nfunc fill(n: int = 1)\nself.x = n\nendfunc\nendstruct\nfunc main()\nendfunc";
         rejected(code, "初期化中");
     }
 

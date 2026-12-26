@@ -1,9 +1,9 @@
 pub struct Slot[T]
     private value: T
 
-    constructor(seed: T, first: T = seed)
+    init(seed: T, first: T = seed)
         self.value = first
-    endconstructor
+    endinit
 
     property func latest() -> T
         return self.value

@@ -2,9 +2,9 @@
 struct Reading[T]
     private current: T
 
-    constructor(initial: T)
+    init(initial: T)
         self.current = initial
-    endconstructor
+    endinit
 
     func update(value: T)
         self.current = value

@@ -132,12 +132,12 @@ endfunc
 struct Product
     private _price: int
 
-    constructor(price: int = 1200)
+    init(price: int = 1200)
         if price < 0 then
             throw ValueError("価格は0以上で指定してください")
         endif
         self._price = price
-    endconstructor
+    endinit
 
     property func price() -> int
         return self._price
@@ -200,7 +200,7 @@ endstruct
 
 ### コンストラクター
 
-フィールド宣言の後に `constructor(引数) … endconstructor` を書く。非公開フィールドの有無にかかわらず宣言できる。初期対応では1つの構造体に1つだけとし、名前、戻り値型、`pub`・`private`・`static` などの修飾子は書けない。
+フィールド宣言の後に `init(引数) … endinit` を書く。非公開フィールドの有無にかかわらず宣言できる。初期対応では1つの構造体に1つだけとし、名前、戻り値型、`pub`・`private`・`static` などの修飾子は書けない。
 
 宣言した型では、構造体の内外を問わず `型名(...)` がコンストラクターを呼ぶ。モジュールの関数からも同じ書式を使う。別モジュールから `pub struct` のコンストラクターを呼ぶ場合は、型名をモジュール名で修飾する。フィールドの値を直接渡す形式との併用はできない。
 
@@ -215,9 +215,9 @@ struct Size
     width: int = 10
     height: int = width * 2
 
-    constructor(width: int)
+    init(width: int)
         self.width = width
-    endconstructor
+    endinit
 endstruct
 ```
 
@@ -395,10 +395,10 @@ struct LoggedFile implements Closeable
     private handle: files.File
     name: str
 
-    constructor(path: str)
+    init(path: str)
         self.handle = files.open(path, "wb")
         self.name = path
-    endconstructor
+    endinit
 
     func write(data: bytes)
         files.write(self.handle, data)
