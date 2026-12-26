@@ -11,6 +11,13 @@ pub(super) struct Match<T> {
     pub arity: usize,
 }
 
+// A member call (including a qualified function or a callable field) determines
+// its own result. Unlike a bare collection builtin, its result is not inferred
+// from the enclosing parameter. Keep this cache local to one overload choice.
+pub(super) fn member_call_argument(arg: &Expr) -> bool {
+    matches!(&arg.kind, ExprKind::Call { target, .. } if matches!(target.kind, ExprKind::Member { .. }))
+}
+
 impl Analyzer<'_, '_> {
     // Callers filter candidates by arity before checking the supplied arguments.
     pub(super) fn check_arguments(
@@ -18,11 +25,27 @@ impl Analyzer<'_, '_> {
         args: &[Expr],
         parameters: impl IntoIterator<Item = Type>,
     ) -> Result<Arguments, Diagnostic> {
+        self.check_overload_arguments(args, parameters, &mut [])
+    }
+
+    pub(super) fn check_overload_arguments(
+        &self,
+        args: &[Expr],
+        parameters: impl IntoIterator<Item = Type>,
+        member_calls: &mut [Option<Result<HirExpr, Diagnostic>>],
+    ) -> Result<Arguments, Diagnostic> {
         let mut values = Vec::with_capacity(args.len());
         let mut converted = Vec::with_capacity(args.len());
         for (index, (arg, ty)) in args.iter().zip(parameters).enumerate() {
             generics::validate(&ty, arg.span)?;
-            let mut value = self.expression(arg, false, Some(&ty))?;
+            let mut value = if let Some(slot) = member_calls.get_mut(index)
+                && member_call_argument(arg)
+            {
+                slot.get_or_insert_with(|| self.expression(arg, false, None))
+                    .clone()?
+            } else {
+                self.expression(arg, false, Some(&ty))?
+            };
             converted.push(value.ty != ty);
             promote(&mut value, &ty);
             require_type(&value, &ty)

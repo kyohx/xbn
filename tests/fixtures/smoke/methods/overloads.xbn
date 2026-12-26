@@ -10,6 +10,17 @@ struct Counter
     func add(value: str)
         self.total += int(value)
     endfunc
+    func bump() -> int
+        self.total += 1
+        return self.total
+    endfunc
+
+    func pick(xs: str[], n: str, f: func(str) -> str) -> str
+        return f(n)
+    endfunc
+    func pick(xs: int[], n: int, f: func(int) -> int) -> int
+        return f(n)
+    endfunc
     func rank(n: float) -> int
         return 0
     endfunc
@@ -40,12 +51,20 @@ func mutate(p: Copy) -> int
     return p.count
 endfunc
 
+func identity(n: int) -> int
+    return n
+endfunc
+func identity(n: str) -> str
+    return n
+endfunc
+
 func main()
     let counter = Counter()
     counter.add(2)
     counter.add(3, times=2)
     counter.add("4")
     print(counter.total)
+    print(counter.pick([], counter.pick([], counter.bump(), identity), identity), counter.total)
     print(counter.rank(1), counter.rank(1.5), counter.fewest(1))
     let score = overload_model.IntScore(10)
     print(score.choose(3), score.inside(3), score.select_value(), score.select_value(n=47))

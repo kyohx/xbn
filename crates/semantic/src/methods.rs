@@ -119,6 +119,13 @@ impl<'w, 's> Analyzer<'w, 's> {
         if !actual.names.is_empty() && candidates.clone().next().is_none() {
             names(first)?;
         }
+        let mut member_calls = if candidates.clone().next().is_some()
+            && actual.values.iter().any(overload::member_call_argument)
+        {
+            vec![None; n]
+        } else {
+            Vec::new()
+        };
         let resolved = overload::resolve(
             std::iter::once(first).chain(candidates),
             |method| {
@@ -127,11 +134,12 @@ impl<'w, 's> Analyzer<'w, 's> {
                     candidate: method,
                     arity: params.len(),
                     arguments: self
-                        .check_arguments(
+                        .check_overload_arguments(
                             &actual.values,
                             params
                                 .iter()
                                 .map(|p| generics::substitute(&p.ty, &owner.arguments)),
+                            &mut member_calls,
                         )
                         .map_err(|e| e.in_context(format!("メソッド `{}`", name.text)))?,
                 })

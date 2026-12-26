@@ -90,7 +90,7 @@ done
 build "$fixtures/methods/overloads.xbn"
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"
-printf '%s\n' '12' '1 0 1' '1 7 10 47' 'inner outer 21' '7 7 2 90' | cmp - "$workdir/stdout"
+printf '%s\n' '12' '13 13' '1 0 1' '1 7 10 47' 'inner outer 21' '7 7 2 90' | cmp - "$workdir/stdout"
 
 build "$fixtures/methods/main.xbn"
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
