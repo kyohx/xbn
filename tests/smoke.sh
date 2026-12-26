@@ -76,6 +76,11 @@ check_no_output() {
     test ! -s "$workdir/stderr"
 }
 
+# Signed limits must use the original evaluation and exception order.
+build "$fixtures/m4/overflow-ranges.xbn"
+"$workdir/program" > "$workdir/stdout"
+printf '22 0\n21 0\n-8 0\nzero step\nindex first\nmultiply\nfinally\nnegate\n' | cmp - "$workdir/stdout"
+
 check_xbn_test() {
     "$workdir/target/release/xbn" test "$1" > "$workdir/stdout" 2> "$workdir/stderr" || {
         cat "$workdir/stdout" "$workdir/stderr" >&2

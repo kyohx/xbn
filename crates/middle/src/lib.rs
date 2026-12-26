@@ -1042,7 +1042,7 @@ impl Builder {
             && !self.program.managed_slots.is_empty() // never multiply idle/busy GC copies
             && self.program.yield_kind.is_none()
             && (direction.0 > 0 || direction.1 < 0)
-            && (range.0 < integer_ranges::IO32.0 || range.1 > integer_ranges::IO32.1)
+            && (range.0 < integer_ranges::GUARD_RANGE.0 || range.1 > integer_ranges::GUARD_RANGE.1)
             && self.ranges.versionable(body, slot, range);
         let in_bounds = bounded_array(start, end, step)
             .filter(|&array| stable::stable_length(body, array))
@@ -1059,37 +1059,56 @@ impl Builder {
         self.start(setup);
         let ascending = self.compare(Comparison::Greater, step, zero);
         let exit = self.new_block();
-        let bounds = (start,end,step,ascending);
+        let bounds = (start, end, step, ascending);
         if eligible {
             self.versioned_loop = true;
             let normal = self.new_block();
             let fast = self.new_block();
-            let (low,high) = if direction.0>0 { (start,end) } else { (end,start) };
-            let fact = integer_ranges::IO32;
+            let (low, high) = if direction.0 > 0 {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let fact = integer_ranges::GUARD_RANGE;
             if range.0 < fact.0 {
                 let min = self.integer(fact.0);
                 let valid = self.compare(Comparison::GreaterEqual, low, min);
                 let next = self.new_block();
-                self.branch(valid,next,normal);
+                self.branch(valid, next, normal);
                 self.start(next);
             }
             if range.1 > fact.1 {
                 let max = self.integer(fact.1);
                 let valid = self.compare(Comparison::LessEqual, high, max);
-                self.branch(valid,fast,normal);
+                self.branch(valid, fast, normal);
             } else {
                 self.finish(Terminator::Jump(fast));
             }
             self.start(fast);
-            self.for_body(slot,bounds,body,exit,in_bounds,integer_ranges::Interval(range.0.max(fact.0),range.1.min(fact.1)));
+            self.for_body(
+                slot,
+                bounds,
+                body,
+                exit,
+                in_bounds,
+                integer_ranges::Interval(range.0.max(fact.0), range.1.min(fact.1)),
+            );
             self.start(normal);
         }
-        self.for_body(slot,bounds,body,exit,in_bounds,range);
+        self.for_body(slot, bounds, body, exit, in_bounds, range);
         self.start(exit);
     }
 
-    fn for_body(&mut self,slot:Slot,bounds:(ValueId,ValueId,ValueId,ValueId),body:&[HirStmt],exit:BlockId,in_bounds:Option<(LocalId,Slot)>,range:integer_ranges::Interval) {
-        let (start,end,step,ascending)=bounds;
+    fn for_body(
+        &mut self,
+        slot: Slot,
+        bounds: (ValueId, ValueId, ValueId, ValueId),
+        body: &[HirStmt],
+        exit: BlockId,
+        in_bounds: Option<(LocalId, Slot)>,
+        range: integer_ranges::Interval,
+    ) {
+        let (start, end, step, ascending) = bounds;
         let bind = self.new_block();
         let advance = self.new_block();
         let candidate = self.new_slot();
