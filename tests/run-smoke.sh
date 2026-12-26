@@ -58,4 +58,30 @@ test ! -s "$workdir/stdout"
 grep -Fq "$fixtures/m5/invalid-condition.xbn:3:8:" "$workdir/stderr"
 test -z "$(ls -A "$run_temp")"
 
+# Register a host cleanup callback so this also detects an accidental return
+# to C exit (and TLS destructors), not just an XBN finally being executed.
+cat > "$run_dir/exit-hook.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+static void on_exit_marker(void) { fputs("host cleanup\n", stderr); }
+__attribute__((constructor)) static void register_hook(void) {
+    if (atexit(on_exit_marker) != 0) abort();
+}
+C
+exit_source="$fixtures/m8/exit-now.xbn"
+"$run_xbn" build --emit=obj "$exit_source" -o "$run_dir/exit.o"
+cc "$run_dir/exit.o" "$run_dir/exit-hook.c" "$workdir/target/release/libxb_runtime.a" \
+    $native_libs -o "$run_dir/exit"
+for mode in normal immediate; do
+    status=0
+    "$run_dir/exit" "$mode" 12 "$exit_source" > "$workdir/stdout" 2> "$workdir/stderr" || status=$?
+    test "$status" -eq 12
+    if [ "$mode" = normal ]; then
+        printf 'host cleanup\n' | cmp - "$workdir/stderr"
+    else
+        test ! -s "$workdir/stderr"
+        printf 'code\nnow\n' | cmp - "$workdir/stdout"
+    fi
+done
+
 printf 'XBN run smoke tests passed\n'

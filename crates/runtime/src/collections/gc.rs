@@ -578,24 +578,18 @@ pub extern "C" fn xb_gc_safe_point() {
     });
 }
 
-// Only detach at process termination: the OS reclaims these allocations.
-// Dropping the lists here or in TLS destructors would traverse them all.
-fn detach_terminal_lists(abandon: impl FnOnce((Queue, State))) {
+// Only the terminal entry point calls this. The OS reclaims the remaining
+// allocations. Dropping these lists here (or later in TLS destructors) would
+// turn the last bounded slice into an unbounded shutdown traversal. Ordinary
+// worker-thread teardown keeps its cleanup behavior.
+fn terminal_step(abandon: impl FnOnce((Queue, State))) {
+    let _ = collect();
     if pending() {
         let queue = QUEUE.replace(Queue::new());
         let state = STATE.replace(State::new());
         WAKE.with(|wake| wake.set(false));
         abandon((queue, state));
     }
-}
-
-pub(super) fn abandon_on_immediate_exit() {
-    detach_terminal_lists(std::mem::forget);
-}
-
-fn terminal_step(abandon: impl FnOnce((Queue, State))) {
-    let _ = collect();
-    detach_terminal_lists(abandon);
     #[cfg(feature = "gc-metrics")]
     if std::env::var_os("XBN_GC_METRICS").is_some_and(|v| v == "1") {
         let m = METRICS.get();
@@ -865,34 +859,6 @@ mod tests {
         assert_eq!(rooted.borrow().gc_slot(1), Some(text.borrowed_word()));
         drop(rooted);
         assert_eq!(finish(1), 1);
-    }
-
-    #[test]
-    fn immediate_exit_detaches_queue_and_active_trial_without_a_slice() {
-        start();
-        let cycle = arr();
-        edge(&cycle, &cycle, BUDGET * 3);
-        let w = weak(&cycle);
-        drop(cycle);
-        slice(1).unwrap();
-        let stale = arr();
-        drop(stale.clone());
-        drop(stale);
-
-        let before = METRICS.get();
-        let mut residual = None;
-        detach_terminal_lists(|lists| residual = Some(lists));
-        let (queue, state) = residual.unwrap();
-        assert!(queue.head.is_some() && state.first.is_some());
-        assert_eq!(METRICS.get().slices, before.slices);
-        assert_eq!(METRICS.get().work, before.work);
-        assert!(!pending());
-        // Reattach in the test; the real process exits with these lists detached.
-        QUEUE.set(queue);
-        STATE.set(state);
-        WAKE.with(|wake| wake.set(true));
-        assert_eq!(finish(BUDGET), 1);
-        assert_eq!(w.strong_count(), 0);
     }
 
     #[test]
