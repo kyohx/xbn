@@ -52,8 +52,30 @@ impl InterfaceContracts {
         .is_some()
     }
 
-    pub(crate) fn uses_closeable(&self) -> bool {
-        self.names.contains_key(&closeable::ID)
+    pub(crate) fn uses_builtin(&self, id: DeclId) -> bool {
+        self.names.contains_key(&id)
+    }
+
+    /// Return only the language-provided declaration, never a lookalike.
+    pub(crate) fn context_manager(
+        &self,
+        ty: &Type,
+        caller: &[Option<Contract>],
+    ) -> Option<Contract> {
+        match ty {
+            Type::Param(i) => caller
+                .get(*i)?
+                .as_ref()
+                .filter(|c| c.decl == context_manager::ID)
+                .cloned(),
+            Type::Struct(n) => self
+                .implements
+                .get(&(n.module, n.item))?
+                .iter()
+                .find(|c| c.decl == context_manager::ID)
+                .cloned(),
+            _ => context_manager::native(ty).cloned(),
+        }
     }
 
     pub(crate) fn method_impl(
@@ -99,6 +121,9 @@ impl InterfaceContracts {
                     .is_some_and(|ids| ids.contains(&bound)),
                 ty if bound.decl == closeable::ID && bound.arguments.is_empty() => {
                     closeable::close_op(ty).is_some()
+                }
+                ty if bound.decl == context_manager::ID => {
+                    context_manager::native(ty) == Some(&bound)
                 }
                 _ => false,
             };
@@ -182,8 +207,12 @@ fn lookup(
             format!("インターフェースの宣言が必要です: {}", reference.text),
         )
     };
-    if reference.text == closeable::NAME && !r.names[caller].contains_key(name) {
-        return Ok(closeable::ID);
+    if !r.names[caller].contains_key(name) {
+        match reference.text.as_str() {
+            closeable::NAME => return Ok(closeable::ID),
+            context_manager::NAME => return Ok(context_manager::ID),
+            _ => {}
+        }
     }
     let item = r
         .names
@@ -216,6 +245,8 @@ fn resolve_reference(
     let decl = lookup(r, module, &reference.name, exported)?;
     let arity = if decl == closeable::ID {
         0
+    } else if decl == context_manager::ID {
+        1
     } else if let Item::Interface { type_params, .. } = &r.modules[decl.0].program.items[decl.1] {
         type_params.len()
     } else {
@@ -288,11 +319,13 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                             let decl = resolve_reference(r, module, reference, &[], false)
                                 .map_err(report)?;
                             if *public
-                                && let Some(input) = r.modules.get(decl.decl.0)
-                                && matches!(
-                                    input.program.items[decl.decl.1],
-                                    Item::Interface { public: true, .. }
-                                )
+                                && (decl.decl == context_manager::ID
+                                    || r.modules.get(decl.decl.0).is_some_and(|input| {
+                                        matches!(
+                                            input.program.items[decl.decl.1],
+                                            Item::Interface { public: true, .. }
+                                        )
+                                    }))
                                 && let Some(hidden) =
                                     decl.arguments.iter().find_map(|ty| private_nominal(r, ty))
                             {
@@ -342,16 +375,19 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
             }
         }
     }
-    if result
-        .implements
-        .values()
-        .any(|ids| ids.iter().any(|c| c.decl == closeable::ID))
-        || result
-            .bounds
+    for (id, name) in [
+        (closeable::ID, closeable::NAME),
+        (context_manager::ID, context_manager::NAME),
+    ] {
+        if result
+            .implements
             .values()
-            .any(|ids| ids.iter().flatten().any(|c| c.decl == closeable::ID))
-    {
-        result.names.insert(closeable::ID, closeable::NAME.into());
+            .flatten()
+            .chain(result.bounds.values().flatten().flatten())
+            .any(|c| c.decl == id)
+        {
+            result.names.insert(id, name.into());
+        }
     }
     if !result
         .implements
@@ -494,11 +530,7 @@ pub(super) fn check_bound_signatures(
                 if contract.arguments.is_empty() {
                     continue;
                 }
-                let Item::Interface { methods, .. } =
-                    &programs[contract.decl.0].items[contract.decl.1]
-                else {
-                    unreachable!();
-                };
+                let methods = signatures(programs, contract.decl);
                 let report = |diagnostic| ProjectDiagnostic {
                     module: ModuleId(module),
                     diagnostic,
@@ -536,6 +568,17 @@ pub(super) fn check_bound_signatures(
     Ok(())
 }
 
+fn signatures(programs: &[Program], decl: DeclId) -> &[Function] {
+    match decl {
+        closeable::ID => &*closeable::SIGNATURES,
+        context_manager::ID => &*context_manager::SIGNATURES,
+        (module, item) => match &programs[module].items[item] {
+            Item::Interface { methods, .. } => methods,
+            _ => unreachable!("resolved interface"),
+        },
+    }
+}
+
 pub(super) fn check_implementations(
     programs: &[Program],
     contracts: &mut InterfaceContracts,
@@ -566,15 +609,7 @@ pub(super) fn check_implementations(
                     .push((i, method));
             }
             for (contract, reference) in required.iter().zip(implements) {
-                let signatures: &[Function] = if contract.decl == closeable::ID {
-                    &*closeable::SIGNATURES
-                } else if let Item::Interface { methods, .. } =
-                    &programs[contract.decl.0].items[contract.decl.1]
-                {
-                    methods
-                } else {
-                    unreachable!()
-                };
+                let signatures = signatures(programs, contract.decl);
                 let mut checked = Vec::with_capacity(signatures.len());
                 let mut instantiated = HashSet::new();
                 for original in signatures {

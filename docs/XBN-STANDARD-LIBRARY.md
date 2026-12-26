@@ -158,6 +158,12 @@ copied[1] = [5, 6]
 print(original[1][0])  ' 3: 外側の配列は独立している
 ```
 
+### 1.9 ブロックの終了処理
+
+`ContextManager[T]` の `enter() -> T` はブロックで使う値を返す。`exit()` は管理対象の終了処理を行う。
+
+`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` は、それぞれ自分の型を `T` としてこの契約を実装する。`enter()` は同じハンドルを返し、`exit()` はそれを閉じる。別名を持っていても閉じた状態は共通となる。利用者が定義する管理対象と各終了経路は[言語仕様の第6.3節](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ)を参照。
+
 ## 2. 標準モジュール
 
 標準モジュールは `import files` のように読み込む。関数は `files.read_text()` のようにモジュール名を付けて呼び出す。

@@ -442,7 +442,7 @@ impl Init<'_, '_> {
                 }
                 Edge::Next
             }
-            Store { value, .. } | Print(value) | Call(value) => {
+            Pin { value, .. } | Store { value, .. } | Print(value) | Call(value) => {
                 if !self.expr(value, &s, &mut ex)? {
                     return Ok(ex);
                 }

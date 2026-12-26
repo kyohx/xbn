@@ -321,7 +321,9 @@ impl Resolver<'_, '_> {
                 }
                 let namespace = self.names.get(index).ok_or_else(|| unknown(name))?;
                 let item = namespace.get(name.text.as_str()).copied().ok_or_else(|| {
-                    if module.is_none() && name.text == closeable::NAME {
+                    if module.is_none()
+                        && matches!(name.text.as_str(), closeable::NAME | context_manager::NAME)
+                    {
                         interfaces::value_type(name)
                     } else {
                         unknown(name)

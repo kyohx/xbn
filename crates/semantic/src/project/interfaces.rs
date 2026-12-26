@@ -13,7 +13,7 @@ impl<'a> World<'a> {
         match qualifier {
             None => {
                 ns.contracts.contains_key(name.text.as_str())
-                    || (name.text == closeable::NAME
+                    || (matches!(name.text.as_str(), closeable::NAME | context_manager::NAME)
                         && !ns.types.contains_key(name.text.as_str())
                         && !ns.symbols.contains_key(name.text.as_str()))
             }
@@ -179,7 +179,12 @@ impl<'a> World<'a> {
     }
 
     pub(super) fn validate_contracts(&self) -> Result<(), ProjectDiagnostic> {
-        if self.signatures.is_empty() && self.contracts.bounds.is_empty() {
+        if self.signatures.is_empty()
+            && self.contracts.bounds.is_empty()
+            && !self.functions.iter().any(|f| {
+                !f.ast.type_params.is_empty() && context_manager::contains_with(&f.ast.statements)
+            })
+        {
             return Ok(());
         }
         // Discard validation-only HIR and codec requests. Overload choices at
@@ -320,7 +325,9 @@ impl<'a> World<'a> {
                 .get(&(f.module.0, f.ast.name.span.start))
                 .and_then(|id| self.contracts.bounds.get(id))
             else {
-                if !self.contracts.bounds.is_empty() {
+                if !self.contracts.bounds.is_empty()
+                    || context_manager::contains_with(&f.ast.statements)
+                {
                     self.abstract_bounds.replace(Some(Vec::new()));
                     crate::contract_forward::check(self, f.module, &f.ast, &f.kind).map_err(
                         |diagnostic| ProjectDiagnostic {

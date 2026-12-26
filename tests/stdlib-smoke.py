@@ -140,6 +140,12 @@ def windows_native(xbn, work):
 
 
 def system_exit(xbn):
+    custom = FIXTURES / "m8/context-exit.xbn"
+    entered = b"enter 1\nenter 2\n"
+    ended = entered + b"exit 2\nexit 1\n"
+    fixture(xbn, custom, "normal", status=12, stdout=ended)
+    fixture(xbn, custom, "now", status=12, stdout=entered)
+    fixture(xbn, custom, "cancel", stdout=ended + b"caught\n")
     source = FIXTURES / "m8/exit-now.xbn"
     cmd = [xbn, "run", source, "--"]
     cleanup = b"inner\nouter true\n"
