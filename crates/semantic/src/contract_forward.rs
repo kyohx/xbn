@@ -170,8 +170,11 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
                     a.facts.replace(yes);
                     let branch = scoped(a, None, &b.body)?;
                     outcomes.push((
-                        flow::known_bool(&condition),
-                        (a.facts.replace(no), flow::can_fall_through(&branch)),
+                        flow::known_bool(&condition, a.world.checks),
+                        (
+                            a.facts.replace(no),
+                            flow::can_fall_through(&branch, a.world.checks),
+                        ),
                     ));
                     checked.push(HirIfBranch {
                         condition,
@@ -179,7 +182,10 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
                     });
                 }
                 let else_body = scoped(a, None, else_body)?;
-                let tail = (a.facts.take(), flow::can_fall_through(&else_body));
+                let tail = (
+                    a.facts.take(),
+                    flow::can_fall_through(&else_body, a.world.checks),
+                );
                 let (facts, _) = outcomes.into_iter().rev().fold(tail, |tail, (known, yes)| {
                     conditional::merge_branch(known, yes, tail)
                 });

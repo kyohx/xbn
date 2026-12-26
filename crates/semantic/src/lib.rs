@@ -1,4 +1,4 @@
-pub use xb_abi::numeric::Binary as NumericBinary;
+pub use xb_abi::numeric::{Binary as NumericBinary, NumericMode, OverflowChecks};
 
 mod argument_names;
 mod closeable;
@@ -32,7 +32,8 @@ mod walk;
 
 use project::World;
 pub use project::{
-    Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project, analyze_test_project,
+    Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project,
+    analyze_project_with_checks, analyze_test_project, analyze_test_project_with_checks,
     check_project,
 };
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ pub struct LocalId(pub u32);
 
 #[derive(Debug)]
 pub struct HirProgram {
+    pub checks: OverflowChecks,
     pub functions: Vec<HirFunction>,
     pub entry: FunctionId,
     pub global_count: usize,
@@ -1670,7 +1672,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                                 ));
                             }
                         }
-                        generics::complete_call_contract_inference(self, function, &mut slots, span)?;
+                        generics::complete_call_contract_inference(
+                            self, function, &mut slots, span,
+                        )?;
                         slots
                             .into_iter()
                             .collect::<Option<Vec<_>>>()
@@ -2114,12 +2118,12 @@ pub fn numeric_binary(op: BinaryOp) -> Option<xb_abi::numeric::Binary> {
 
 fn evaluate_numeric_constant(
     op: NumericBinary,
-    float: bool,
+    mode: NumericMode,
     lhs: i64,
     rhs: i64,
     span: Span,
 ) -> Result<ConstantValue, Diagnostic> {
-    op.evaluate(float, lhs, rhs)
+    op.evaluate(mode, lhs, rhs)
         .map(ConstantValue::Word)
         .map_err(|error| {
             Diagnostic::new(
@@ -2135,8 +2139,17 @@ fn evaluate_numeric_constant(
 }
 
 fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
-    let overflow = || Diagnostic::new(expr.span, "定数式が int の範囲を超えています".into());
-    let word = |expr| match evaluate_constant(expr)? {
+    evaluate_expression(expr, OverflowChecks::On)
+}
+
+// Required constants always use checked arithmetic. Flow analysis evaluates
+// expressions that run at execution time with the project's arithmetic mode.
+fn evaluate_expression(
+    expr: &HirExpr,
+    checks: OverflowChecks,
+) -> Result<ConstantValue, Diagnostic> {
+    let evaluate = |expr| evaluate_expression(expr, checks);
+    let word = |expr| match evaluate(expr)? {
         ConstantValue::Word(word) => Ok(word),
         _ => Err(non_constant(expr.span)),
     };
@@ -2157,7 +2170,13 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
         }
         HirExprKind::Binary(op, lhs, rhs) => {
             let op = numeric_binary(*op).ok_or_else(|| non_constant(expr.span))?;
-            evaluate_numeric_constant(op, false, word(lhs)?, word(rhs)?, expr.span)
+            evaluate_numeric_constant(
+                op,
+                NumericMode::new(false, checks),
+                word(lhs)?,
+                word(rhs)?,
+                expr.span,
+            )
         }
         HirExprKind::Unary(UnaryOp::BitNot, operand) => Ok(ConstantValue::Word(!word(operand)?)),
         HirExprKind::Call {
@@ -2177,7 +2196,7 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             let op = xb_abi::numeric::Binary::from_word(word(&args[0])?).unwrap();
             evaluate_numeric_constant(
                 op,
-                word(&args[1])? != 0,
+                NumericMode::new(word(&args[1])? != 0, checks),
                 word(&args[2])?,
                 word(&args[3])?,
                 expr.span,
@@ -2187,19 +2206,23 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             Ok(ConstantValue::Text(bytes.clone()))
         }
         HirExprKind::Unary(UnaryOp::Negate, operand) => {
-            let ConstantValue::Word(value) = evaluate_constant(operand)? else {
+            let ConstantValue::Word(value) = evaluate(operand)? else {
                 return Err(non_constant(expr.span));
             };
-            Ok(ConstantValue::Word(
-                value.checked_neg().ok_or_else(overflow)?,
-            ))
+            evaluate_numeric_constant(
+                NumericBinary::Subtract,
+                NumericMode::new(false, checks),
+                0,
+                value,
+                expr.span,
+            )
         }
         HirExprKind::Call {
             callee: Callee::Builtin(op @ (Operation::TextEqual | Operation::TextNotEqual)),
             args,
         } => {
             let (ConstantValue::Text(left), ConstantValue::Text(right)) =
-                (evaluate_constant(&args[0])?, evaluate_constant(&args[1])?)
+                (evaluate(&args[0])?, evaluate(&args[1])?)
             else {
                 return Err(non_constant(expr.span));
             };
@@ -2212,7 +2235,7 @@ fn evaluate_constant(expr: &HirExpr) -> Result<ConstantValue, Diagnostic> {
             args,
         } => {
             let (ConstantValue::Text(mut left), ConstantValue::Text(right)) =
-                (evaluate_constant(&args[0])?, evaluate_constant(&args[1])?)
+                (evaluate(&args[0])?, evaluate(&args[1])?)
             else {
                 return Err(non_constant(expr.span));
             };

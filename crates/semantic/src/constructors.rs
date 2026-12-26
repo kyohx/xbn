@@ -168,6 +168,7 @@ impl Edges {
     #[must_use]
     fn numeric(
         &mut self,
+        checks: OverflowChecks,
         op: NumericBinary,
         float: bool,
         lhs: Option<&HirExpr>,
@@ -187,9 +188,9 @@ impl Edges {
             }
             return true;
         }
-        let right = known_word(rhs);
-        if let (Some(a), Some(b)) = (lhs.and_then(known_word), right) {
-            if let Err(error) = op.evaluate(false, a, b) {
+        let right = known_word(rhs, checks);
+        if let (Some(a), Some(b)) = (lhs.and_then(|x| known_word(x, checks)), right) {
+            if let Err(error) = op.evaluate(NumericMode::new(false, checks), a, b) {
                 self.throws(
                     match error {
                         ZERO_DIVISION => ZeroDivisionError,
@@ -204,7 +205,9 @@ impl Edges {
             return true;
         }
         match op {
-            Add | Subtract | Multiply => self.throws(OverflowError, state),
+            Add | Subtract | Multiply if checks == OverflowChecks::On => {
+                self.throws(OverflowError, state)
+            }
             IntegerDivide | Remainder => {
                 if right.is_none_or(|n| n == 0) {
                     self.throws(ZeroDivisionError, state);
@@ -212,7 +215,10 @@ impl Edges {
                         return false;
                     }
                 }
-                if op == IntegerDivide && right.is_none_or(|n| n == -1) {
+                if checks == OverflowChecks::On
+                    && op == IntegerDivide
+                    && right.is_none_or(|n| n == -1)
+                {
                     self.throws(OverflowError, state);
                 }
             }
@@ -229,7 +235,7 @@ impl Edges {
                         return false;
                     }
                 }
-                if right.is_none_or(|n| n > 1) {
+                if checks == OverflowChecks::On && right.is_none_or(|n| n > 1) {
                     self.throws(OverflowError, state);
                 }
             }
@@ -288,8 +294,11 @@ impl Init<'_, '_> {
                 if !self.expr(v, s, ex)? {
                     return Ok(false);
                 }
-                if *op == UnaryOp::Negate && x.ty == Type::Int {
-                    let n = known_word(v);
+                if self.world.checks == OverflowChecks::On
+                    && *op == UnaryOp::Negate
+                    && x.ty == Type::Int
+                {
+                    let n = known_word(v, self.world.checks);
                     if n.is_none_or(|n| n == i64::MIN) {
                         ex.throws(ExceptionKind::OverflowError, s);
                     }
@@ -304,8 +313,8 @@ impl Init<'_, '_> {
                 }
                 // A short-circuit branch can return a value even if its RHS cannot.
                 let evaluate_rhs = match op {
-                    BinaryOp::And => known_word(a).map(|n| n != 0),
-                    BinaryOp::Or => known_word(a).map(|n| n == 0),
+                    BinaryOp::And => known_word(a, self.world.checks).map(|n| n != 0),
+                    BinaryOp::Or => known_word(a, self.world.checks).map(|n| n == 0),
                     BinaryOp::Coalesce => match a.kind {
                         Int(0) => Some(true),
                         Call {
@@ -323,7 +332,7 @@ impl Init<'_, '_> {
                     return Ok(false);
                 }
                 if let Some(numeric) = numeric_binary(*op) {
-                    return Ok(ex.numeric(numeric, false, Some(a), b, s));
+                    return Ok(ex.numeric(self.world.checks, numeric, false, Some(a), b, s));
                 } else if *op == BinaryOp::Coalesce && matches!(x.ty, Type::Struct(_)) {
                     ex.throws(ExceptionKind::OverflowError, s);
                 }
@@ -352,11 +361,11 @@ impl Init<'_, '_> {
                     }
                     Callee::Builtin(Operation::SystemExit) => {
                         // The runtime validates the code before requesting termination.
-                        let code = known_word(&args[0]);
+                        let code = known_word(&args[0], self.world.checks);
                         // Immediate termination never transfers control to XBN finally blocks.
-                        let cleanup = args
-                            .get(1)
-                            .is_none_or(|v| known_word(v).is_none_or(|n| n == 0));
+                        let cleanup = args.get(1).is_none_or(|v| {
+                            known_word(v, self.world.checks).is_none_or(|n| n == 0)
+                        });
                         if cleanup && code.is_none_or(|n| u8::try_from(n).is_ok()) {
                             ex.join(Edge::Exit, s.clone());
                         }
@@ -373,6 +382,7 @@ impl Init<'_, '_> {
                             unreachable!()
                         };
                         return Ok(ex.numeric(
+                            self.world.checks,
                             NumericBinary::from_word(op).unwrap(),
                             float != 0,
                             Some(&args[2]),
@@ -469,7 +479,14 @@ impl Init<'_, '_> {
                 {
                     ex.throws(ExceptionKind::OverflowError, &s);
                 } else if let Some(op) = operator
-                    && !ex.numeric(*op, value.ty == Type::Float, None, value, &s)
+                    && !ex.numeric(
+                        self.world.checks,
+                        *op,
+                        value.ty == Type::Float,
+                        None,
+                        value,
+                        &s,
+                    )
                 {
                     return Ok(ex);
                 }
@@ -507,7 +524,14 @@ impl Init<'_, '_> {
                 }
                 if let Some(op) = operator
                     && value.ty != Type::String
-                    && !ex.numeric(*op, value.ty == Type::Float, None, value, &s)
+                    && !ex.numeric(
+                        self.world.checks,
+                        *op,
+                        value.ty == Type::Float,
+                        None,
+                        value,
+                        &s,
+                    )
                 {
                     return Ok(ex);
                 }
@@ -522,7 +546,7 @@ impl Init<'_, '_> {
                     if !self.expr(&b.condition, &s, &mut ex)? {
                         return Ok(ex);
                     }
-                    let k = flow::known_bool(&b.condition);
+                    let k = flow::known_bool(&b.condition, self.world.checks);
                     if k != Some(false) {
                         ex.merge(self.sequence(&b.body, s.clone())?);
                     }
@@ -541,7 +565,7 @@ impl Init<'_, '_> {
                 if !self.expr(target, &s, &mut ex)? {
                     return Ok(ex);
                 }
-                let known = constant_selector(target);
+                let known = constant_selector(target, self.world.checks);
                 let mut seen = HashSet::new();
                 for c in cases {
                     if target.ty == Type::String {
@@ -581,7 +605,7 @@ impl Init<'_, '_> {
                 if !self.expr(condition, &s, &mut ex)? {
                     return Ok(ex);
                 }
-                let known = flow::known_bool(condition);
+                let known = flow::known_bool(condition, self.world.checks);
                 if known != Some(true) {
                     ex.join(Edge::Next, s.clone());
                 }
@@ -603,9 +627,9 @@ impl Init<'_, '_> {
                     }
                 }
                 let bounds = (
-                    flow::known_int(start),
-                    flow::known_int(end),
-                    flow::known_int(step),
+                    flow::known_int(start, self.world.checks),
+                    flow::known_int(end, self.world.checks),
+                    flow::known_int(step, self.world.checks),
                 );
                 if bounds.2 == Some(0) {
                     ex.throws(ExceptionKind::ValueError, &s);
@@ -738,18 +762,18 @@ fn case_key(value: &ConstantValue, ty: &Type) -> Option<ConstantValue> {
 }
 
 // Outer None: dynamic. Inner None: known NaN.
-fn constant_selector(expr: &HirExpr) -> Option<Option<ConstantValue>> {
+fn constant_selector(expr: &HirExpr, checks: OverflowChecks) -> Option<Option<ConstantValue>> {
     if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
         return None;
     }
-    Some(case_key(&evaluate_constant(expr).ok()?, &expr.ty))
+    Some(case_key(&evaluate_expression(expr, checks).ok()?, &expr.ty))
 }
 
-fn known_word(expr: &HirExpr) -> Option<i64> {
+fn known_word(expr: &HirExpr, checks: OverflowChecks) -> Option<i64> {
     if matches!(expr.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
         return None;
     }
-    match evaluate_constant(expr).ok()? {
+    match evaluate_expression(expr, checks).ok()? {
         ConstantValue::Word(word) => Some(word),
         ConstantValue::Text(_) => None,
     }

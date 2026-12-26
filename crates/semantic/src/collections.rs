@@ -303,7 +303,7 @@ impl Analyzer<'_, '_> {
             } => Some(
                 args[2..]
                     .iter()
-                    .map(|arg| flow::known_int(arg).filter(|&n| n >= 0))
+                    .map(|arg| flow::known_int(arg, self.world.checks).filter(|&n| n >= 0))
                     .collect(),
             ),
             _ => None,
@@ -367,7 +367,7 @@ impl Analyzer<'_, '_> {
         let mut resolved = Vec::with_capacity(indices.len());
         for (axis, index) in indices.iter().enumerate() {
             let index = self.typed(index, Type::Int)?;
-            if let Some(value) = flow::known_int(&index) {
+            if let Some(value) = flow::known_int(&index, self.world.checks) {
                 let length = shape.as_ref().and_then(|dims| dims[axis]);
                 if value < 0 {
                     return Err(out_of_bounds(index.span));
@@ -411,7 +411,7 @@ impl Analyzer<'_, '_> {
 
     pub(super) fn byte_value(&self, expr: &Expr) -> Result<HirExpr, Diagnostic> {
         let value = self.typed(expr, Type::Int)?;
-        if let Some(number) = flow::known_int(&value)
+        if let Some(number) = flow::known_int(&value, self.world.checks)
             && u8::try_from(number).is_err()
         {
             return Err(Diagnostic::new(

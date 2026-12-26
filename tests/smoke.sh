@@ -261,3 +261,4 @@ fi
 
 . ./tests/linux-test-module.sh
 . ./tests/runner-smoke.sh
+. ./tests/overflow-smoke.sh
