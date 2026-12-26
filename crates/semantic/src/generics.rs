@@ -13,10 +13,20 @@ pub(super) struct Instance {
     pub lineage: Vec<(ModuleId, usize)>,
 }
 
+#[derive(Clone)]
+pub(super) struct ContractWrapper {
+    pub id: FunctionId,
+    pub target: FunctionId,
+    pub signature: usize,
+    pub owner: Type,
+    pub arity: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Instances {
     pub next: usize,
     pub items: Vec<Instance>,
+    pub contract_wrappers: Vec<ContractWrapper>,
     pub codecs: Vec<super::json_codec::Codec>,
     pub active: Vec<(ModuleId, usize)>,
 }

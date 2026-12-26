@@ -1,0 +1,110 @@
+//! Contract visibility and call selection are checked even before a caller supplies a type.
+use super::*;
+
+const DECLS: &str = "interface Left
+func write(amount: int = 7) -> int
+endinterface
+interface Right
+func write(count: int = 8) -> int
+endinterface
+struct Log implements Left, Right
+n: int
+func write(actual: int = 9) -> int
+self.n += actual
+return self.n
+endfunc
+func write(actual: str) -> str
+return actual
+endfunc
+func extra() -> int
+return 0
+endfunc
+endstruct
+";
+
+fn lower(decls: &str, extra: &str, main: &str) -> Result<HirProgram, Diagnostic> {
+    analyze(&xb_syntax::parse(&format!(
+        "{decls}{extra}func main()\n{main}\nendfunc"
+    ))?)
+}
+
+#[test]
+fn two_contracts_and_the_concrete_type_keep_separate_call_apis() {
+    let witness = "func pair[A: Left, B: Right](left: A, right: B, concrete: Log)
+print(left.write(amount=1), right.write(count=2), concrete.write(actual=3))
+print(left.write(), right.write(), concrete.write())
+endfunc
+";
+    let one = "let log=Log(0)\npair(log,log,log)";
+    let twice = format!("{one}\npair[Log, Log](log,log,log)");
+    let baseline = lower(DECLS, witness, one).unwrap();
+    assert_eq!(
+        baseline.functions.len(),
+        lower(DECLS, witness, &twice).unwrap().functions.len(),
+        "inference and explicit type arguments must share specializations"
+    );
+    for bad in [
+        witness.replace("amount=1", "actual=1"),
+        witness.replace("count=2", "amount=2"),
+        witness.replace("actual=3", "amount=3"),
+        witness.replace("left.write()", "left.write(\"str\")"),
+        witness.replace("left.write()", "left.extra()"),
+        witness.replace("left.write()", "left.n"),
+        witness.replace("left.write()", "left.write"),
+    ] {
+        let e = lower(DECLS, &bad, "").unwrap_err();
+        assert!(e.span.start < e.span.end, "{bad}: {e:?}");
+    }
+}
+
+#[test]
+fn constraint_forwarding_requires_the_same_declaration() {
+    let read = "func pass[X: Left](x:X) -> int\nreturn x.write()\nendfunc\n";
+    let f = |bound: &str| {
+        format!("{read}func outer[Y: {bound}](y:Y) -> int\nreturn pass(y)\nendfunc\n")
+    };
+    lower(DECLS, &f("Left"), "print(outer(Log(0)))").unwrap();
+    // The concrete Log implements both, but Right alone does not promise Left.
+    let e = lower(DECLS, &f("Right"), "print(outer(Log(0)))").unwrap_err();
+    assert!(e.span.start < e.span.end);
+}
+
+#[test]
+fn default_omission_depends_on_the_contract_not_its_implementation() {
+    let calls = "func use_log[T: Left](log:T) -> int\nreturn log.write()\nendfunc\n";
+    let required_impl = DECLS.replace("actual: int = 9", "actual: int");
+    lower(&required_impl, calls, "print(use_log(Log(0)))").unwrap();
+    assert!(lower(&required_impl, "", "print(Log(0).write())").is_err());
+    let required_contract = DECLS.replace("amount: int = 7", "amount: int");
+    assert!(lower(&required_contract, calls, "").is_err());
+    lower(&required_contract, "", "print(Log(0).write())").unwrap();
+}
+
+#[test]
+fn declared_bound_survives_generic_struct_fields_and_forwarded_values() {
+    let decls = "struct Bucket[T: Left]\nitem: T\nfunc amount() -> int\nreturn self.item.write(amount=2)\nendfunc\nendstruct\nfunc use_bucket[T:Left](v:T) -> int\nlet b=Bucket[T](v)\nreturn b.amount()\nendfunc\n";
+    lower(DECLS, decls, "print(use_bucket(Log(0)))").unwrap();
+    let bad = decls.replace(
+        "return self.item.write(amount=2)",
+        "return self.item.extra()",
+    );
+    assert!(lower(DECLS, &bad, "").is_err());
+}
+
+#[test]
+fn specializing_an_unbounded_template_does_not_grant_an_interface() {
+    let need = "func need[T:Left](x:T) -> int\nreturn x.write()\nendfunc\n";
+    for call in ["return need(v)", "return need[X](v)", "let alias_v=v\nreturn need(alias_v)", "let values=[v]\nreturn need(values[0])"] {
+        let f=format!("{need}func delegate[X](v:X) -> int\n{call}\nendfunc\n");
+        for main in ["", "print(delegate(Log(0)))"] {
+            let e=lower(DECLS,&f,main).unwrap_err();
+            assert!(e.span.start < e.span.end,"{call}: {e:?}");
+        }
+    }
+    // Existing templates may perform numeric operations once X is known. This
+    // is unrelated to the following call, whose argument has concrete type Log.
+    let good=format!("{need}func numeric[X](v:X, known:Log) -> int\nlet n=v+1\nprint(n)\nreturn need(known)\nendfunc\n");
+    lower(DECLS,&good,"print(numeric(12,Log(0)))").unwrap();
+    let not_forwarded=format!("{need}func named[X](v:X) -> int\nlet known=Log(1)\nreturn need(known)\nendfunc\n");
+    lower(DECLS,&not_forwarded,"print(named(Log(0)))").unwrap();
+}

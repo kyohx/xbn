@@ -3,6 +3,7 @@ pub use xb_abi::numeric::Binary as NumericBinary;
 mod argument_names;
 mod collections;
 mod conditional;
+mod contract_forward;
 mod constructors;
 mod flow;
 mod format;
@@ -20,6 +21,8 @@ mod project;
 mod standard;
 mod testing;
 pub use testing::{Assertion, AssertionComparison};
+#[cfg(test)]
+mod contract_call_tests;
 #[cfg(test)]
 mod regression;
 mod type_walk;
@@ -1185,6 +1188,20 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Err(non_constant(expr.span));
                 }
                 let receiver = self.receiver_value(target)?;
+                if let Some(contract) = self.receiver_contract(&receiver.ty, name)? {
+                    let message = if self.world.contract_methods(contract, name).is_some() {
+                        format!(
+                            "契約のメソッド `{}` は関数値にできません。括弧を付けて呼び出してください",
+                            name.text
+                        )
+                    } else {
+                        format!(
+                            "インターフェースはメンバー `{}` を宣言していません",
+                            name.text
+                        )
+                    };
+                    return Err(Diagnostic::new(name.span, message));
+                }
                 if let Type::Struct(id) = &receiver.ty
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
@@ -1203,6 +1220,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         receiver,
                         name,
                         method,
+                        None,
                         &CallArguments::default(),
                         expr.span,
                     );
@@ -1428,6 +1446,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     span,
                 ));
             }
+            if self.world.contract_named(self.module, module, name) {
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!(
+                        "インターフェース `{}` は値として生成できません。実装する構造体を指定してください",
+                        name.text
+                    ),
+                ));
+            }
             if let Some(Type::Struct(id)) = self.world.type_named(self.module, module, name) {
                 let id = self.world.bind_struct_arguments(id, name, explicit)?;
                 if let Some(ctor) = self.world.explicit_constructor(&id) {
@@ -1635,6 +1662,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     if inferred.len() != function.ast.type_params.len() {
                         return Err(Diagnostic::new(span, "型引数の個数が不正です".into()));
                     }
+                    if !inferred.is_empty() {
+                        self.world.check_function_args(function, &inferred, span)?;
+                    }
                     let parameters = function
                         .ast
                         .params
@@ -1674,10 +1704,27 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } = &target.kind
             {
                 let receiver = self.receiver_value(source)?;
+                if let Some(contract) = self.receiver_contract(&receiver.ty, name)? {
+                    let methods = self.world.contract_methods(contract, name).ok_or_else(|| {
+                        Diagnostic::new(
+                            name.span,
+                            format!("インターフェースにメソッド `{}` はありません", name.text),
+                        )
+                    })?;
+                    return self.method_call(
+                        source,
+                        receiver,
+                        name,
+                        methods,
+                        Some(contract),
+                        actual,
+                        span,
+                    );
+                }
                 if let Type::Struct(id) = &receiver.ty
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
-                    return self.method_call(source, receiver, name, method, actual, span);
+                    return self.method_call(source, receiver, name, method, None, actual, span);
                 }
                 let (index, ty) = self.field_type(&receiver, name, false)?;
                 collections::builtin(

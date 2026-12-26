@@ -2114,6 +2114,36 @@ endfunc
     }
 
     #[test]
+    fn contract_reads_are_specialized_to_the_same_pinned_direct_method_call() {
+        let src = "interface Reads\nfunc read() -> int\nendinterface\n\
+                   struct S implements Reads\nv:int\nfunc read() -> int\nreturn self.v\nendfunc\nendstruct\n\
+                   func via[T: Reads](s:T) -> int\nreturn s.read()\nendfunc\n\
+                   func direct(s:S) -> int\nreturn s.read()\nendfunc\n\
+                   func main()\nlet item=S(1)\nprint(via(item),via[S](item),direct(item))\nendfunc";
+        let mir = lower(&analyze(&parse(src).unwrap()).unwrap());
+        let mut calls = 0;
+        for f in &mir.functions {
+            for b in &f.blocks {
+                if let Some(Terminator::Call { target, .. }) = &b.terminator {
+                    assert!(!matches!(target, CallTarget::Indirect(_)));
+                    if matches!(target, CallTarget::Direct(FunctionId(0))) {
+                        calls += 1;
+                        assert!(!f.blocks.iter().any(|b| matches!(
+                            b.terminator,
+                            Some(Terminator::Call {
+                                target: CallTarget::Runtime(Operation::CopyStruct),
+                                ..
+                            })
+                        )));
+                    }
+                }
+            }
+        }
+        // `via(item)` and `via[S](item)` share one body; direct has the other call.
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
     fn only_direct_literal_reads_skip_the_record() {
         for (body, expected) in [
             ("let n = Pair(1, 2).y", 0),

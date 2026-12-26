@@ -1,0 +1,33 @@
+let trace = 0
+
+pub func reset()
+    trace = 0
+endfunc
+
+pub func mark(value: int) -> int
+    trace = trace * 10 + value
+    return value
+endfunc
+
+pub func calls() -> int
+    return trace
+endfunc
+
+func fail() -> int
+    mark(5)
+    throw ValueError("contract default")
+endfunc
+
+pub alias Amount = int
+
+pub interface Adds
+    func add(value: Amount, scale: int = mark(value + 1)) -> int
+endinterface
+
+pub interface Fails
+    func add_before_failure(value: int = fail())
+endinterface
+
+pub func apply[T: Adds](items: T[]) -> int
+    return items[mark(1) - 1].add(value=mark(2))
+endfunc

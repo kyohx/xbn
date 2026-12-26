@@ -34,6 +34,13 @@ check_xbn_test "$fixtures/m8/struct-defaults/test_struct_defaults.xbn"
 
 check_xbn_test "$fixtures/m8/generic-modules/test_generic_modules.xbn"
 
+check_xbn_test "$fixtures/m8/interfaces/test_contracts.xbn"
+
+build examples/shipping-labels.xbn
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '商品: 本\n宛先: 東京\n' | cmp - "$workdir/stdout"
+
 check_language_output exceptions.xbn <<'OUTPUT'
 index
 index done

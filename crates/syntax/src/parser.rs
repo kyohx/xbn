@@ -136,6 +136,8 @@ impl Parser<'_> {
                 Kind::Pub if self.tokens[self.cursor + 1].kind == Kind::Struct => {
                     self.struct_item()?
                 }
+                Kind::Ident if self.at_word("interface") => self.interface_item()?,
+                Kind::Pub if self.word_at(self.cursor + 1, "interface") => self.interface_item()?,
                 Kind::Func | Kind::Pub => Item::Function(self.function()?),
                 _ => return Err(self.expected("トップレベル宣言")),
             };
@@ -163,11 +165,96 @@ impl Parser<'_> {
         })
     }
 
+    // The three contextual words keep their old meaning as ordinary names outside
+    // the declaration positions that introduce interfaces.
+    fn word_at(&self, cursor: usize, word: &str) -> bool {
+        self.tokens
+            .get(cursor)
+            .is_some_and(|token| token.kind == Kind::Ident && self.text(*token) == word)
+    }
+
+    fn at_word(&self, word: &str) -> bool {
+        self.word_at(self.cursor, word)
+    }
+
+    fn interface_item(&mut self) -> Result<Item, Diagnostic> {
+        let public = self.take(Kind::Pub);
+        let opening = self.current().span;
+        self.cursor += 1; // interface
+        let name = self.name()?;
+        if self.current().kind == Kind::LeftBracket {
+            return Err(Diagnostic::new(
+                self.current().span,
+                "インターフェースに型パラメータは指定できません".into(),
+            ));
+        }
+        self.line_end()?;
+        let mut methods = Vec::new();
+        while !self.at_word("endinterface") {
+            match self.current().kind {
+                Kind::Eof => {
+                    return Err(self.expected("`endinterface`").with_related(Some(opening)));
+                }
+                Kind::Func => methods.push(self.child(|p| {
+                    let method = p.function_signature()?;
+                    if let Some(first) = method.type_params.first() {
+                        return Err(Diagnostic::new(
+                            first.span,
+                            "契約のメソッドに型パラメータは指定できません".into(),
+                        ));
+                    }
+                    Ok(method)
+                })?),
+                _ => {
+                    return Err(Diagnostic::new(
+                        self.current().span,
+                        "インターフェース内には `func` のシグネチャだけを書いてください".into(),
+                    ));
+                }
+            }
+            self.line_end()?;
+        }
+        self.cursor += 1; // endinterface
+        Ok(Item::Interface {
+            name,
+            public,
+            methods,
+        })
+    }
+
+    // Store the normalized qualified spelling, not intervening trivia.
+    fn contract_name(&mut self) -> Result<Name, Diagnostic> {
+        let mut name = self.name()?;
+        if self.take(Kind::Dot) {
+            let member = self.name()?;
+            name.text.push('.');
+            name.text.push_str(&member.text);
+            name.span = name.span.through(member.span);
+        }
+        Ok(name)
+    }
+
     fn struct_item(&mut self) -> Result<Item, Diagnostic> {
         let public = self.take(Kind::Pub);
         self.expect(Kind::Struct, "`struct`")?;
         let name = self.name()?;
-        let type_params = self.type_params()?;
+        let (type_params, constraints) = self.type_params()?;
+        let mut implements = Vec::new();
+        if self.at_word("implements") {
+            if !type_params.is_empty() {
+                return Err(Diagnostic::new(
+                    self.current().span,
+                    "ジェネリック構造体には `implements` を指定できません".into(),
+                ));
+            }
+            self.cursor += 1;
+            loop {
+                implements.push(self.contract_name()?);
+                if !self.take(Kind::Comma) {
+                    break;
+                }
+            }
+        }
         self.line_end()?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -268,6 +355,8 @@ impl Parser<'_> {
         Ok(Item::Struct {
             name,
             type_params,
+            constraints,
+            implements,
             public,
             fields,
             methods,
@@ -303,24 +392,30 @@ impl Parser<'_> {
     }
 
     fn function(&mut self) -> Result<Function, Diagnostic> {
+        let mut function = self.function_signature()?;
+        self.line_end()?;
+        function.statements = self.body(&[Kind::EndFunc])?;
+        self.expect(Kind::EndFunc, "`endfunc`")?;
+        Ok(function)
+    }
+
+    fn function_signature(&mut self) -> Result<Function, Diagnostic> {
         let public = self.take(Kind::Pub);
         self.expect(Kind::Func, "`func`")?;
         let name = self.name()?;
-        let type_params = self.type_params()?;
+        let (type_params, constraints) = self.type_params()?;
         let params = self.parameters()?;
         let result = self.take(Kind::Arrow).then(|| self.ty()).transpose()?;
-        self.line_end()?;
-        let statements = self.body(&[Kind::EndFunc])?;
-        self.expect(Kind::EndFunc, "`endfunc`")?;
         Ok(Function {
             private: false,
             property: false,
             name,
             type_params,
+            constraints,
             public,
             params,
             result,
-            statements,
+            statements: Vec::new(),
         })
     }
 
@@ -375,6 +470,7 @@ impl Parser<'_> {
                             params,
                             statements,
                             type_params: vec![],
+                            constraints: vec![],
                             result: None,
                             public: false,
                             private: false,
@@ -398,18 +494,28 @@ impl Parser<'_> {
         })
     }
 
-    fn type_params(&mut self) -> Result<Vec<Name>, Diagnostic> {
+    fn type_params(&mut self) -> Result<(Vec<Name>, Vec<Option<Name>>), Diagnostic> {
+        let mut params = Vec::new();
+        let mut constraints = Vec::new();
         if self.take(Kind::LeftBracket) {
-            let first = self.name()?;
-            let mut params = vec![first];
-            while self.take(Kind::Comma) {
+            loop {
                 params.push(self.name()?);
+                if self.take(Kind::Colon) {
+                    let bound = self.contract_name()?;
+                    // Most declarations need no separate allocation for bounds.
+                    constraints.resize(params.len() - 1, None);
+                    constraints.push(Some(bound));
+                }
+                if !self.take(Kind::Comma) {
+                    break;
+                }
             }
             self.expect(Kind::RightBracket, "`]`")?;
-            Ok(params)
-        } else {
-            Ok(Vec::new())
+            if !constraints.is_empty() {
+                constraints.resize(params.len(), None);
+            }
         }
+        Ok((params, constraints))
     }
 
     fn call_arguments(
@@ -1379,6 +1485,65 @@ fn infix(kind: Kind) -> Option<(BinaryOp, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_contract_names_with_spans_and_keeps_bounds_aligned() {
+        let source = "pub interface A\nfunc x(v: int = 7) -> int\nendinterface\nstruct S implements A, m . A\nendstruct\nfunc f[P, T: m.A, U, V: A, W](x: T)\nendfunc\nstruct Holder[T: m.A]\nvalue: T\nendstruct\n";
+        let program = parse(source).unwrap();
+        let Item::Interface {
+            public, methods, ..
+        } = &program.items[0]
+        else {
+            panic!()
+        };
+        assert!(*public);
+        assert_eq!(methods.len(), 1);
+        assert!(methods[0].params[0].default.is_some());
+        assert!(methods[0].statements.is_empty());
+        let Item::Struct { implements, .. } = &program.items[1] else {
+            panic!()
+        };
+        assert_eq!(implements[0].text, "A");
+        assert_eq!(implements[1].text, "m.A");
+        assert_eq!(
+            &source[implements[1].span.start..implements[1].span.end],
+            "m . A"
+        );
+        let Item::Function(f) = &program.items[2] else {
+            panic!()
+        };
+        assert_eq!(
+            f.constraints
+                .iter()
+                .map(|c| c.as_ref().map(|n| n.text.as_str()))
+                .collect::<Vec<_>>(),
+            [None, Some("m.A"), None, Some("A"), None]
+        );
+        let Item::Struct { constraints, .. } = &program.items[3] else {
+            panic!()
+        };
+        assert_eq!(constraints[0].as_ref().unwrap().text, "m.A");
+    }
+
+    #[test]
+    fn rejects_bodies_fields_modifiers_and_unsupported_contract_forms() {
+        for source in [
+            "interface A\nf: int\nendinterface",
+            "interface A\nfunc f()\nreturn\nendfunc\nendinterface",
+            "interface A\nprivate func f()\nendinterface",
+            "interface A\npub func f()\nendinterface",
+            "interface A[T]\nendinterface",
+            "interface A\nfunc f[T](x: T)\nendinterface",
+            "struct S[T] implements A\nendstruct",
+            "struct S implements A[int]\nendstruct",
+            "struct S implements m.\nendstruct",
+            "func f[T: A & B]()\nendfunc",
+            "func f[T: A[int]]()\nendfunc",
+            "interface A\nfunc f() -> int\n",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn import_kinds_preserve_module_names_and_positions() {

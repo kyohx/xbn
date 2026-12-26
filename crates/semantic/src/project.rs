@@ -1,3 +1,5 @@
+mod interfaces;
+
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
@@ -72,8 +74,8 @@ fn analyze_modules(
     initialization_order: &[ModuleId],
     testing: bool,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
-    let programs = types::resolve(modules)?;
-    let (world, entry) = World::new(modules, &programs, testing)?;
+    let (programs, contracts) = types::resolve(modules)?;
+    let (world, entry) = World::new(modules, &programs, contracts, testing)?;
     let program = world.lower(initialization_order, &entry)?;
     let tests = match entry {
         EntryPoint::Main(_) => Vec::new(),
@@ -90,6 +92,7 @@ enum Symbol {
 
 struct Namespace<'a> {
     imports: &'a HashMap<String, ModuleId>,
+    contracts: HashMap<&'a str, bool>,
     symbols: HashMap<&'a str, Symbol>,
     types: HashMap<&'a str, Type>,
     public_types: HashSet<&'a str>,
@@ -112,6 +115,7 @@ struct Constant<'a> {
 pub(super) enum FunctionKind {
     Ordinary,
     Method(Type),
+    ContractDefault(Type),
     DirectFields,
     ExplicitConstructor,
 }
@@ -173,6 +177,7 @@ impl DeclaredFunction<'_> {
 
 struct DeclaredStruct<'a> {
     fields: &'a [Parameter],
+    first_method: usize,
     explicit: Option<usize>,
     methods: HashMap<&'a str, Vec<usize>>,
     public: bool,
@@ -182,6 +187,14 @@ struct DeclaredStruct<'a> {
 
 pub(super) struct World<'a> {
     modules: Vec<Namespace<'a>>,
+    pub(super) contracts: types::InterfaceContracts,
+    contract_groups: HashMap<types::DeclId, HashMap<&'a str, Vec<usize>>>,
+    signatures: Vec<DeclaredFunction<'a>>,
+    // A signature index is internal to this table; no contract is a runtime function.
+    signature_keys: Vec<(types::DeclId, usize)>,
+    template_owners: HashMap<(usize, usize), types::DeclId>,
+    pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::DeclId>>>>,
+    pub(super) contract_sites: RefCell<HashMap<(usize, usize), types::DeclId>>,
     functions: Vec<DeclaredFunction<'a>>,
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
@@ -204,10 +217,18 @@ impl<'a> World<'a> {
     fn new(
         modules: &'a [Module<'_>],
         programs: &'a [Program],
+        contracts: types::InterfaceContracts,
         testing: bool,
     ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
             modules: Vec::new(),
+            contracts,
+            contract_groups: HashMap::new(),
+            signatures: Vec::new(),
+            signature_keys: Vec::new(),
+            template_owners: HashMap::new(),
+            abstract_bounds: RefCell::default(),
+            contract_sites: RefCell::default(),
             functions: Vec::new(),
             globals: Vec::new(),
             constants: Vec::new(),
@@ -222,6 +243,7 @@ impl<'a> World<'a> {
             let module = ModuleId(index);
             let mut namespace = Namespace {
                 imports: &input.imports,
+                contracts: HashMap::new(),
                 symbols: HashMap::new(),
                 types: HashMap::new(),
                 public_types: HashSet::new(),
@@ -229,7 +251,38 @@ impl<'a> World<'a> {
                 constants: Vec::new(),
             };
             for (item_index, item) in program.items.iter().enumerate() {
+                let owner = (index, item_index);
+                let first_decl = world.functions.len();
                 match item {
+                    Item::Interface {
+                        name,
+                        public,
+                        methods,
+                    } => {
+                        namespace.contracts.insert(&name.text, *public);
+                        for (ordinal, method) in methods.iter().enumerate() {
+                            let group = world
+                                .contract_groups
+                                .entry(owner)
+                                .or_default()
+                                .entry(&method.name.text)
+                                .or_default();
+                            let i = world.signatures.len();
+                            let required =
+                                register_overload(&world.signatures, group, method, module)?;
+                            world.signature_keys.push((owner, ordinal));
+                            world.signatures.push(DeclaredFunction {
+                                ast: Cow::Borrowed(method),
+                                id: FunctionId(i),
+                                module,
+                                required,
+                                first_default: 0,
+                                applied: Vec::new(),
+                                yields: false,
+                                kind: FunctionKind::Ordinary,
+                            });
+                        }
+                    }
                     Item::Alias { name, ty, public } => {
                         if *public {
                             namespace.public_types.insert(&name.text);
@@ -242,7 +295,9 @@ impl<'a> World<'a> {
                         methods,
                         constructor: explicit,
                         type_params,
+                        constraints,
                         public,
+                        ..
                     } => {
                         if *public {
                             namespace.public_types.insert(&name.text);
@@ -268,6 +323,7 @@ impl<'a> World<'a> {
                                     property: false,
                                     name: name.clone(),
                                     type_params: type_params.clone(),
+                                    constraints: constraints.clone(),
                                     public: *public,
                                     params: fields.clone(),
                                     result: Some(Type::Struct(owner.clone())),
@@ -285,6 +341,7 @@ impl<'a> World<'a> {
                         } else {
                             None
                         };
+                        let first_method = world.functions.len();
                         let mut member_functions = HashMap::new();
                         for method in methods {
                             if let Some(span) = flow::first_yield(&method.statements) {
@@ -332,6 +389,7 @@ impl<'a> World<'a> {
                             (index, item_index),
                             DeclaredStruct {
                                 fields,
+                                first_method,
                                 explicit,
                                 methods: member_functions,
                                 public: *public,
@@ -444,6 +502,13 @@ impl<'a> World<'a> {
                         });
                     }
                 }
+                if world.contracts.bounds.contains_key(&owner) {
+                    for function in &world.functions[first_decl..] {
+                        world
+                            .template_owners
+                            .insert((index, function.ast.name.span.start), owner);
+                    }
+                }
             }
             world.modules.push(namespace);
         }
@@ -491,6 +556,8 @@ impl<'a> World<'a> {
                 constant.value.set(value).unwrap();
             }
         }
+
+        self.validate_contracts()?;
 
         let mut functions = Vec::new();
         for function in self
@@ -552,7 +619,22 @@ impl<'a> World<'a> {
 
         let mut index = 0;
         let mut codec_index = 0;
+        let mut wrapper_index = 0;
         loop {
+            let wrapper = self
+                .instances
+                .borrow()
+                .contract_wrappers
+                .get(wrapper_index)
+                .cloned();
+            if let Some(wrapper) = wrapper
+                && wrapper.id.0 == functions.len()
+            {
+                let (module, f) = self.lower_contract_wrapper(&wrapper);
+                functions.push(f.map_err(|diagnostic| ProjectDiagnostic { module, diagnostic })?);
+                wrapper_index += 1;
+                continue;
+            }
             let codec = self.instances.borrow().codecs.get(codec_index).cloned();
             if let Some(codec) = codec
                 && codec.id.0 == functions.len()
@@ -729,21 +811,24 @@ impl<'a> World<'a> {
         }
         // An omitted-argument method wrapper receives the already pinned receiver
         // in slot zero. Keep its slot out of the lexical scope of defaults.
-        let receiver_slots = if let FunctionKind::Method(ty) = &function.kind {
-            let span = function.ast.name.span;
-            let local = analyzer.allocate_local(ty, span)?;
-            if let Type::Struct(owner) = ty {
-                analyzer.member_owner = Some((owner.module, owner.item));
-            }
-            args.push(HirExpr {
-                span,
-                ty: ty.clone(),
-                kind: HirExprKind::Local(local),
-            });
-            1
-        } else {
-            0
-        };
+        let receiver_slots =
+            if let FunctionKind::Method(ty) | FunctionKind::ContractDefault(ty) = &function.kind {
+                let span = function.ast.name.span;
+                let local = analyzer.allocate_local(ty, span)?;
+                if matches!(function.kind, FunctionKind::ContractDefault(_)) {
+                    analyzer.unavailable_fields.insert("self".into());
+                } else if let Type::Struct(owner) = ty {
+                    analyzer.member_owner = Some((owner.module, owner.item));
+                }
+                args.push(HirExpr {
+                    span,
+                    ty: ty.clone(),
+                    kind: HirExprKind::Local(local),
+                });
+                1
+            } else {
+                0
+            };
         // Reserve the ABI prefix for caller-supplied fields. Field names stay
         // unavailable in defaults until their own declaration has been reached.
         for p in function
@@ -953,6 +1038,12 @@ impl<'a> World<'a> {
                 "構造体の型引数を指定してください".into(),
             ));
         }
+        self.contracts.check_arguments(
+            (id.module, id.item),
+            &id.arguments,
+            self.abstract_bounds.borrow().as_deref().unwrap_or(&[]),
+            name.span,
+        )?;
         Ok(id)
     }
 
@@ -1079,6 +1170,11 @@ impl<'a> World<'a> {
             }
         };
         generics::validate(&ty, span)?;
+        self.contracts.check_type(
+            &ty,
+            self.abstract_bounds.borrow().as_deref().unwrap_or(&[]),
+            span,
+        )?;
         Ok(ty)
     }
 
@@ -1103,6 +1199,11 @@ impl<'a> World<'a> {
         arity: usize,
         span: Span,
     ) -> Result<FunctionId, Diagnostic> {
+        self.check_function_args(template, &args, span)?;
+        // Abstract HIR is used only for validation. Never enqueue incomplete instances.
+        if self.abstract_bounds.borrow().is_some() {
+            return Ok(FunctionId(usize::MAX));
+        }
         let mut instances = self.instances.borrow_mut();
         let key = (template.module, template.ast.name.span.start);
         let id = if let Some(item) = instances

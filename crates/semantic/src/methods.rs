@@ -39,6 +39,45 @@ impl<'w, 's> Analyzer<'w, 's> {
         Ok(Some(visible))
     }
 
+    /// A specialized call retains the contract chosen when the generic body
+    /// was checked. Concrete calls at other source sites use the struct's own
+    /// method names, overloads and defaults, even for the exact same type.
+    pub(super) fn receiver_contract(
+        &self,
+        receiver: &Type,
+        name: &Name,
+    ) -> Result<Option<types::DeclId>, Diagnostic> {
+        if let Type::Param(index) = receiver {
+            return self
+                .world
+                .abstract_bounds
+                .borrow()
+                .as_ref()
+                .and_then(|bounds| bounds.get(*index))
+                .copied()
+                .flatten()
+                .map(Some)
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        name.span,
+                        format!(
+                            "型パラメータのメソッド `{}` にはインターフェース制約が必要です",
+                            name.text
+                        ),
+                    )
+                });
+        }
+        if self.type_arguments.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .world
+            .contract_sites
+            .borrow()
+            .get(&(self.module.0, name.span.start))
+            .copied())
+    }
+
     pub(super) fn is_self_name(&self, name: &Name) -> bool {
         self.receiver.is_some() && name.text == "self"
     }
@@ -59,6 +98,7 @@ impl<'w, 's> Analyzer<'w, 's> {
         mut receiver: HirExpr,
         name: &Name,
         methods: impl Iterator<Item = &'m project::DeclaredFunction<'a>> + Clone,
+        contract: Option<types::DeclId>,
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
@@ -92,8 +132,17 @@ impl<'w, 's> Analyzer<'w, 's> {
             return Err(Diagnostic::new(base.span, "Optional 型の変数から取り出した構造体は、別の変数に代入してからメソッドを呼び出してください".into()));
         }
         Self::borrow_record(source, &mut receiver, false)?;
-        let Type::Struct(owner) = &receiver.ty else {
-            unreachable!()
+        let owner = match &receiver.ty {
+            Type::Struct(id) => Some(id),
+            Type::Param(_) if contract.is_some() => None, // symbolic body: never emitted
+            _ => unreachable!("method receiver was checked before overload resolution"),
+        };
+        // An ordinary contract has no type parameters, even when its caller
+        // is generic. Never substitute the implementation's type parameters.
+        let type_args = if contract.is_some() {
+            &[][..]
+        } else {
+            owner.expect("concrete method").arguments.as_slice()
         };
         let n = actual.values.len();
         let mut candidates = methods
@@ -138,7 +187,7 @@ impl<'w, 's> Analyzer<'w, 's> {
                             &actual.values,
                             params
                                 .iter()
-                                .map(|p| generics::substitute(&p.ty, &owner.arguments)),
+                                .map(|p| generics::substitute(&p.ty, type_args)),
                             &mut member_calls,
                         )
                         .map_err(|e| e.in_context(format!("メソッド `{}`", name.text)))?,
@@ -158,9 +207,21 @@ impl<'w, 's> Analyzer<'w, 's> {
         let method = resolved.candidate;
         names(method)?;
         let arguments = resolved.arguments;
-        let result = generics::substitute(&method.result(), &owner.arguments);
+        let result = generics::substitute(&method.result(), type_args);
         generics::validate(&result, span)?;
-        let id = self.world.member_call_id(method, owner, n, span)?;
+        let id = if let Some(contract) = contract {
+            let id = self.world.contract_method_id(method, owner, n, span)?;
+            if owner.is_none() {
+                self.world
+                    .contract_sites
+                    .borrow_mut()
+                    .insert((self.module.0, name.span.start), contract);
+            }
+            id
+        } else {
+            self.world
+                .member_call_id(method, owner.expect("concrete method"), n, span)?
+        };
         let mut args = vec![receiver];
         args.extend(arguments.values);
         Ok(HirExpr {

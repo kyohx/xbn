@@ -174,6 +174,8 @@ mod tests {
                 "let NAME = 0\n",
                 "func NAME()\nendfunc\n",
                 "alias NAME = int\n",
+                "struct S implements m.NAME\nendstruct\n",
+                "func f[T: NAME]()\nendfunc\n",
                 "let x = a.NAME.c\n",
             ] {
                 let source = template.replace("NAME", &"a".repeat(length));
@@ -225,6 +227,15 @@ mod tests {
                 format!("let x = a{}\n", ".a".repeat(depth - 3)),
                 format!("let x = 1{}\n", "+1".repeat(depth - 3)),
                 format!("alias A = int{}\n", "[]".repeat(depth - 3)),
+                // A contract signature adds one AST node under the declaration.
+                format!(
+                    "interface I\nfunc f(x: int{})\nendinterface\n",
+                    "[]".repeat(depth - 4)
+                ),
+                format!(
+                    "interface I\nfunc f(x: int = 1{})\nendinterface\n",
+                    "+1".repeat(depth - 4)
+                ),
             ] {
                 if depth <= 256 {
                     let output = format_source(&source).unwrap();

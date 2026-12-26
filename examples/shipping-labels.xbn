@@ -1,0 +1,29 @@
+' 商品と荷物に共通する印字処理
+interface Labeled
+    func label() -> str
+endinterface
+
+struct Product implements Labeled
+    name: str
+
+    func label() -> str
+        return "商品: " + self.name
+    endfunc
+endstruct
+
+struct Parcel implements Labeled
+    destination: str
+
+    func label() -> str
+        return "宛先: " + self.destination
+    endfunc
+endstruct
+
+func print_label[T: Labeled](item: T)
+    print(item.label())
+endfunc
+
+func main()
+    print_label(Product("本"))
+    print_label(Parcel("東京"))
+endfunc
