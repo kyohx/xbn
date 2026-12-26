@@ -550,7 +550,11 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             return Ok(Word::from(equal == (operation == Operation::OptionalEqual)));
         }
         Operation::ExceptionNew => return unsafe { exceptions::construct(args) },
-        Operation::SystemExit => return unsafe { exceptions::request_exit(args[0], pending) },
+        Operation::SystemExit => {
+            return unsafe {
+                exceptions::request_exit(args[0], args.get(1).is_some_and(|&v| v != 0), pending)
+            };
+        }
         Operation::ByteCast => return byte(args[0]).map(Word::from),
         Operation::PrintValues => return unsafe { print_values(args) },
         _ => {}

@@ -351,7 +351,11 @@ impl Init<'_, '_> {
                     Callee::Builtin(Operation::SystemExit) => {
                         // The runtime validates the code before requesting termination.
                         let code = known_word(&args[0]);
-                        if code.is_none_or(|n| u8::try_from(n).is_ok()) {
+                        // Immediate termination never transfers control to XBN finally blocks.
+                        let cleanup = args
+                            .get(1)
+                            .is_none_or(|v| known_word(v).is_none_or(|n| n == 0));
+                        if cleanup && code.is_none_or(|n| u8::try_from(n).is_ok()) {
                             ex.join(Edge::Exit, s.clone());
                         }
                         if code.is_none_or(|n| u8::try_from(n).is_err()) {

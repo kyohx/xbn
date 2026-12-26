@@ -1,0 +1,53 @@
+' 子プロセスで終了コードと、呼び出し元までに実行した後始末を確認する。
+import env
+import files
+import system
+
+func code_arg(value: str) -> int
+    print("code")
+    return int(value)
+endfunc
+
+func now_arg(mode: str) -> bool
+    print("now")
+    if mode == "throw" then
+        throw ValueError("argument")
+    endif
+    return mode == "immediate"
+endfunc
+
+func leave(mode: str, value: str)
+    try
+        if mode == "named" then
+            system.exit(12, now=true)
+        elseif mode == "positional" then
+            system.exit(12, true)
+        elseif mode == "omitted" then
+            system.exit(code_arg(value))
+        else
+            system.exit(code_arg(value), now=now_arg(mode))
+        endif
+        print("after exit")
+    finally
+        print("inner")
+        if mode == "cancel" then
+            throw ValueError("cancelled")
+        endif
+    endtry
+endfunc
+
+func main()
+    let args = env.args()
+    let handle = files.open(args[2], "rb")
+    try
+        with active = handle
+            leave(args[0], args[1])
+            print("after call")
+        endwith
+    catch e: ValueError
+        print("caught")
+    finally
+        print("outer", is_closed(handle))
+    endtry
+    print("continued")
+endfunc

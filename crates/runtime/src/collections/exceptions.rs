@@ -44,8 +44,11 @@ pub(super) fn exception_value(kind: ExceptionKind, message: String) -> Word {
     }))
 }
 
-pub(super) unsafe fn request_exit(code: Word, slot: *mut Word) -> Result<Word, i32> {
+pub(super) unsafe fn request_exit(code: Word, now: bool, slot: *mut Word) -> Result<Word, i32> {
     let code = u8::try_from(code).map_err(|_| VALUE_ERROR)?;
+    if now {
+        std::process::exit(i32::from(code));
+    }
     unsafe { pending(slot, Handle::new(Object::Exit(code))) };
     Err(EXIT_SIGNAL)
 }

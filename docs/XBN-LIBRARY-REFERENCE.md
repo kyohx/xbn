@@ -3557,16 +3557,17 @@ true
 **関数の書式**
 
 ```text
-system.exit(code: int) -> void
+system.exit(code: int, now: bool = false) -> void
 ```
 
 **引数**
 
 - `code` — 0〜255のプロセス終了コード。
+- `now` — `true` なら直ちに終了する。既定値は `false`。
 
 **戻り値**　戻り値はなく、呼び出し元に戻らない。
 
-**機能説明**　終了要求を伝播し、実行中の finally を内側から実行する。catch で終了要求を捕捉することはできない。finally から伝播する例外があれば優先する。範囲外のコードには ValueError。
+**機能説明**　範囲外の終了コードには `ValueError` を送出する。`now` が `false` の場合、呼び出し元を含めて `finally` と `with` の後始末を内側から順に実行する。`catch` は終了要求を捕捉しない。`finally` から例外が伝播すると、終了要求を取り消す。`now` が `true` の場合は後始末を実行しない。
 
 **サンプルコード**
 
@@ -3589,6 +3590,8 @@ endfunc
 ```text
 cleanup
 ```
+
+`system.exit(7, now=true)` に変えると、何も表示せず終了コード `7` で終わる。
 
 ### `system.run`
 
