@@ -206,3 +206,57 @@ endfunc
 XBN
 check_rejects "$check_dir/partial-receiver.xbn" 'self'
 grep -Fq 'inspect(self)' "$workdir/stderr"
+
+# Generic contracts are nominal and apply to all type arguments.
+cp "$fixtures/m8/interfaces/generic_contracts.xbn" "$check_dir"
+cat > "$check_dir/wrong-generic-contract.xbn" <<'XBN'
+import .generic_contracts
+
+struct Meter implements generic_contracts.Reads[int]
+    func read() -> int
+        return 7
+    endfunc
+endstruct
+
+func read_value[T, S: generic_contracts.Reads[T]](item: S) -> T
+    return item.read()
+endfunc
+
+func main()
+    print(read_value[str, Meter](Meter()))
+endfunc
+XBN
+check_rejects "$check_dir/wrong-generic-contract.xbn" 'Reads'
+
+cat > "$check_dir/partial-generic-receiver.xbn" <<'XBN'
+interface Reads[T]
+    func read() -> T
+endinterface
+
+struct Meter implements Reads[int]
+    value: int
+
+    init(n: int)
+        inspect(self)
+        self.value = n
+    endinit
+
+    func read() -> int
+        return self.value
+    endfunc
+endstruct
+
+func inspect[T, S: Reads[T]](item: S)
+    let result = item.read()
+endfunc
+
+func main()
+    print(Meter(9).read())
+endfunc
+XBN
+check_rejects "$check_dir/partial-generic-receiver.xbn" 'self'
+grep -Fq 'inspect(self)' "$workdir/stderr"
+if "$check_xbn" build --emit=obj "$check_dir/partial-generic-receiver.xbn" -o "$check_dir/partial-generic.o" 2>"$workdir/stderr"; then
+    return 1
+fi
+test ! -e "$check_dir/partial-generic.o"

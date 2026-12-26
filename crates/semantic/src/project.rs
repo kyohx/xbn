@@ -196,11 +196,12 @@ pub(super) struct World<'a> {
     signatures: Vec<DeclaredFunction<'a>>,
     // A signature index is internal to this table; no contract is a runtime function.
     signature_keys: Vec<(types::DeclId, usize)>,
-    template_owners: HashMap<(usize, usize), types::DeclId>,
+    pub(super) template_owners: HashMap<(usize, usize), types::DeclId>,
     pub(super) checked_overloads: RefCell<HashMap<(usize, usize), (usize, usize)>>,
+    pub(super) inferred_contract_sites: RefCell<HashMap<(usize, usize, (usize, usize)), Vec<Option<Type>>>>,
     pub(super) forbidden_forwards: RefCell<HashSet<(usize, usize, usize)>>,
-    pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::DeclId>>>>,
-    pub(super) contract_sites: RefCell<HashMap<(usize, usize), types::DeclId>>,
+    pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::Contract>>>>,
+    pub(super) contract_sites: RefCell<HashMap<(usize, usize), (types::Contract, FunctionId)>>,
     functions: Vec<DeclaredFunction<'a>>,
     globals: Vec<DeclaredGlobal<'a>>,
     constants: Vec<Constant<'a>>,
@@ -264,6 +265,7 @@ impl<'a> World<'a> {
             signature_keys: Vec::new(),
             template_owners: HashMap::new(),
             checked_overloads: RefCell::default(),
+            inferred_contract_sites: RefCell::default(),
             forbidden_forwards: RefCell::default(),
             abstract_bounds: RefCell::default(),
             contract_sites: RefCell::default(),
@@ -299,6 +301,7 @@ impl<'a> World<'a> {
                         name,
                         public,
                         methods,
+                        ..
                     } => {
                         namespace.contracts.insert(&name.text, *public);
                         world.register_contract_methods(owner, module, methods)?;
@@ -738,6 +741,7 @@ impl<'a> World<'a> {
             };
             analyzer.yield_type = Some(*element);
         }
+        analyzer.applied = &function.applied;
         analyzer.type_arguments = function
             .ast
             .type_params
@@ -809,6 +813,7 @@ impl<'a> World<'a> {
         arity: usize,
     ) -> Result<HirFunction, Diagnostic> {
         let mut analyzer = Analyzer::new(self, function.module, function.result());
+        analyzer.applied = &function.applied;
         analyzer.type_arguments = function
             .ast
             .type_params

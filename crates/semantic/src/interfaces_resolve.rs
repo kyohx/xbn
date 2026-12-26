@@ -1,23 +1,55 @@
 //! Declaration identity, type bounds, and exact signature matching; no runtime interface type.
 use super::*;
-use xb_syntax::Function;
+use std::borrow::Cow;
+use xb_syntax::{ContractRef, Function};
 
 pub(crate) type DeclId = (usize, usize);
 
+/// A nominal interface identity, including normalized type arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Contract {
+    pub decl: DeclId,
+    pub arguments: Vec<Type>,
+}
+
+impl Contract {
+    pub(crate) fn plain(decl: DeclId) -> Self {
+        Self {
+            decl,
+            arguments: Vec::new(),
+        }
+    }
+
+    pub(crate) fn substituted(&self, args: &[Type]) -> Self {
+        Self {
+            decl: self.decl,
+            arguments: self
+                .arguments
+                .iter()
+                .map(|t| generics::substitute(t, args))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct InterfaceContracts {
-    pub(crate) bounds: HashMap<DeclId, Vec<Option<DeclId>>>,
-    pub(crate) implements: HashMap<DeclId, Vec<DeclId>>,
+    pub(crate) bounds: HashMap<DeclId, Vec<Option<Contract>>>,
+    pub(crate) implements: HashMap<DeclId, Vec<Contract>>,
     names: HashMap<DeclId, String>,
     // Key: (concrete struct declaration, interface declaration). Entries are
     // struct-method ordinals in the order of the interface's declarations.
-    methods: HashMap<(DeclId, DeclId), Vec<usize>>,
+    methods: HashMap<(DeclId, Contract), Vec<usize>>,
 }
 
 impl InterfaceContracts {
     pub(crate) fn implements_closeable(&self, owner: &Nominal) -> bool {
-        self.method_impl((owner.module, owner.item), closeable::ID, 1)
-            .is_some()
+        self.method_impl(
+            (owner.module, owner.item),
+            &Contract::plain(closeable::ID),
+            1,
+        )
+        .is_some()
     }
 
     pub(crate) fn uses_closeable(&self) -> bool {
@@ -27,17 +59,20 @@ impl InterfaceContracts {
     pub(crate) fn method_impl(
         &self,
         owner: DeclId,
-        contract: DeclId,
+        contract: &Contract,
         ordinal: usize,
     ) -> Option<usize> {
-        self.methods.get(&(owner, contract))?.get(ordinal).copied()
+        self.methods
+            .get(&(owner, contract.clone()))?
+            .get(ordinal)
+            .copied()
     }
 
     pub(crate) fn check_arguments(
         &self,
         owner: DeclId,
         args: &[Type],
-        caller_bounds: &[Option<DeclId>],
+        caller_bounds: &[Option<Contract>],
         span: Span,
     ) -> Result<(), Diagnostic> {
         let Some(bounds) = self.bounds.get(&owner) else {
@@ -53,13 +88,18 @@ impl InterfaceContracts {
             let Some(bound) = bound else {
                 continue;
             };
+            let bound = bound.substituted(args);
             let valid = match ty {
-                Type::Param(slot) => caller_bounds.get(*slot) == Some(&Some(*bound)),
+                Type::Param(slot) => {
+                    caller_bounds.get(*slot).and_then(Option::as_ref) == Some(&bound)
+                }
                 Type::Struct(id) => self
                     .implements
                     .get(&(id.module, id.item))
-                    .is_some_and(|ids| ids.contains(bound)),
-                ty if *bound == closeable::ID => closeable::close_op(ty).is_some(),
+                    .is_some_and(|ids| ids.contains(&bound)),
+                ty if bound.decl == closeable::ID && bound.arguments.is_empty() => {
+                    closeable::close_op(ty).is_some()
+                }
                 _ => false,
             };
             if !valid {
@@ -67,7 +107,7 @@ impl InterfaceContracts {
                     span,
                     format!(
                         "型 `{ty}` は要求されたインターフェース `{}` を実装していません",
-                        self.names[bound]
+                        self.describe(&bound)
                     ),
                 ));
             }
@@ -75,10 +115,26 @@ impl InterfaceContracts {
         Ok(())
     }
 
+    pub(crate) fn describe(&self, contract: &Contract) -> String {
+        let name = &self.names[&contract.decl];
+        if contract.arguments.is_empty() {
+            return name.clone();
+        }
+        format!(
+            "{name}[{}]",
+            contract
+                .arguments
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+
     pub(crate) fn check_type(
         &self,
         ty: &Type,
-        caller_bounds: &[Option<DeclId>],
+        caller_bounds: &[Option<Contract>],
         span: Span,
     ) -> Result<(), Diagnostic> {
         if self.bounds.is_empty() {
@@ -150,6 +206,58 @@ fn lookup(
     Ok((module, item))
 }
 
+fn resolve_reference(
+    r: &Resolver<'_, '_>,
+    module: usize,
+    reference: &ContractRef,
+    params: &[Name],
+    exported: bool,
+) -> Result<Contract, Diagnostic> {
+    let decl = lookup(r, module, &reference.name, exported)?;
+    let arity = if decl == closeable::ID {
+        0
+    } else if let Item::Interface { type_params, .. } = &r.modules[decl.0].program.items[decl.1] {
+        type_params.len()
+    } else {
+        unreachable!()
+    };
+    if reference.arguments.len() != arity {
+        return Err(Diagnostic::new(
+            reference.name.span,
+            format!(
+                "インターフェース `{}` の型引数の個数が不正です（必要: {arity}、指定: {}）",
+                reference.name.text,
+                reference.arguments.len()
+            ),
+        ));
+    }
+    let mut arguments = reference.arguments.clone();
+    for arg in &mut arguments {
+        r.ty(
+            module,
+            arg,
+            Scope {
+                params,
+                bounds: &[],
+            },
+            &mut Vec::new(),
+        )
+        .map_err(|mut err| {
+            if err.span.start == err.span.end {
+                err.span = reference.name.span;
+            }
+            err
+        })?;
+        if exported && let Some(hidden) = private_nominal(r, arg) {
+            return Err(Diagnostic::new(
+                reference.name.span,
+                format!("公開する型制約に非公開型 `{hidden}` は使えません"),
+            ));
+        }
+    }
+    Ok(Contract { decl, arguments })
+}
+
 pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, ProjectDiagnostic> {
     let mut result = InterfaceContracts::default();
     for (module, input) in r.modules.iter().enumerate() {
@@ -159,7 +267,7 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
         };
         for (index, item) in input.program.items.iter().enumerate() {
             let id = (module, index);
-            let (constraints, public) = match item {
+            let (constraints, params, public) = match item {
                 Item::Struct {
                     type_params,
                     implements,
@@ -170,20 +278,37 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                     if let Some(first) = implements.first() {
                         if !type_params.is_empty() {
                             return Err(report(Diagnostic::new(
-                                first.span,
+                                first.name.span,
                                 "ジェネリック構造体では implements を宣言できません".into(),
                             )));
                         }
                         let mut declarations = Vec::with_capacity(implements.len());
                         let mut seen = HashSet::with_capacity(implements.len());
                         for reference in implements {
-                            let decl = lookup(r, module, reference, false).map_err(report)?;
-                            if !seen.insert(decl) {
+                            let decl = resolve_reference(r, module, reference, &[], false)
+                                .map_err(report)?;
+                            if *public
+                                && let Some(input) = r.modules.get(decl.decl.0)
+                                && matches!(
+                                    input.program.items[decl.decl.1],
+                                    Item::Interface { public: true, .. }
+                                )
+                                && let Some(hidden) =
+                                    decl.arguments.iter().find_map(|ty| private_nominal(r, ty))
+                            {
                                 return Err(report(Diagnostic::new(
-                                    reference.span,
+                                    reference.name.span,
+                                    format!(
+                                        "公開構造体が公開インターフェースを実装する型引数に非公開型 `{hidden}` は使えません"
+                                    ),
+                                )));
+                            }
+                            if !seen.insert(decl.clone()) {
+                                return Err(report(Diagnostic::new(
+                                    reference.name.span,
                                     format!(
                                         "implements に同じインターフェースが重複しています: {}",
-                                        reference.text
+                                        reference.name.text
                                     ),
                                 )));
                             }
@@ -191,9 +316,9 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                         }
                         result.implements.insert(id, declarations);
                     }
-                    (constraints, *public)
+                    (constraints, type_params.as_slice(), *public)
                 }
-                Item::Function(f) => (&f.constraints, f.public),
+                Item::Function(f) => (&f.constraints, f.type_params.as_slice(), f.public),
                 Item::Interface { name, .. } => {
                     result.names.insert(id, name.text.clone());
                     continue;
@@ -206,7 +331,9 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                     .map(|reference| {
                         reference
                             .as_ref()
-                            .map(|name| lookup(r, module, name, public))
+                            .map(|reference| {
+                                resolve_reference(r, module, reference, params, public)
+                            })
                             .transpose()
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -218,13 +345,69 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
     if result
         .implements
         .values()
-        .any(|ids| ids.contains(&closeable::ID))
+        .any(|ids| ids.iter().any(|c| c.decl == closeable::ID))
         || result
             .bounds
             .values()
-            .any(|ids| ids.contains(&Some(closeable::ID)))
+            .any(|ids| ids.iter().flatten().any(|c| c.decl == closeable::ID))
     {
         result.names.insert(closeable::ID, closeable::NAME.into());
+    }
+    if !result
+        .implements
+        .values()
+        .flatten()
+        .any(|c| !c.arguments.is_empty())
+        && !result
+            .bounds
+            .values()
+            .flatten()
+            .flatten()
+            .any(|c| !c.arguments.is_empty())
+    {
+        return Ok(result);
+    }
+    // Contract arguments can contain constrained generic structs. The first
+    // pass normalizes them before any bounds are known; prove those nested
+    // bounds only after the declaration table is complete.
+    for (module, input) in r.modules.iter().enumerate() {
+        for (index, item) in input.program.items.iter().enumerate() {
+            let id = (module, index);
+            let report = |diagnostic| ProjectDiagnostic {
+                module: ModuleId(module),
+                diagnostic,
+            };
+            let bounds = result.bounds.get(&id).map_or(&[][..], Vec::as_slice);
+            let references = match item {
+                Item::Struct {
+                    constraints,
+                    implements,
+                    ..
+                } => {
+                    if let Some(contracts) = result.implements.get(&id) {
+                        for (contract, reference) in contracts.iter().zip(implements) {
+                            for arg in &contract.arguments {
+                                result
+                                    .check_type(arg, &[], reference.name.span)
+                                    .map_err(report)?;
+                            }
+                        }
+                    }
+                    constraints
+                }
+                Item::Function(f) => &f.constraints,
+                _ => continue,
+            };
+            for (bound, reference) in bounds.iter().zip(references) {
+                if let (Some(bound), Some(reference)) = (bound, reference) {
+                    for arg in &bound.arguments {
+                        result
+                            .check_type(arg, bounds, reference.name.span)
+                            .map_err(report)?;
+                    }
+                }
+            }
+        }
     }
     Ok(result)
 }
@@ -272,6 +455,87 @@ fn same_parameters(left: &Function, right: &Function) -> bool {
         .eq(right.params.iter().map(|p| &p.ty))
 }
 
+/// Even an unused bound must be a valid instantiation of its signature.
+/// Abstract caller parameters defer key validation just as ordinary generic types do.
+pub(super) fn check_bound_signatures(
+    programs: &[Program],
+    contracts: &InterfaceContracts,
+) -> Result<(), ProjectDiagnostic> {
+    if !contracts
+        .bounds
+        .values()
+        .flatten()
+        .flatten()
+        .any(|c| !c.arguments.is_empty())
+    {
+        return Ok(());
+    }
+    fn validate(ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        type_walk::validate_outer(ty, span, type_walk::KeyMode::Generic)?;
+        for child in type_walk::children(ty) {
+            validate(child, span)?;
+        }
+        Ok(())
+    }
+    for (module, program) in programs.iter().enumerate() {
+        for (index, item) in program.items.iter().enumerate() {
+            let Some(bounds) = contracts.bounds.get(&(module, index)) else {
+                continue;
+            };
+            let references = match item {
+                Item::Struct { constraints, .. } => constraints,
+                Item::Function(f) => &f.constraints,
+                _ => continue,
+            };
+            for (contract, reference) in bounds.iter().zip(references) {
+                let (Some(contract), Some(reference)) = (contract, reference) else {
+                    continue;
+                };
+                if contract.arguments.is_empty() {
+                    continue;
+                }
+                let Item::Interface { methods, .. } =
+                    &programs[contract.decl.0].items[contract.decl.1]
+                else {
+                    unreachable!();
+                };
+                let report = |diagnostic| ProjectDiagnostic {
+                    module: ModuleId(module),
+                    diagnostic,
+                };
+                let mut signatures = HashSet::new();
+                for method in methods {
+                    let args = method
+                        .params
+                        .iter()
+                        .map(|p| generics::substitute(&p.ty, &contract.arguments))
+                        .collect::<Vec<_>>();
+                    for ty in &args {
+                        validate(ty, reference.name.span).map_err(report)?;
+                    }
+                    if let Some(result) = &method.result {
+                        validate(
+                            &generics::substitute(result, &contract.arguments),
+                            reference.name.span,
+                        )
+                        .map_err(report)?;
+                    }
+                    if !signatures.insert((method.name.text.as_str(), args)) {
+                        return Err(report(Diagnostic::new(
+                            reference.name.span,
+                            format!(
+                                "型引数を代入するとインターフェース `{}` のメソッド `{}` が重複します",
+                                reference.name.text, method.name.text
+                            ),
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_implementations(
     programs: &[Program],
     contracts: &mut InterfaceContracts,
@@ -301,21 +565,65 @@ pub(super) fn check_implementations(
                     .or_default()
                     .push((i, method));
             }
-            for (&contract, reference) in required.iter().zip(implements) {
-                let signatures: &[Function] = if contract == closeable::ID {
+            for (contract, reference) in required.iter().zip(implements) {
+                let signatures: &[Function] = if contract.decl == closeable::ID {
                     &*closeable::SIGNATURES
                 } else if let Item::Interface { methods, .. } =
-                    &programs[contract.0].items[contract.1]
+                    &programs[contract.decl.0].items[contract.decl.1]
                 {
                     methods
                 } else {
                     unreachable!()
                 };
                 let mut checked = Vec::with_capacity(signatures.len());
-                for signature in signatures {
+                let mut instantiated = HashSet::new();
+                for original in signatures {
+                    let signature = if contract.arguments.is_empty() {
+                        Cow::Borrowed(original)
+                    } else {
+                        let mut specialized = original.clone();
+                        for p in &mut specialized.params {
+                            p.ty = generics::substitute(&p.ty, &contract.arguments);
+                            generics::validate(&p.ty, reference.name.span).map_err(
+                                |diagnostic| ProjectDiagnostic {
+                                    module: ModuleId(module),
+                                    diagnostic,
+                                },
+                            )?;
+                        }
+                        if let Some(ty) = &mut specialized.result {
+                            *ty = generics::substitute(ty, &contract.arguments);
+                            generics::validate(ty, reference.name.span).map_err(|diagnostic| {
+                                ProjectDiagnostic {
+                                    module: ModuleId(module),
+                                    diagnostic,
+                                }
+                            })?;
+                        }
+                        if !instantiated.insert((
+                            original.name.text.as_str(),
+                            specialized
+                                .params
+                                .iter()
+                                .map(|p| p.ty.clone())
+                                .collect::<Vec<_>>(),
+                        )) {
+                            return Err(ProjectDiagnostic {
+                                module: ModuleId(module),
+                                diagnostic: Diagnostic::new(
+                                    reference.name.span,
+                                    format!(
+                                        "型引数を代入するとインターフェース `{}` のメソッド `{}` が重複します",
+                                        reference.name.text, original.name.text
+                                    ),
+                                ),
+                            });
+                        }
+                        Cow::Owned(specialized)
+                    };
                     let group = by_name.get(signature.name.text.as_str());
                     let implementation = group.into_iter().flatten().find(|(_, m)| {
-                        !m.private && same_parameters(m, signature) && m.result == signature.result
+                        !m.private && same_parameters(m, &signature) && m.result == signature.result
                     });
                     let Some((ordinal, _)) = implementation else {
                         let args = signature
@@ -329,9 +637,9 @@ pub(super) fn check_implementations(
                             .as_ref()
                             .map(|r| format!(" -> {r}"))
                             .unwrap_or_default();
-                        let diagnostic = Diagnostic::new(reference.span, format!(
+                        let diagnostic = Diagnostic::new(reference.name.span, format!(
                             "構造体 `{}` は `{}` を実装していません。一致する公開メソッド `{}({args}){result}` が必要です",
-                            struct_name.text, reference.text, signature.name.text))
+                            struct_name.text, reference.name.text, signature.name.text))
                             .with_related(group.and_then(|g| g.first()).map(|(_,m)| m.name.span));
                         return Err(ProjectDiagnostic {
                             module: ModuleId(module),
@@ -340,7 +648,7 @@ pub(super) fn check_implementations(
                     };
                     checked.push(*ordinal);
                 }
-                contracts.methods.insert((owner, contract), checked);
+                contracts.methods.insert((owner, contract.clone()), checked);
             }
         }
     }

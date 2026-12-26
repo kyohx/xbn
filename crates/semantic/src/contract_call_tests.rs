@@ -484,3 +484,38 @@ fn forwarding_from_standard_calls_uses_only_guaranteed_result_types() {
         );
     }
 }
+
+#[test]
+fn contract_defaults_are_checked_for_each_concrete_type_even_without_a_call() {
+    let make = |t: &str| {
+        format!(
+            "interface I[E]\nfunc put(v:E=7)\nendinterface\nstruct S implements I[{t}]\nfunc put(x:{t})\nendfunc\nendstruct\n"
+        )
+    };
+    lower(&make("int"), "", "").unwrap();
+    assert!(lower(&make("str"), "", "").is_err());
+    // No implementing struct: even a concrete type argument in a bound must be checked.
+    assert!(
+        lower(
+            "interface I[E]\nfunc put(v:E=7)\nendinterface\n",
+            "func use_it[S:I[str]](s:S)\nendfunc\n",
+            ""
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn contract_defaults_cannot_acquire_a_bound_from_future_implementation() {
+    let decl = "interface Read\nfunc count() -> int\nendinterface\nfunc bound[P:Read](p:P)->int\nreturn p.count()\nendfunc\n";
+    let bad = "interface Uses[T]\nfunc run(v:T,n:int=bound(v))\nendinterface\n";
+    assert!(lower(decl, bad, "").is_err());
+    assert!(
+        lower(
+            "interface Uses[T]\nfunc run(v:T=self)\nendinterface\n",
+            "",
+            ""
+        )
+        .is_err()
+    );
+}

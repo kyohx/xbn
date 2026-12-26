@@ -10,7 +10,7 @@ mod properties;
 pub use formatter::format_source;
 pub use parser::parse;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -97,13 +97,14 @@ pub enum Item {
     Interface {
         name: Name,
         public: bool,
+        type_params: Vec<Name>,
         methods: Vec<Function>,
     },
     Struct {
         name: Name,
         type_params: Vec<Name>,
-        constraints: Vec<Option<Name>>,
-        implements: Vec<Name>,
+        constraints: Vec<Option<ContractRef>>,
+        implements: Vec<ContractRef>,
         public: bool,
         fields: Vec<Parameter>,
         methods: Vec<Function>,
@@ -142,7 +143,7 @@ pub struct Function {
     pub name: Name,
     pub type_params: Vec<Name>,
     /// Empty when unconstrained, otherwise one optional contract per type parameter.
-    pub constraints: Vec<Option<Name>>,
+    pub constraints: Vec<Option<ContractRef>>,
     pub public: bool,
     pub params: Vec<Parameter>,
     pub result: Option<Type>,
@@ -243,7 +244,7 @@ pub struct Case {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Float,
@@ -271,7 +272,7 @@ pub enum Type {
     Function(Vec<Type>, Option<Box<Type>>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Nominal {
     pub module: usize,
     pub item: usize,
@@ -373,10 +374,25 @@ fn fmt_arguments(f: &mut std::fmt::Formatter<'_>, arguments: &[Type]) -> std::fm
     f.write_str("]")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Name {
     pub span: Span,
     pub text: String,
+}
+
+/// An interface reference in an implements list or a type parameter bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractRef {
+    pub name: Name,
+    pub arguments: Vec<Type>,
+}
+
+impl std::ops::Deref for ContractRef {
+    type Target = Name;
+
+    fn deref(&self) -> &Name {
+        &self.name
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

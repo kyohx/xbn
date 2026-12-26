@@ -46,7 +46,7 @@ impl<'w, 's> Analyzer<'w, 's> {
         &self,
         receiver: &Type,
         name: &Name,
-    ) -> Result<Option<types::DeclId>, Diagnostic> {
+    ) -> Result<Option<types::Contract>, Diagnostic> {
         if let Type::Param(index) = receiver {
             return self
                 .world
@@ -54,7 +54,7 @@ impl<'w, 's> Analyzer<'w, 's> {
                 .borrow()
                 .as_ref()
                 .and_then(|bounds| bounds.get(*index))
-                .copied()
+                .cloned()
                 .flatten()
                 .map(Some)
                 .ok_or_else(|| {
@@ -67,7 +67,7 @@ impl<'w, 's> Analyzer<'w, 's> {
                     )
                 });
         }
-        if self.type_arguments.is_empty() {
+        if self.applied.is_empty() {
             return Ok(None);
         }
         Ok(self
@@ -75,7 +75,7 @@ impl<'w, 's> Analyzer<'w, 's> {
             .contract_sites
             .borrow()
             .get(&(self.module.0, name.span.start))
-            .copied())
+            .map(|(contract, _)| contract.substituted(self.applied)))
     }
 
     pub(super) fn is_self_name(&self, name: &Name) -> bool {
@@ -98,7 +98,7 @@ impl<'w, 's> Analyzer<'w, 's> {
         mut receiver: HirExpr,
         name: &Name,
         methods: impl Iterator<Item = &'m project::DeclaredFunction<'a>> + Clone,
-        contract: Option<types::DeclId>,
+        contract: Option<types::Contract>,
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
@@ -137,14 +137,23 @@ impl<'w, 's> Analyzer<'w, 's> {
             Type::Param(_) if contract.is_some() => None, // symbolic body: never emitted
             _ => unreachable!("method receiver was checked before overload resolution"),
         };
-        // An ordinary contract has no type parameters, even when its caller
-        // is generic. Never substitute the implementation's type parameters.
-        let type_args = if contract.is_some() {
-            &[][..]
+        // Substitute the contract's type arguments, never the implementer's.
+        let type_args = if let Some(bound) = &contract {
+            bound.arguments.as_slice()
         } else {
             owner.expect("concrete method").arguments.as_slice()
         };
         let n = actual.values.len();
+        // Once checked against an abstract contract, the same source call uses
+        // the selected signature even if a concrete type enables more overloads.
+        let selected = contract.as_ref().and_then(|_| {
+            self.world
+                .contract_sites
+                .borrow()
+                .get(&(self.module.0, name.span.start))
+                .map(|(_, id)| *id)
+        });
+        let methods = methods.filter(|method| selected.is_none_or(|id| id == method.id));
         let mut candidates = methods
             .clone()
             .filter(|m| (m.required..=m.ast.params.len()).contains(&n));
@@ -210,12 +219,14 @@ impl<'w, 's> Analyzer<'w, 's> {
         let result = generics::substitute(&method.result(), type_args);
         generics::validate(&result, span)?;
         let id = if let Some(contract) = contract {
-            let id = self.world.contract_method_id(method, owner, n, span)?;
+            let id = self
+                .world
+                .contract_method_id(method, &contract, owner, n, span)?;
             if owner.is_none() {
                 self.world
                     .contract_sites
                     .borrow_mut()
-                    .insert((self.module.0, name.span.start), contract);
+                    .insert((self.module.0, name.span.start), (contract, method.id));
             }
             id
         } else {

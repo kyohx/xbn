@@ -1,0 +1,23 @@
+interface Sink[T]
+    func put(value: T)
+endinterface
+
+struct Counter implements Sink[int]
+    value: int
+
+    func put(n: int = 9)
+        self.value = n
+        print(self.value)
+    endfunc
+endstruct
+
+func put_one[T, S: Sink[T]](sink: S, value: T)
+    sink.put(value)
+endfunc
+
+func main()
+    let counter = Counter(0)
+    put_one(counter, 7)
+    put_one[int, Counter](counter, 8)
+    print(counter.value)
+endfunc

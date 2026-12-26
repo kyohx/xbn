@@ -184,9 +184,15 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
     Ok(())
 }
 
-fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
+pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic> {
     let scan = |v: &Expr| scan_expr(a, v);
     match &e.kind {
+        ExprKind::Name(name) if name.text == "self" && a.unavailable_fields.contains("self") => {
+            return Err(Diagnostic::new(
+                name.span,
+                "契約の既定値に `self` は使えません".into(),
+            ));
+        }
         ExprKind::Call { target, args } => {
             scan(target)?;
             for v in &args.values {
@@ -633,6 +639,7 @@ fn call_result_evidence(
                     return None;
                 }
             }
+            generics::complete_contract_inference(a.world, f, &mut slots, span).ok()?;
             let slots: Vec<_> = slots.into_iter().map(|ty| ty.unwrap_or(UNKNOWN)).collect();
             Some(generics::substitute(&ty, &slots))
         }));
@@ -671,30 +678,26 @@ fn prove_forwards(
     values: &[Expr],
     span: Span,
 ) -> Result<(), Diagnostic> {
-    let bounds = &f.ast.constraints;
-    if !bounds.iter().any(Option::is_some) {
+    let Some((_, bounds)) = generics::function_bounds(a.world, f) else {
         return Ok(());
-    }
+    };
+    let needed = generics::proof_slots(bounds);
     let n = f.ast.type_params.len();
     let mut proof = vec![Type::Void; n];
     if let Some(types) = explicit {
-        for (i, ty) in types
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| bounds[*i].is_some())
-        {
+        for (i, ty) in types.iter().enumerate().filter(|(i, _)| needed[*i]) {
             proof[i] = a
                 .world
                 .type_argument(a.module, ty, &a.type_arguments, span)?;
         }
     } else {
-        fn bound_occurs(t: &Type, bounds: &[Option<Name>]) -> bool {
-            matches!(t,Type::Param(i) if bounds[*i].is_some())
-                || type_walk::children(t).any(|t| bound_occurs(t, bounds))
+        fn bound_occurs(t: &Type, needed: &[bool]) -> bool {
+            matches!(t, Type::Param(i) if needed[*i])
+                || type_walk::children(t).any(|t| bound_occurs(t, needed))
         }
         let mut slots = vec![None; n];
         for (p, v) in f.ast.params.iter().zip(values) {
-            if !bound_occurs(&p.ty, bounds) {
+            if !bound_occurs(&p.ty, &needed) {
                 continue;
             }
             let ty = evidence_type(a, v).unwrap_or(UNKNOWN);
@@ -702,33 +705,29 @@ fn prove_forwards(
             // An Optional with a known payload does not obtain its payload's
             // contract here: this check only rules out free type parameters.
             let ty = match (&p.ty, &ty) {
-                (Type::Param(_), Type::Optional(t)) => t.as_ref(),
+                (Type::Param(i), Type::Optional(t)) if bounds[*i].is_some() => t.as_ref(),
                 _ => &ty,
             };
-            // Ignore unbounded slots, but never ignore conflicting evidence
-            // for the same bounded slot. In particular [known, free] and
-            // [free, known] must not acquire different guarantees.
-            fn bounded_pattern(t: &Type, bounds: &[Option<Name>]) -> Type {
-                if matches!(t, Type::Param(i) if bounds[*i].is_none()) {
+            // Ignore unbounded slots not mentioned in any contract, but
+            // never ignore conflicting evidence for a slot used by a bound.
+            fn bounded_pattern(t: &Type, needed: &[bool]) -> Type {
+                if matches!(t, Type::Param(i) if !needed[*i]) {
                     return Type::Void;
                 }
                 type_walk::map_children(t, |child| {
-                    Ok::<_, std::convert::Infallible>(bounded_pattern(child, bounds))
+                    Ok::<_, std::convert::Infallible>(bounded_pattern(child, needed))
                 })
                 .unwrap()
             }
-            if !generics::fill(&bounded_pattern(&p.ty, bounds), ty, &mut slots) {
+            if !generics::fill(&bounded_pattern(&p.ty, &needed), ty, &mut slots) {
                 return Err(Diagnostic::new(v.span,
                     "制約付き型引数の推論が一致しません。呼び出し元で必要なインターフェースを保証してください".into()
                 ));
             }
         }
-        for (i, slot) in slots
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| bounds[*i].is_some())
-        {
-            proof[i] = slot.filter(|ty| *ty != UNKNOWN).ok_or_else(|| {
+        generics::complete_call_contract_inference(a, f, &mut slots, span)?;
+        for (i, slot) in slots.into_iter().enumerate().filter(|(i, _)| needed[*i]) {
+            proof[i] = slot.filter(|ty| !contains_unknown(ty)).ok_or_else(|| {
                 Diagnostic::new(
                     span,
                     format!(
@@ -740,4 +739,8 @@ fn prove_forwards(
         }
     }
     a.world.check_function_args(f, &proof, span)
+}
+
+fn contains_unknown(ty: &Type) -> bool {
+    *ty == UNKNOWN || type_walk::children(ty).any(contains_unknown)
 }

@@ -1,0 +1,104 @@
+import test
+import gc
+import .generic_contracts
+
+struct Meter implements generic_contracts.Adds[int], generic_contracts.Reads[int]
+    total: int
+    history: int[]
+
+    func add(n: int, factor: int = 9) -> int
+        self.total += n * factor
+        append(self.history, self.total)
+        generic_contracts.mark(4)
+        return self.total
+    endfunc
+
+    func add_before_failure(n: int, ignored: int)
+        generic_contracts.mark(6)
+    endfunc
+
+    func read() -> int
+        return self.total
+    endfunc
+endstruct
+
+struct Dual implements generic_contracts.Echo[int], generic_contracts.Echo[str]
+    func echo(n: int, result: int = 99) -> int
+        return result
+    endfunc
+
+    func echo(s: str, result: str) -> str
+        return result
+    endfunc
+endstruct
+
+struct Holder[T, S: generic_contracts.Reads[T]]
+    item: S
+
+    func read() -> T
+        return self.item.read()
+    endfunc
+endstruct
+
+func echo_value[T, S: generic_contracts.Echo[T]](item: S, value: T) -> T
+    return item.echo(value=value)
+endfunc
+
+func forward_echo[T, S: generic_contracts.Echo[T]](item: S, value: T) -> T
+    return echo_value[T, S](item, value)
+endfunc
+
+func read_value[T, S: generic_contracts.Reads[T]](item: S) -> T
+    return item.read()
+endfunc
+
+func fail_default[T, S: generic_contracts.Adds[T]](item: S, value: T)
+    item.add_before_failure(value=value)
+endfunc
+
+let meters = [Meter(10, [0])]
+
+func replace_meter() -> int
+    meters[0] = Meter(50, [0])
+    gc.collect()
+    return generic_contracts.mark(2)
+endfunc
+
+func test_contract_default_order_and_receiver()
+    let old = meters[0]
+    generic_contracts.reset()
+    test.assert_equal(generic_contracts.apply(meters, replace_meter), 16)
+    test.assert_equal(generic_contracts.calls(), 1234)
+    test.assert_equal(old.total, 10)
+    test.assert_equal(old.history[1], 16)
+    test.assert_equal(meters[0].total, 50)
+    test.assert_equal(len(meters[0].history), 1)
+
+    generic_contracts.reset()
+    try
+        fail_default(old, 7)
+        test.assert(false)
+    catch error: ValueError
+        test.assert_equal(generic_contracts.calls(), 5)
+        test.assert_equal(old.total, 10)
+        test.assert_equal(len(old.history), 2)
+    endtry
+
+    test.assert_equal(old.add(n=2), 28)
+endfunc
+
+func test_contract_inference_and_defaults()
+    let dual = Dual()
+    test.assert_equal(echo_value(dual, 7), 7)
+    test.assert_equal(echo_value(dual, "seven"), "seven")
+    test.assert_equal(forward_echo(dual, "eight"), "eight")
+    test.assert_equal(echo_value[int, Dual](dual, 8), 8)
+    test.assert_equal(dual.echo(n=7), 99)
+    test.assert_equal(dual.echo(s="direct", result="result"), "result")
+
+    let meter = Meter(55, [0])
+    test.assert_equal(read_value(meter), 55)
+    test.assert_equal(read_value[int, Meter](meter), 55)
+    let holder = Holder[int, Meter](meter)
+    test.assert_equal(holder.read(), 55)
+endfunc

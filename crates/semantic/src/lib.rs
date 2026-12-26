@@ -247,6 +247,7 @@ struct Analyzer<'world, 'source> {
     loop_exits: Vec<Vec<optional::Facts>>,
     finally_loops: Vec<usize>,
     type_arguments: HashMap<String, Type>,
+    applied: &'world [Type],
     unavailable_fields: std::collections::HashSet<String>,
     result: Type,
     receiver: Option<LocalId>,
@@ -277,6 +278,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             loop_exits: Vec::new(),
             finally_loops: Vec::new(),
             type_arguments: HashMap::new(),
+            applied: &[],
             unavailable_fields: std::collections::HashSet::new(),
         }
     }
@@ -1190,7 +1192,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 let receiver = self.receiver_value(target)?;
                 if let Some(contract) = self.receiver_contract(&receiver.ty, name)? {
-                    let message = if self.world.contract_methods(contract, name).is_some() {
+                    let message = if self.world.contract_methods(contract.decl, name).is_some() {
                         format!(
                             "契約のメソッド `{}` は関数値にできません。括弧を付けて呼び出してください",
                             name.text
@@ -1666,6 +1668,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                                 ));
                             }
                         }
+                        generics::complete_call_contract_inference(self, function, &mut slots, span)?;
                         slots
                             .into_iter()
                             .collect::<Option<Vec<_>>>()
@@ -1750,12 +1753,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Ok(collections::builtin(op, vec![receiver], ty, span));
                 }
                 if let Some(contract) = self.receiver_contract(&receiver.ty, name)? {
-                    let methods = self.world.contract_methods(contract, name).ok_or_else(|| {
-                        Diagnostic::new(
-                            name.span,
-                            format!("インターフェースにメソッド `{}` はありません", name.text),
-                        )
-                    })?;
+                    let methods = self
+                        .world
+                        .contract_methods(contract.decl, name)
+                        .ok_or_else(|| {
+                            Diagnostic::new(
+                                name.span,
+                                format!("インターフェースにメソッド `{}` はありません", name.text),
+                            )
+                        })?;
                     return self.method_call(
                         source,
                         receiver,

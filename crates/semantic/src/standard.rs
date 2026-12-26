@@ -171,7 +171,8 @@ impl Analyzer<'_, '_> {
                 let conforms = match &receiver.ty {
                     Type::Struct(id) => self.world.contracts.implements_closeable(id),
                     Type::Param(_) => {
-                        self.receiver_contract(&receiver.ty, name)? == Some(closeable::ID)
+                        self.receiver_contract(&receiver.ty, name)?
+                            == Some(types::Contract::plain(closeable::ID))
                     }
                     _ => false,
                 };
@@ -194,7 +195,7 @@ impl Analyzer<'_, '_> {
                         receiver,
                         name,
                         signatures,
-                        Some(closeable::ID),
+                        Some(types::Contract::plain(closeable::ID)),
                         &CallArguments::default(),
                         span,
                     )
