@@ -507,11 +507,22 @@ fn arguments_may_match(
     args: &[Expr],
     cache: &mut EvidenceCache,
 ) -> bool {
-    function.ast.params.iter().zip(args).all(|(param, arg)| {
-        let expected = supplied.map_or_else(
+    let parameters = function.ast.params.iter().map(|param| {
+        supplied.map_or_else(
             || param.ty.clone(),
             |types| generics::substitute(&param.ty, types),
-        );
+        )
+    });
+    parameter_types_may_match(a, parameters, args, cache)
+}
+
+fn parameter_types_may_match(
+    a: &Analyzer<'_, '_>,
+    parameters: impl Iterator<Item = Type>,
+    args: &[Expr],
+    cache: &mut EvidenceCache,
+) -> bool {
+    parameters.zip(args).all(|(expected, arg)| {
         if generics::has_param(&expected) {
             return true;
         }
@@ -567,15 +578,36 @@ fn call_result_evidence(
                 .ok()
                 .map(Type::Struct);
         }
-        // The generic JSON decoder's result is its explicit type argument,
-        // not the type of the input text.
-        if q.is_some_and(|q| {
-            a.world.standard_module(a.module, q) == Some(xb_abi::standard::Module::Json)
-        }) && n.text == "decode"
-            && let Some(types) = supplied.as_ref()
-            && let [ty] = types.as_slice()
-        {
-            return Some(ty.clone());
+        if let Some(module) = q.and_then(|q| a.world.standard_module(a.module, q)) {
+            // The generic JSON decoder returns its explicit type argument.
+            if module == xb_abi::standard::Module::Json
+                && n.text == "decode"
+                && let Some(types) = &supplied
+                && let [ty] = types.as_slice()
+            {
+                return Some(ty.clone());
+            }
+            if explicit.is_some() {
+                return None;
+            }
+            // A symbolic argument postpones overload selection, but cannot
+            // change a return type shared by every possible ABI signature.
+            let possible = module.functions(&n.text).filter(|entry| {
+                entry.parameters.len() == args.values.len()
+                    && parameter_types_may_match(
+                        a,
+                        entry
+                            .parameters
+                            .iter()
+                            .copied()
+                            .map(standard::language_type),
+                        &args.values,
+                        cache,
+                    )
+            });
+            return common_result(
+                possible.map(|entry| Some(standard::language_type(entry.result))),
+            );
         }
         let group = a.world.candidates(a.module, q, n).ok()?;
         let possible: Vec<_> = group

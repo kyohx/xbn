@@ -409,3 +409,78 @@ fn builtin_closeable_requires_its_own_declaration_and_public_signatures() {
     );
     assert!(lower(&partial, "", "").is_err());
 }
+
+#[test]
+fn forwarding_from_standard_calls_uses_only_guaranteed_result_types() {
+    use xb_abi::standard::Module as Std;
+    let check = |extra: &str, body: &str, main: &str| {
+        let program = xb_syntax::parse(&format!(
+            "import files\nimport net\nimport regex\nimport math\n\
+             func query[T:Closeable](v:T)->bool\nreturn is_closed(v)\nendfunc\n\
+             {extra}func relay[X](v:X)->bool\n{body}\nendfunc\nfunc main()\n{main}\nendfunc"
+        ))?;
+        analyze_project(
+            &[Module {
+                program: &program,
+                imports: [Std::Files, Std::Net, Std::Regex, Std::Math]
+                    .into_iter()
+                    .map(|m| (m.name().into(), ModuleId::for_standard(m)))
+                    .collect(),
+            }],
+            &[ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    for (expr, arg) in [
+        (r#"files.open("data",mode=v)"#, r#""rb""#),
+        (r#"net.tcp_listen("localhost",v)"#, "0"),
+        (r#"net.tcp_connect("localhost",v)"#, "80"),
+        (r#"net.udp_bind("localhost",v)"#, "0"),
+    ] {
+        for body in [
+            format!("return query({expr})"),
+            format!("let handle={expr}\nreturn query(handle)"),
+        ] {
+            check("", &body, &format!("print(relay({arg}))")).unwrap();
+            // The ABI's result is evidence, not permission to skip argument checks.
+            assert!(check("", &body, "print(relay(false))").is_err());
+        }
+    }
+    for bad in [
+        "files.open(4,v)",
+        "files.open(v)",
+        "files.missing(v)",
+        "files.read_text(v)",
+        "v",
+    ] {
+        assert!(
+            check("", &format!("return query({bad})"), "").is_err(),
+            "{bad}"
+        );
+    }
+    // Overloaded is_match returns bool for both pattern types.
+    let factory = "func choose(x:bool)->files.File\nreturn files.open(\"data\",\"rb\")\nendfunc\n\
+                   func choose(x:str)->int\nreturn 1\nendfunc\n";
+    check(
+        factory,
+        "return query(choose(regex.is_match(v,\"s\")))",
+        "print(relay(\"s\"),relay(regex.compile(\"s\")))",
+    )
+    .unwrap();
+    // abs has different return types. Neither overload may be silently picked
+    // to prove the contract, even when a particular specialization would fit.
+    for (resource_arg, other_arg, input) in [("int", "float", "1"), ("float", "int", "1.5")] {
+        let factory = format!(
+            "func choose(x:{resource_arg})->files.File\nreturn files.open(\"data\",\"rb\")\nendfunc\n\
+                               func choose(x:{other_arg})->int\nreturn 1\nendfunc\n"
+        );
+        assert!(
+            check(
+                &factory,
+                "return query(choose(math.abs(v)))",
+                &format!("print(relay({input}))")
+            )
+            .is_err()
+        );
+    }
+}
