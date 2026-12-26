@@ -34,16 +34,14 @@ fn fails(src: &str, want: &str) {
 }
 fn program(fields: &str, signature: &str, body: &str, main: &str) -> String {
     format!(
-        "struct Box\n{fields}\nconstructor({signature})\n{body}\nendconstructor\nendstruct\nfunc main()\n{main}\nendfunc\n"
+        "struct Box\n{fields}\ninit({signature})\n{body}\nendinit\nendstruct\nfunc main()\n{main}\nendfunc\n"
     )
 }
 #[test]
 fn constructor_grammar_formatting_and_existing_identifiers() {
     let src = program("n:int", "v:int=2", "self.n=v", "let box=Box(v=5)");
     let formatted = xb_syntax::format_source(&src).unwrap();
-    assert!(
-        formatted.contains("    constructor(v: int = 2)\n        self.n = v\n    endconstructor\n")
-    );
+    assert!(formatted.contains("    init(v: int = 2)\n        self.n = v\n    endinit\n"));
     assert_eq!(xb_syntax::format_source(&formatted).unwrap(), formatted);
     check(&formatted).unwrap();
     let old = "struct X\nconstructor: int\nendconstructor: int\nendstruct\nfunc constructor() -> int\nreturn 3\nendfunc\nfunc main()\nprint(X(1,2).endconstructor, constructor())\nendfunc";
@@ -52,16 +50,65 @@ fn constructor_grammar_formatting_and_existing_identifiers() {
         xb_syntax::format_source(old).unwrap(),
         xb_syntax::format_source(&xb_syntax::format_source(old).unwrap()).unwrap()
     );
+    // Using these names in expressions, including at statement start, must not
+    // open or close a block. Ordinary methods named init are not constructors.
+    let names = r#"func init() -> int
+return 3
+endfunc
+func endinit()
+endfunc
+struct X
+init: int
+endinit: int
+init(endinit: int)
+self.init = init()
+self.endinit = endinit
+endinit
+func init_value() -> int
+return self.init
+endfunc
+endstruct
+struct Y
+x: int
+func init()
+endinit()
+endfunc
+endstruct
+func main()
+let endinit = X(endinit=2)
+let init = Y(7)
+init.init()
+print(endinit.init_value(), endinit.endinit)
+endfunc"#;
+    check(names).unwrap();
+    let names = xb_syntax::format_source(names).unwrap();
+    assert_eq!(xb_syntax::format_source(&names).unwrap(), names);
+    let body_call = program("n:int", "", "endinit()\nself.n=1", "");
+    let body_call = format!("func endinit()\nendfunc\n{body_call}");
+    check(&body_call).unwrap();
+    assert!(
+        xb_syntax::format_source(&body_call)
+            .unwrap()
+            .contains("        endinit()\n")
+    );
+    fails("init()\nendinit\nfunc main()\nendfunc", "トップレベル");
+    fails(
+        "struct X\nconstructor()\nendconstructor\nendstruct",
+        "init(...)",
+    );
+    for end in ["endfunc", "endconstructor", "endstruct"] {
+        fails(&format!("struct X\ninit()\n{end}\nendstruct"), "endinit");
+    }
     for (bad, keyword) in [
-        ("constructor ctor()", "名前"),
-        ("constructor() -> Box", "戻り値型"),
-        ("private constructor()", "修飾子"),
-        ("pub constructor()", "pub"),
-        ("static constructor()", "static"),
-        ("constructor()\nendconstructor\nconstructor()", "1つ"),
+        ("init ctor()", "名前"),
+        ("init() -> Box", "戻り値型"),
+        ("private init()", "修飾子"),
+        ("pub init()", "pub"),
+        ("static init()", "static"),
+        ("init()\nendinit\ninit()", "1つ"),
     ] {
         fails(
-            &format!("struct Box\n{bad}\nendconstructor\nendstruct\nfunc main()\nendfunc"),
+            &format!("struct Box\n{bad}\nendinit\nendstruct\nfunc main()\nendfunc"),
             keyword,
         );
     }
@@ -98,7 +145,7 @@ fn calls_use_parameters_not_physical_slots_including_alias_and_foreign_types() {
         fails(&program("n:int", signature, "self.n=1", ""), want);
     }
     let lib = xb_syntax::parse(
-        "pub struct Public\nprivate n:int\nconstructor(v:int)\nself.n=v\nendconstructor\nendstruct",
+        "pub struct Public\nprivate n:int\ninit(v:int)\nself.n=v\nendinit\nendstruct",
     )
     .unwrap();
     let check_foreign = |main: &str| {
@@ -484,7 +531,7 @@ fn must_throw_prunes_only_the_normal_expression_edge() {
 fn nested_constructor_calls_produce_executable_hir() {
     let input = |main: &str| {
         format!(
-            "struct Other\nval:int\nconstructor()\nself.val=1\nendconstructor\nendstruct\nstruct Existing\nval:int\nendstruct\n{}",
+            "struct Other\nval:int\ninit()\nself.val=1\nendinit\nendstruct\nstruct Existing\nval:int\nendstruct\n{}",
             program("n:int", "v:Other=Other()", "self.n=Other().val", main)
         )
     };
@@ -501,7 +548,7 @@ fn nested_constructor_calls_produce_executable_hir() {
 
 #[test]
 fn json_cannot_bypass_constructors_through_another_record_or_container() {
-    let root = "import json\nstruct Validated\nvalue:int\nconstructor(v:int)\nself.value=v\nendconstructor\nendstruct\nstruct Outer\nitems:Validated?[]\nendstruct\n";
+    let root = "import json\nstruct Validated\nvalue:int\ninit(v:int)\nself.value=v\nendinit\nendstruct\nstruct Outer\nitems:Validated?[]\nendstruct\n";
     for ty in [
         "Validated",
         "Validated?",

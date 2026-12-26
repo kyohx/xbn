@@ -12,14 +12,14 @@ struct Trace
     value: int = mark(3)
     total: int = value + mark(4)
 
-    constructor(required: int, extra: int = mark(2))
+    init(required: int, extra: int = mark(2))
         try
             self.value = required + extra
             return
         finally
             self.total += mark(5)
         endtry
-    endconstructor
+    endinit
 endstruct
 
 struct Plain
@@ -35,12 +35,12 @@ struct Pair
     copy: Plain
     label: str = "start"
 
-    constructor(v: Plain)
+    init(v: Plain)
         self.child = v
         self.copy = self.child
         self.child.bump()
         self.label += "!"
-    endconstructor
+    endinit
 endstruct
 
 func main()

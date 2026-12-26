@@ -6,9 +6,9 @@ fn lower(src: &str) -> Result<HirProgram, Diagnostic> {
 
 const MODEL: &str = "struct Box[T]
 private item:T
-constructor(v:T)
+init(v:T)
 self.item=v
-endconstructor
+endinit
 func put(v:T)
 self.item=v
 endfunc
@@ -91,7 +91,7 @@ fn concrete_aliases_and_bound_type_parameters_are_not_type_constructors() {
 fn every_concrete_constructor_checks_its_normal_exits_including_optional_fields() {
     let p = |body: &str| {
         format!(
-            "struct Box[T]\nprivate item:T?\nconstructor(v:T,fail:bool)\n{body}\nendconstructor\nendstruct\nfunc main()\nlet a=Box[int](2,false)\nlet b=Box[str](\"ok\",true)\nendfunc"
+            "struct Box[T]\nprivate item:T?\ninit(v:T,fail:bool)\n{body}\nendinit\nendstruct\nfunc main()\nlet a=Box[int](2,false)\nlet b=Box[str](\"ok\",true)\nendfunc"
         )
     };
     let paths = "try\ntry\nself.item=v\nreturn\nfinally\nif fail then\nthrow ValueError(\"bad\")\nendif\nendtry\ncatch e:ValueError\nself.item=null\nendtry";
@@ -121,14 +121,14 @@ fn concrete_signature_and_each_body_are_checked_per_type() {
         "print(Read[int](2).fetch())\nprint(Read[str](\"x\").fetch())",
     );
     assert!(lower(&invalid).unwrap_err().message.contains("必要な型"));
-    let nested_optional = "struct Box[T]\ninner:T?\nconstructor()\nself.inner=null\nendconstructor\nendstruct\nfunc main()\nlet a=Box[int?]()\nendfunc";
+    let nested_optional = "struct Box[T]\ninner:T?\ninit()\nself.inner=null\nendinit\nendstruct\nfunc main()\nlet a=Box[int?]()\nendfunc";
     assert!(lower(nested_optional).unwrap_err().message.contains("二重"));
 }
 
 #[test]
 fn an_earlier_safe_instantiation_does_not_mask_an_uninitialized_exception_path() {
     // Negating a float cannot raise XBN OverflowError; negating i64::MIN can.
-    let header = "struct Box[T]\nprivate item:T\nconstructor(v:T)\ntry\nlet x=-v\nself.item=v\ncatch e:OverflowError\nreturn\nendtry\nendconstructor\nendstruct\nfunc main()\n";
+    let header = "struct Box[T]\nprivate item:T\ninit(v:T)\ntry\nlet x=-v\nself.item=v\ncatch e:OverflowError\nreturn\nendtry\nendinit\nendstruct\nfunc main()\n";
     let float = "let a=Box[float](1.5)";
     let int = "let b=Box[int](3)";
     lower(&format!("{header}{float}\nendfunc")).unwrap();

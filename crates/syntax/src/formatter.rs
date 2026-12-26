@@ -12,7 +12,7 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
             crate::Item::Struct {
                 constructor: Some(c),
                 ..
-            } => Some([c.body.name.span.start, c.end.start]),
+            } => Some([(c.body.name.span.start, true), (c.end.start, false)]),
             _ => None,
         })
         .flatten()
@@ -27,11 +27,9 @@ pub fn format_source(source: &str) -> Result<String, Diagnostic> {
     for token in lex_for_format(source)? {
         formatter.whitespace(&source[end..token.span.start]);
         if token.kind != Kind::Eof {
-            let boundary = if boundaries.next_if_eq(&token.span.start).is_some() {
-                Some(&source[token.span.start..token.span.end] == "constructor")
-            } else {
-                None
-            };
+            let boundary = boundaries
+                .next_if(|(offset, _)| *offset == token.span.start)
+                .map(|(_, opens)| opens);
             formatter.token(
                 token.kind,
                 &source[token.span.start..token.span.end],

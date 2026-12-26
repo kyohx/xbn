@@ -191,7 +191,7 @@ impl Parser<'_> {
                 && self.text(token) == "property"
                 && self.tokens[self.cursor + 1].kind == Kind::Func;
             if token.kind == Kind::Ident
-                && self.text(token) == "constructor"
+                && self.text(token) == "init"
                 && self.tokens[self.cursor + 1].kind != Kind::Colon
             {
                 if private || constructor.is_some() {
@@ -208,6 +208,15 @@ impl Parser<'_> {
                 constructor = Some(Box::new(self.child(Self::constructor)?));
                 self.line_end()?;
                 continue;
+            }
+            if token.kind == Kind::Ident
+                && self.text(token) == "constructor"
+                && self.tokens[self.cursor + 1].kind == Kind::LeftParen
+            {
+                return Err(Diagnostic::new(
+                    token.span,
+                    "コンストラクターは `init(...) … endinit` と宣言してください".into(),
+                ));
             }
             if token.kind == Kind::Func || property {
                 if property {
@@ -228,10 +237,7 @@ impl Parser<'_> {
             }
             if token.kind == Kind::Ident
                 && self.tokens[self.cursor + 1].kind != Kind::Colon
-                && matches!(
-                    self.text(token),
-                    "static" | "property" | "private" | "constructor"
-                )
+                && matches!(self.text(token), "static" | "property" | "private")
             {
                 return Err(Diagnostic::new(
                     token.span,
@@ -341,7 +347,7 @@ impl Parser<'_> {
         if self.current().kind != Kind::LeftParen {
             return Err(Diagnostic::new(
                 self.current().span,
-                "コンストラクターに名前は指定できません。constructor(引数) と書いてください".into(),
+                "コンストラクターに名前は指定できません。init(引数) と書いてください".into(),
             ));
         }
         let params = self.parameters()?;
@@ -358,7 +364,7 @@ impl Parser<'_> {
             loop {
                 let t = p.current();
                 if t.kind == Kind::Ident
-                    && p.text(t) == "endconstructor"
+                    && p.text(t) == "endinit"
                     && matches!(p.tokens[p.cursor + 1].kind, Kind::Newline | Kind::Eof)
                 {
                     p.cursor += 1;
@@ -376,8 +382,15 @@ impl Parser<'_> {
                         },
                     });
                 }
-                if t.kind == Kind::Eof || t.kind == Kind::EndStruct || is_block_end(t.kind) {
-                    return Err(p.expected("`endconstructor`").with_related(Some(name.span)));
+                let old_end = t.kind == Kind::Ident
+                    && p.text(t) == "endconstructor"
+                    && matches!(p.tokens[p.cursor + 1].kind, Kind::Newline | Kind::Eof);
+                if old_end
+                    || t.kind == Kind::Eof
+                    || t.kind == Kind::EndStruct
+                    || is_block_end(t.kind)
+                {
+                    return Err(p.expected("`endinit`").with_related(Some(name.span)));
                 }
                 statements.push(p.statement()?);
                 p.line_end()?;

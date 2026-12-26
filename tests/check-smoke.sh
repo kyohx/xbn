@@ -99,13 +99,13 @@ endfunc' '`finally` の中で `yield` は使えません'
 . ./tests/diagnostics-smoke.sh
 printf 'XBN check smoke tests passed\n'
 
-# Constructor signatures and definite initialization are available to check only.
+# Check the constructor signature and definite initialization before emitting code.
 cat > "$check_dir/constructor.xbn" <<'XBN'
 struct Box
     private n: int
-    constructor(value: int = 10)
+    init(value: int = 10)
         self.n = value
-    endconstructor
+    endinit
 endstruct
 func main()
     let box = Box(value=2)
@@ -114,6 +114,13 @@ XBN
 "$check_xbn" check "$check_dir/constructor.xbn"
 "$check_xbn" build --emit=obj "$check_dir/constructor.xbn" -o "$check_dir/constructor.o"
 test -s "$check_dir/constructor.o"
+sed -e 's/^    init(/    constructor(/' -e 's/^    endinit$/    endconstructor/' \
+    "$check_dir/constructor.xbn" > "$check_dir/old-constructor.xbn"
+check_rejects "$check_dir/old-constructor.xbn" 'init(...) … endinit'
+if "$check_xbn" build --emit=obj "$check_dir/old-constructor.xbn" -o "$check_dir/old.o" 2>"$workdir/stderr"; then
+    return 1
+fi
+test ! -e "$check_dir/old.o"
 sed 's/self.n = value/self.n += value/' "$check_dir/constructor.xbn" > "$check_dir/incomplete.xbn"
 check_rejects "$check_dir/incomplete.xbn" '未初期化のフィールド `n`'
 
@@ -121,11 +128,11 @@ check_rejects "$check_dir/incomplete.xbn" '未初期化のフィールド `n`'
 cat > "$check_dir/generic-incomplete.xbn" <<'XBN'
 struct Box[T]
     private n: T?
-    constructor(v: T, take: bool)
+    init(v: T, take: bool)
         if take then
             self.n = v
         endif
-    endconstructor
+    endinit
 endstruct
 func main()
     let a = Box[int](1, false)
