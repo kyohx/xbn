@@ -356,14 +356,15 @@ endfunc
 **関数の書式**
 
 ```text
-is_closed(value: stream[T] | files.File | net.TcpStream | net.TcpListener | net.UdpSocket) -> bool
+is_closed(value: stream[T]) -> bool
+is_closed(value: T) -> bool  (T: Closeable)
 ```
 
 **引数**
 
-- `value` — 状態を調べるストリームまたはハンドル。
+- `value` — 状態を調べるストリーム、または組み込みの `Closeable` を実装した値。
 
-**戻り値**　反復の後始末が済んだストリーム、または閉じたハンドルなら `true`。
+**戻り値**　ストリームでは反復の後始末が済むと `true`。ハンドルでは閉じていれば `true`。構造体では `value.is_closed()` の戻り値。
 
 **機能説明**　現在の状態を返す。読み込み、反復、クローズは行わない。型ごとの条件は [標準ライブラリ仕様の第1.7節](XBN-STANDARD-LIBRARY.md#17-クローズ状態) を参照。
 

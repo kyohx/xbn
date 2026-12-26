@@ -1,0 +1,18 @@
+struct Gate implements Closeable
+    private closed: bool = false
+
+    func close()
+        self.closed = true
+    endfunc
+
+    func is_closed() -> bool
+        return self.closed
+    endfunc
+endstruct
+
+func main()
+    let gate = Gate()
+    print(is_closed(gate))
+    gate.close()
+    print(is_closed(gate))
+endfunc

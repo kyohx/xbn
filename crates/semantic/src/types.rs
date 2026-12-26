@@ -314,10 +314,13 @@ impl Resolver<'_, '_> {
                     return Ok(());
                 }
                 let namespace = self.names.get(index).ok_or_else(|| unknown(name))?;
-                let item = namespace
-                    .get(name.text.as_str())
-                    .copied()
-                    .ok_or_else(|| unknown(name))?;
+                let item = namespace.get(name.text.as_str()).copied().ok_or_else(|| {
+                    if module.is_none() && name.text == closeable::NAME {
+                        interfaces::value_type(name)
+                    } else {
+                        unknown(name)
+                    }
+                })?;
                 let id = Nominal {
                     module: index,
                     item,

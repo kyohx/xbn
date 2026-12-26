@@ -1,6 +1,7 @@
 pub use xb_abi::numeric::Binary as NumericBinary;
 
 mod argument_names;
+mod closeable;
 mod collections;
 mod conditional;
 mod constructors;
@@ -1745,6 +1746,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } = &target.kind
             {
                 let receiver = self.receiver_value(source)?;
+                if let Some((op, ty)) = closeable::handle_method(&receiver, name, actual, span)? {
+                    return Ok(collections::builtin(op, vec![receiver], ty, span));
+                }
                 if let Some(contract) = self.receiver_contract(&receiver.ty, name)? {
                     let methods = self.world.contract_methods(contract, name).ok_or_else(|| {
                         Diagnostic::new(

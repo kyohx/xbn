@@ -352,3 +352,60 @@ endfunc
     let converted = "struct No\nvalue:int\nendstruct\nfunc make(n:int,a:float)->Log\nreturn Log(n)\nendfunc\nfunc make(n:int,a:str)->No\nreturn No(n)\nendfunc\nfunc read[T:Left](v:T)->int\nreturn v.write()\nendfunc\nfunc via[X](n:X)->int\nreturn read(make(n+1,1))\nendfunc\n";
     lower(DECLS, converted, "print(via(3))").unwrap();
 }
+
+const RESOURCE: &str = "struct S implements Closeable
+closed:bool
+func close()
+self.closed=true
+endfunc
+func is_closed()->bool
+return self.closed
+endfunc
+endstruct
+";
+
+#[test]
+fn builtin_closeable_requires_its_own_declaration_and_public_signatures() {
+    let use_s = "print(is_closed(S(false)))";
+    lower(RESOURCE, "", use_s).unwrap();
+    for wrong in [
+        RESOURCE.replace(" implements Closeable", ""),
+        format!(
+            "interface Closeable\nfunc close()\nfunc is_closed()->bool\nendinterface\n{RESOURCE}"
+        ),
+        RESOURCE.replace("func close()", "private func close()"),
+        RESOURCE.replace("func is_closed()", "private func is_closed()"),
+        RESOURCE.replace("func is_closed()->bool", "func is_closed(x:int=0)->bool"),
+        RESOURCE.replace("func close()", "func other()"),
+    ] {
+        assert!(lower(&wrong, "", use_s).is_err(), "{wrong}");
+    }
+    lower(
+        "interface Closeable\nfunc close()\nfunc is_closed()->bool\nendinterface\n",
+        RESOURCE,
+        "S(false).close()",
+    )
+    .unwrap();
+    assert!(
+        lower(
+            RESOURCE,
+            "func test[T:Closeable](v:T)\nprint(v.missing())\nendfunc\n",
+            ""
+        )
+        .is_err()
+    );
+    assert!(
+        lower(
+            RESOURCE,
+            "func accept[T:Closeable](v:T)\nv.close()\nendfunc\n",
+            "accept(1)"
+        )
+        .is_err()
+    );
+    assert!(lower(RESOURCE, "", "with v=S(false)\nendwith").is_err());
+    let partial = RESOURCE.replace(
+        "closed:bool",
+        "closed:bool\ninit()\nprint(is_closed(self))\nself.closed=true\nendinit",
+    );
+    assert!(lower(&partial, "", "").is_err());
+}

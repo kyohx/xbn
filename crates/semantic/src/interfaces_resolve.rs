@@ -15,6 +15,15 @@ pub(crate) struct InterfaceContracts {
 }
 
 impl InterfaceContracts {
+    pub(crate) fn implements_closeable(&self, owner: &Nominal) -> bool {
+        self.method_impl((owner.module, owner.item), closeable::ID, 1)
+            .is_some()
+    }
+
+    pub(crate) fn uses_closeable(&self) -> bool {
+        self.names.contains_key(&closeable::ID)
+    }
+
     pub(crate) fn method_impl(
         &self,
         owner: DeclId,
@@ -50,6 +59,7 @@ impl InterfaceContracts {
                     .implements
                     .get(&(id.module, id.item))
                     .is_some_and(|ids| ids.contains(bound)),
+                ty if *bound == closeable::ID => closeable::close_op(ty).is_some(),
                 _ => false,
             };
             if !valid {
@@ -116,6 +126,9 @@ fn lookup(
             format!("インターフェースの宣言が必要です: {}", reference.text),
         )
     };
+    if reference.text == closeable::NAME && !r.names[caller].contains_key(name) {
+        return Ok(closeable::ID);
+    }
     let item = r
         .names
         .get(module)
@@ -202,6 +215,17 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
             }
         }
     }
+    if result
+        .implements
+        .values()
+        .any(|ids| ids.contains(&closeable::ID))
+        || result
+            .bounds
+            .values()
+            .any(|ids| ids.contains(&Some(closeable::ID)))
+    {
+        result.names.insert(closeable::ID, closeable::NAME.into());
+    }
     Ok(result)
 }
 
@@ -278,11 +302,13 @@ pub(super) fn check_implementations(
                     .push((i, method));
             }
             for (&contract, reference) in required.iter().zip(implements) {
-                let Item::Interface {
-                    methods: signatures,
-                    ..
-                } = &programs[contract.0].items[contract.1]
-                else {
+                let signatures: &[Function] = if contract == closeable::ID {
+                    &*closeable::SIGNATURES
+                } else if let Item::Interface { methods, .. } =
+                    &programs[contract.0].items[contract.1]
+                {
+                    methods
+                } else {
                     unreachable!()
                 };
                 let mut checked = Vec::with_capacity(signatures.len());

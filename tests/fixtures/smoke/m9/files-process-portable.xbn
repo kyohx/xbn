@@ -12,6 +12,12 @@ func assert_bytes(actual: bytes, expected: bytes)
     next
 endfunc
 
+func close_resource[T: Closeable](resource: T)
+    resource.close()
+    test.assert(is_closed(resource))
+    test.assert(resource.is_closed())
+endfunc
+
 func main()
     let args = env.args()
     let directory = args[0]
@@ -36,6 +42,7 @@ func main()
     assert_bytes(files.read(alias_handle, 2), b"\x00\xff")
     assert_bytes(files.read(reading, 99), b"abc")
     test.assert_equal(len(files.read(reading, 1)), 0)
+    close_resource(alias_handle)
     files.close(alias_handle)
     test.assert(is_closed(reading))
     try

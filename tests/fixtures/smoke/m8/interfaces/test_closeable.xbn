@@ -1,0 +1,54 @@
+import test
+import gc
+
+struct Handle implements Closeable
+    closed: bool
+    probes: int[]
+
+    func close()
+        self.closed = true
+    endfunc
+
+    func is_closed() -> bool
+        self.probes[0] += 1
+        if self.probes[0] == 4 then
+            throw ValueError("query")
+        endif
+        return self.closed
+    endfunc
+endstruct
+
+func query[T: Closeable](value: T) -> bool
+    return is_closed(value)
+endfunc
+
+func finish[T: Closeable](items: T[])
+    items[0].close()
+    test.assert(items[0].is_closed())
+endfunc
+
+func index_once(count: int[]) -> int
+    count[0] += 1
+    return 0
+endfunc
+
+func test_user_closeable()
+    let probes = [0]
+    let a = Handle(false, probes)
+    let values = [a]
+    let count = [0]
+    test.assert(not is_closed(values[index_once(count)]))
+    test.assert_equal(count[0], 1)
+    finish(values)
+    test.assert(not a.closed)
+    test.assert(values[0].closed)
+    test.assert(query(values[0]))
+    try
+        print(is_closed(a))
+        test.assert(false)
+    catch error: ValueError
+        test.assert_equal(probes[0], 4)
+    endtry
+    gc.collect()
+    test.assert(not is_closed(a))
+endfunc
