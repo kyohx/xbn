@@ -135,7 +135,7 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 body,
             } => {
                 scan_expr(a, iterable)?;
-                let ty = match a.expression(iterable, false, None).ok().map(|e| e.ty) {
+                let ty = match evidence_type(a, iterable) {
                     Some(Type::Array(t, _) | Type::Set(t) | Type::Stream(t)) => *t,
                     Some(Type::Bytes) => Type::Byte,
                     _ => UNKNOWN,
@@ -161,11 +161,7 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<(), Diagnostic> 
                 body,
             } => {
                 scan_expr(a, resource)?;
-                let ty = a
-                    .expression(resource, false, None)
-                    .ok()
-                    .map(|e| e.ty)
-                    .unwrap_or(UNKNOWN);
+                let ty = evidence_type(a, resource).unwrap_or(UNKNOWN);
                 scoped(a, Some((name, ty)), body)?;
             }
             StmtKind::Switch {
@@ -327,46 +323,254 @@ fn check_nested_bounds(a: &Analyzer<'_, '_>, ty: &Type, span: Span) -> Result<()
     Ok(())
 }
 
-// A constructor's result doesn't depend on the types of its arguments.
-// An ordinary function also has a known result if all arity-compatible
-// declarations return the same concrete type. This is evidence only: normal
-// type checking still checks every argument and evaluates every expression.
+// Reuse expression typing with symbolic, typed operands when an inner
+// expression cannot yet be checked. Only the resulting type is evidence;
+// temporary HIR is discarded. In particular an operand gets its own type,
+// never an expected type guessed from the outer call's contract.
+type EvidenceCache = HashMap<usize, Option<Type>>;
+
+fn replay_known_operands(
+    a: &Analyzer<'_, '_>,
+    e: &Expr,
+    cache: &mut EvidenceCache,
+) -> Option<Type> {
+    let mut proof = Analyzer::new(a.world, a.module, Type::Void);
+    proof.type_arguments = a.type_arguments.clone();
+    proof.member_owner = a.member_owner;
+    let mut operand = |expr: &Expr| -> Option<Expr> {
+        let ty = cached_evidence(a, expr, cache)?;
+        // An internal name that cannot occur in the source language.
+        let name = Name {
+            text: format!("\0proof{}", proof.local_count),
+            span: expr.span,
+        };
+        proof.declare_local(&name, ty, true).ok()?;
+        Some(Expr {
+            span: expr.span,
+            kind: ExprKind::Name(name),
+        })
+    };
+    let kind = match &e.kind {
+        ExprKind::Call { target, args } => {
+            let base = if named_target(a, target).ok()?.is_some() {
+                target.clone()
+            } else if let ExprKind::Member {
+                target: receiver,
+                name,
+            } = &target.kind
+            {
+                Box::new(Expr {
+                    span: target.span,
+                    kind: ExprKind::Member {
+                        target: Box::new(operand(receiver)?),
+                        name: name.clone(),
+                    },
+                })
+            } else {
+                Box::new(operand(target)?)
+            };
+            ExprKind::Call {
+                target: base,
+                args: CallArguments {
+                    values: args
+                        .values
+                        .iter()
+                        .map(&mut operand)
+                        .collect::<Option<_>>()?,
+                    names: args.names.clone(),
+                },
+            }
+        }
+        ExprKind::Index {
+            target, indices, ..
+        } => ExprKind::Index {
+            target: Box::new(operand(target)?),
+            indices: indices.iter().map(&mut operand).collect::<Option<_>>()?,
+            type_args: None,
+        },
+        ExprKind::Member { target, name } => ExprKind::Member {
+            target: Box::new(operand(target)?),
+            name: name.clone(),
+        },
+        ExprKind::Array(values) => {
+            ExprKind::Array(values.iter().map(&mut operand).collect::<Option<_>>()?)
+        }
+        ExprKind::Braces(values) => ExprKind::Braces(
+            values
+                .iter()
+                .map(|(key, value)| {
+                    Some((
+                        operand(key)?,
+                        match value {
+                            Some(v) => Some(operand(v)?),
+                            None => None,
+                        },
+                    ))
+                })
+                .collect::<Option<_>>()?,
+        ),
+        ExprKind::Binary(op, lhs, rhs) => {
+            ExprKind::Binary(*op, Box::new(operand(lhs)?), Box::new(operand(rhs)?))
+        }
+        ExprKind::Unary(op, value) => ExprKind::Unary(*op, Box::new(operand(value)?)),
+        _ => return None,
+    };
+    proof
+        .expression(&Expr { span: e.span, kind }, false, None)
+        .ok()
+        .map(|v| v.ty)
+}
+
+// The output of some expressions is known even if a deferred operand has
+// no type evidence at all (for example an array's index or the arguments of
+// a constructor). Keep only a type guaranteed by the declared result or the
+// container's shape. Actual arity, types, visibility, and initialization
+// remain checked by the ordinary specialization.
 fn evidence_type(a: &Analyzer<'_, '_>, e: &Expr) -> Option<Type> {
+    cached_evidence(a, e, &mut EvidenceCache::new())
+}
+
+fn cached_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> Option<Type> {
+    // Each expression tree is checked in a single abstract local scope.
+    // Replaying an operand and projecting its type may visit the same node.
+    // Do not recursively prove it twice.
+    let key = e as *const Expr as usize;
+    if let Some(known) = cache.get(&key) {
+        return known.clone();
+    }
+    let ty = infer_evidence(a, e, cache);
+    cache.insert(key, ty.clone());
+    ty
+}
+
+fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> Option<Type> {
     if let Ok(value) = a.expression(e, false, None) {
         return Some(value.ty);
     }
-    let ExprKind::Call { target, args } = &e.kind else {
-        return None;
-    };
-    let (q, n, explicit) = named_target(a, target).ok()??;
-    let supplied = explicit
-        .map(|ts| resolve_args(a, ts, e.span))
-        .transpose()
-        .ok()?;
-    if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
-        return a
-            .world
-            .bind_struct_arguments(id, n, supplied)
-            .ok()
-            .map(Type::Struct);
+    if let Some(ty) = replay_known_operands(a, e, cache) {
+        return Some(ty);
     }
-    let mut group = a
-        .world
-        .candidates(a.module, q, n)
-        .ok()?
-        .filter(|f| {
-            (f.required..=f.ast.params.len()).contains(&args.values.len())
-                && explicit.is_none_or(|ts| ts.len() == f.ast.type_params.len())
-        })
-        .map(|f| {
-            let ty = f.result();
-            if let Some(ts) = &supplied {
-                return Some(generics::substitute(&ty, ts));
+    match &e.kind {
+        ExprKind::Index {
+            target, indices, ..
+        } => match cached_evidence(a, target, cache)? {
+            Type::Array(element, rank) if indices.len() == rank => Some(*element),
+            Type::Dict(_, value) if indices.len() == 1 => Some(*value),
+            Type::Bytes if indices.len() == 1 => Some(Type::Byte),
+            _ => None,
+        },
+        ExprKind::Binary(BinaryOp::Coalesce, lhs, _) => match cached_evidence(a, lhs, cache)? {
+            Type::Optional(inner) => Some(*inner),
+            _ => None,
+        },
+        ExprKind::Array(values) => {
+            let element = cached_evidence(a, values.first()?, cache)?;
+            // Only a numeric first element can change type due to a later
+            // element; the regular expression resolver handles that case.
+            (!matches!(
+                element,
+                Type::Int | Type::Byte | Type::Param(_) | Type::Void | Type::Null
+            ))
+            .then(|| Type::Array(Box::new(element), 1))
+        }
+        ExprKind::Braces(values) => {
+            let (key, value) = values.first()?;
+            let key = cached_evidence(a, key, cache).unwrap_or(UNKNOWN);
+            match value {
+                Some(value) => Some(Type::Dict(
+                    Box::new(key),
+                    Box::new(cached_evidence(a, value, cache).unwrap_or(UNKNOWN)),
+                )),
+                None => Some(Type::Set(Box::new(key))),
             }
-            (!generics::has_param(&ty)).then_some(ty)
-        });
-    let first = group.next()??;
-    group.all(|v| v.as_ref() == Some(&first)).then_some(first)
+        }
+        ExprKind::Call { target, args } => call_result_evidence(a, target, args, e.span, cache),
+        _ => None,
+    }
+}
+
+fn common_result(mut results: impl Iterator<Item = Option<Type>>) -> Option<Type> {
+    let first = results.next()??;
+    results
+        .all(|ty| ty.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+fn call_result_evidence(
+    a: &Analyzer<'_, '_>,
+    target: &Expr,
+    args: &CallArguments,
+    span: Span,
+    cache: &mut EvidenceCache,
+) -> Option<Type> {
+    if let Some((q, n, explicit)) = named_target(a, target).ok()? {
+        let supplied = explicit
+            .map(|ts| resolve_args(a, ts, span))
+            .transpose()
+            .ok()?;
+        if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
+            return a
+                .world
+                .bind_struct_arguments(id, n, supplied)
+                .ok()
+                .map(Type::Struct);
+        }
+        // The generic JSON decoder's result is its explicit type argument,
+        // not the type of the input text.
+        if q.is_some_and(|q| {
+            a.world.standard_module(a.module, q) == Some(xb_abi::standard::Module::Json)
+        }) && n.text == "decode"
+            && let Some(types) = supplied.as_ref()
+            && let [ty] = types.as_slice()
+        {
+            return Some(ty.clone());
+        }
+        let group = a.world.candidates(a.module, q, n).ok()?;
+        return common_result(
+            group
+                .filter(|f| {
+                    (f.required..=f.ast.params.len()).contains(&args.values.len())
+                        && explicit.is_none_or(|ts| ts.len() == f.ast.type_params.len())
+                })
+                .map(|f| {
+                    let ty = f.result();
+                    if let Some(ts) = &supplied {
+                        return Some(generics::substitute(&ty, ts));
+                    }
+                    if !generics::has_param(&ty) {
+                        return Some(ty);
+                    }
+                    let mut slots = vec![None; f.ast.type_params.len()];
+                    for (param, arg) in f.ast.params.iter().zip(&args.values) {
+                        if let Some(actual) = cached_evidence(a, arg, cache)
+                            && !generics::fill(&param.ty, &actual, &mut slots)
+                        {
+                            return None;
+                        }
+                    }
+                    let slots: Vec<_> = slots.into_iter().map(|ty| ty.unwrap_or(UNKNOWN)).collect();
+                    Some(generics::substitute(&ty, &slots))
+                }),
+        );
+    }
+    if let ExprKind::Member {
+        target: receiver,
+        name,
+    } = &target.kind
+        && let Some(Type::Struct(id)) = cached_evidence(a, receiver, cache)
+        && let Some(methods) = a.lookup_methods(&id, name).ok()?
+    {
+        return common_result(
+            methods
+                .filter(|m| (m.required..=m.ast.params.len()).contains(&args.values.len()))
+                .map(|m| Some(generics::substitute(&m.result(), &id.arguments))),
+        );
+    }
+    // A function value's return type also does not depend on its arguments.
+    match cached_evidence(a, target, cache)? {
+        Type::Function(params, result) if params.len() == args.values.len() => result.map(|ty| *ty),
+        _ => None,
+    }
 }
 
 /// The ordinary resolver still checks every argument when concrete types are
@@ -414,7 +618,23 @@ fn prove_forwards(
                 (Type::Param(_), Type::Optional(t)) => t.as_ref(),
                 _ => &ty,
             };
-            generics::fill(&p.ty, ty, &mut slots);
+            // Ignore unbounded slots, but never ignore conflicting evidence
+            // for the same bounded slot. In particular [known, free] and
+            // [free, known] must not acquire different guarantees.
+            fn bounded_pattern(t: &Type, bounds: &[Option<Name>]) -> Type {
+                if matches!(t, Type::Param(i) if bounds[*i].is_none()) {
+                    return Type::Void;
+                }
+                type_walk::map_children(t, |child| {
+                    Ok::<_, std::convert::Infallible>(bounded_pattern(child, bounds))
+                })
+                .unwrap()
+            }
+            if !generics::fill(&bounded_pattern(&p.ty, bounds), ty, &mut slots) {
+                return Err(Diagnostic::new(v.span,
+                    "制約付き型引数の推論が一致しません。呼び出し元で必要なインターフェースを保証してください".into()
+                ));
+            }
         }
         for (i, slot) in slots
             .into_iter()

@@ -185,3 +185,117 @@ fn symbolic_arguments_do_not_erase_known_constructor_or_factory_results() {
         }
     }
 }
+
+#[test]
+fn type_evidence_survives_composed_expressions_in_legacy_templates() {
+    let decls = format!("import json\n{DECLS}");
+    let lower_json =
+        |declarations: &str, extra: &str, main: &str| -> Result<HirProgram, Diagnostic> {
+            let program = xb_syntax::parse(&format!(
+                "{declarations}{extra}func main()\n{main}\nendfunc"
+            ))?;
+            analyze_project(
+                &[Module {
+                    program: &program,
+                    imports: HashMap::from([(
+                        "json".into(),
+                        ModuleId::for_standard(xb_abi::standard::Module::Json),
+                    )]),
+                }],
+                &[ModuleId(0)],
+            )
+            .map_err(|e| e.diagnostic)
+        };
+    // The result types are fixed before specialization even when n+1 is not.
+    let prefix = "struct Holder
+item:Log
+func make(n:int)->Log
+return Log(n)
+endfunc
+endstruct
+func read[T:Left](x:T)->int
+return x.write()
+endfunc
+func factory(n:int)->Holder
+return Holder(Log(n))
+endfunc
+func rows(n:int)->Log[]
+return [Log(n)]
+endfunc
+func maybe(n:int)->Log?
+return Log(n)
+endfunc
+func own[T](x:T)->T
+return x
+endfunc
+func text(n:int)->str
+return \"{\\\"n\\\":3}\"
+endfunc
+";
+    for make in [
+        "factory(n+1).item",
+        "factory(3).make(n+1)",
+        "factory(n+1).make(3)",
+        "[Log(n+1)][0]",
+        "rows(n+1)[0]",
+        "rows(3)[n+1]",
+        "{\"key\":Log(n+1)}[\"key\"]",
+        "{n+1:Log(1)}[3]",
+        "(maybe(n+1) ?? Log(3))",
+        "own(Log(n+1))",
+        "own(factory(n+1)).item",
+        "json.decode[Log](text(n+1))",
+    ] {
+        for call in [
+            format!("return read({make})"),
+            format!("let value={make}\nreturn read(value)"),
+            format!("return read[Log]({make})"),
+        ] {
+            let src = format!("{prefix}func via[X](n:X)->int\n{call}\nendfunc\n");
+            lower_json(&decls, &src, "print(via(0))").unwrap_or_else(|e| panic!("{make}: {e:?}"));
+        }
+    }
+    let iter = format!(
+        "{prefix}func via[X](n:X)->int\nfor row in rows(n+1)\nprint(read(row))\nnext\nreturn 0\nendfunc\n"
+    );
+    lower_json(&decls, &iter, "print(via(3))").unwrap();
+    for val in ["n", "[n][0]", "{\"k\":n}[\"k\"]", "own(n)"] {
+        let src = format!("{prefix}func via[X](n:X)->int\nreturn read({val})\nendfunc\n");
+        assert!(
+            lower_json(&decls, &src, "print(via(Log(1)))").is_err(),
+            "{val}"
+        );
+    }
+}
+
+#[test]
+fn bounded_inference_requires_consistent_evidence_in_every_argument() {
+    let prefix = "func pair[T:Left](a:T,b:T)->int\nreturn a.write()\nendfunc\n";
+    for (call, valid) in [
+        ("pair(known,v)", false),
+        ("pair(v,known)", false),
+        ("pair(known,known)", true),
+        ("pair(v,v)", false),
+        ("pair[Log](known,v)", true), // Explicit type is concrete; arguments are checked upon specialization.
+    ] {
+        let src =
+            format!("{prefix}func via[X](v:X)->int\nlet known=Log(0)\nreturn {call}\nendfunc\n");
+        assert_eq!(
+            lower(DECLS, &src, "print(via(Log(1)))").is_ok(),
+            valid,
+            "{call}"
+        );
+        if !call.eq("pair(known,known)") {
+            assert!(lower(DECLS, &src, "print(via(1))").is_err(), "{call}");
+        }
+    }
+    for (params, call) in [
+        ("a:T,b:T[]", "pair(known,[v])"),
+        ("a:T[],b:T", "pair([v],known)"),
+    ] {
+        let src = format!(
+            "func pair[T:Left]({params})->int\nreturn 1\nendfunc\nfunc via[X](v:X)->int\nlet known=Log(0)\nreturn {call}\nendfunc\n"
+        );
+        assert!(lower(DECLS, &src, "print(via(Log(1)))").is_err(), "{call}");
+    }
+}
