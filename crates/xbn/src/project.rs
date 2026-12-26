@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use xb_semantic::{HirProgram, Module, ModuleId};
+use xb_semantic::{HirProgram, Module, ModuleId, OverflowChecks};
 use xb_syntax::{Diagnostic, ImportKind, Item, Name, Program};
 
 use crate::{SOURCE_EXTENSION, render};
 
 pub struct Project {
+    checks: OverflowChecks,
     files: Vec<SourceFile>,
     by_path: HashMap<PathBuf, ModuleId>,
     initialization_order: Vec<ModuleId>,
@@ -21,8 +22,9 @@ struct SourceFile {
 }
 
 impl Project {
-    pub fn load(entry: &Path) -> Result<Self, String> {
+    pub fn load(entry: &Path, checks: OverflowChecks) -> Result<Self, String> {
         let mut project = Self {
+            checks,
             files: Vec::new(),
             by_path: HashMap::new(),
             initialization_order: Vec::new(),
@@ -33,14 +35,19 @@ impl Project {
 
     pub fn check(mut self) -> Result<(), String> {
         let modules = Self::modules(&mut self.files);
-        xb_semantic::check_project(&modules, &self.initialization_order)
+        xb_semantic::analyze_project_with_checks(&modules, &self.initialization_order, self.checks)
+            .map(|_| ())
             .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
     }
 
     pub fn analyze(mut self) -> Result<CheckedProject, String> {
         let modules = Self::modules(&mut self.files);
-        let hir = xb_semantic::analyze_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
+        let hir = xb_semantic::analyze_project_with_checks(
+            &modules,
+            &self.initialization_order,
+            self.checks,
+        )
+        .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
         Ok(CheckedProject {
             hir,
             files: self.files,
@@ -49,8 +56,12 @@ impl Project {
 
     pub fn analyze_tests(mut self) -> Result<(CheckedProject, Vec<String>), String> {
         let modules = Self::modules(&mut self.files);
-        let (hir, tests) = xb_semantic::analyze_test_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
+        let (hir, tests) = xb_semantic::analyze_test_project_with_checks(
+            &modules,
+            &self.initialization_order,
+            self.checks,
+        )
+        .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
         Ok((
             CheckedProject {
                 hir,
@@ -199,7 +210,7 @@ impl CheckedProject {
 fn lowering_keeps_the_imported_source_buffer_and_location() {
     let entry =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/smoke/m8/trace/main.xbn");
-    let project = Project::load(&entry).unwrap();
+    let project = Project::load(&entry, OverflowChecks::On).unwrap();
     let library = &project.files[1];
     let buffer = library.source.as_ptr();
     let offset = library.source.find("FileError").unwrap();

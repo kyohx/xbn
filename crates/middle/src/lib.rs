@@ -15,7 +15,10 @@ pub use xb_semantic::{
     Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
     STREAM_YIELDED, Span,
 };
-use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
+use xb_semantic::{
+    INTEGER_OVERFLOW, NumericBinary, NumericMode, OverflowChecks, VALUE_ERROR, ZERO_DIVISION,
+    numeric_binary,
+};
 
 fn byte_literal(value: &HirExpr) -> Option<i64> {
     let HirExprKind::Call {
@@ -461,7 +464,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
             } else {
                 &[]
             };
-            lower_function(function, globals)
+            lower_function(function, globals, program.checks)
         })
         .collect();
     tiny_calls::expand(&mut functions);
@@ -473,8 +476,13 @@ pub fn lower(program: &HirProgram) -> MirProgram {
     }
 }
 
-fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
+fn lower_function(
+    function: &HirFunction,
+    globals: &[GlobalId],
+    checks: OverflowChecks,
+) -> MirFunction {
     let mut builder = Builder {
+        checks,
         program: MirFunction {
             share_signal_cleanup: function.share_signal_cleanup,
             blocks: vec![BasicBlock::default()],
@@ -585,6 +593,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
 }
 
 struct Builder {
+    checks: OverflowChecks,
     program: MirFunction,
     current: Option<BlockId>,
     array_reads: array_reads::Reads,
@@ -773,7 +782,8 @@ impl Builder {
                         // Calls (including reads that can fail) keep the read and write separate.
                         operation = Operation::ArrayUpdate;
                         args.push(self.integer(*operator as i64));
-                        args.push(self.integer(i64::from(value.ty == Type::Float)));
+                        let mode = NumericMode::new(value.ty == Type::Float, self.checks);
+                        args.push(self.integer(mode as i64));
                         self.expression(value)
                     } else if let Some(operator) = operator {
                         let get = if array { Operation::ArrayGet } else { Operation::Get };
@@ -879,7 +889,7 @@ impl Builder {
             let rhs = self.expression(rhs);
             self.generic_numeric(operator, true, lhs, rhs)
         } else {
-            self.integer_operation(operator, lhs, rhs)
+            self.integer_operation(operator, lhs, rhs, false)
         }
     }
 
@@ -1038,7 +1048,7 @@ impl Builder {
     ) {
         let range = self.ranges.loop_bounds(start, end, step);
         let direction = self.ranges.get(step);
-        let eligible = !self.versioned_loop
+        let eligible = self.checks == OverflowChecks::On && !self.versioned_loop
             && !self.program.managed_slots.is_empty() // never multiply idle/busy GC copies
             && self.program.yield_kind.is_none()
             && (direction.0 > 0 || direction.1 < 0)
@@ -1474,7 +1484,9 @@ impl Builder {
                 .call(expr, true)
                 .expect("call expression returns a value"),
             HirExprKind::Unary(op, operand) => {
-                if *op == UnaryOp::Negate && self.ranges.get(operand).0 > i64::MIN {
+                if *op == UnaryOp::Negate
+                    && (self.checks == OverflowChecks::Off || self.ranges.get(operand).0 > i64::MIN)
+                {
                     let operand = self.expression(operand);
                     let zero = self.integer(0);
                     return self.integer_binary(IntegerBinary::Subtract, zero, operand);
@@ -1510,23 +1522,15 @@ impl Builder {
                 if *op == BinaryOp::Coalesce {
                     return self.coalesce(lhs, rhs);
                 }
-                if matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
-                    && expr.ty == Type::Int
-                    && self
-                        .ranges
-                        .get(lhs)
-                        .result(*op, self.ranges.get(rhs))
-                        .is_some()
-                {
-                    let lhs = self.expression(lhs);
-                    let rhs = self.expression(rhs);
-                    let op = match op {
-                        BinaryOp::Add => IntegerBinary::Add,
-                        BinaryOp::Subtract => IntegerBinary::Subtract,
-                        _ => IntegerBinary::Multiply,
-                    };
-                    return self.integer_binary(op, lhs, rhs);
-                }
+                let proven_safe =
+                    matches!(op, BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply)
+                        && expr.ty == Type::Int
+                        && self.checks == OverflowChecks::On
+                        && self
+                            .ranges
+                            .get(lhs)
+                            .result(*op, self.ranges.get(rhs))
+                            .is_some();
                 let lhs = self.expression(lhs);
                 if matches!(op, BinaryOp::And | BinaryOp::Or) {
                     return self.short_circuit(*op, lhs, rhs);
@@ -1540,6 +1544,7 @@ impl Builder {
                         numeric_binary(*op).expect("operator lowered before MIR"),
                         lhs,
                         rhs,
+                        proven_safe,
                     ),
                 }
             }
@@ -1612,6 +1617,13 @@ impl Builder {
                 // Pin the receiver before the explicit arguments; normal temporary
                 // cleanup covers failure in an argument or the call, including exit.
                 _ if index == 0 && matches!(callee, Callee::Method(_)) => self.expression(arg),
+                CallTarget::Runtime(Operation::Numeric)
+                    if index == 1
+                        && self.checks == OverflowChecks::Off
+                        && matches!(arg.kind, HirExprKind::Int(0)) =>
+                {
+                    self.integer(NumericMode::Wrapping as i64)
+                }
                 CallTarget::Runtime(
                     Operation::ArrayLiteral
                     | Operation::ArrayFill
@@ -1776,8 +1788,8 @@ impl Builder {
         rhs: ValueId,
     ) -> ValueId {
         let operator = self.integer(op as i64);
-        let float = self.integer(float.into());
-        self.runtime(Operation::Numeric, vec![operator, float, lhs, rhs], true)
+        let mode = self.integer(NumericMode::new(float, self.checks) as i64);
+        self.runtime(Operation::Numeric, vec![operator, mode, lhs, rhs], true)
             .unwrap()
     }
 
@@ -1786,24 +1798,34 @@ impl Builder {
         op: NumericBinary,
         lhs: ValueId,
         rhs_expr: &HirExpr,
+        proven_safe: bool,
     ) -> ValueId {
         let rhs = self.expression(rhs_expr);
         match op {
             NumericBinary::Add | NumericBinary::Subtract | NumericBinary::Multiply => {
-                let (operation, error) = match op {
-                    NumericBinary::Add => (CheckedArithmetic::Add, RuntimeError::AddOverflow),
+                let (plain, checked, error) = match op {
+                    NumericBinary::Add => (
+                        IntegerBinary::Add,
+                        CheckedArithmetic::Add,
+                        RuntimeError::AddOverflow,
+                    ),
                     NumericBinary::Subtract => (
+                        IntegerBinary::Subtract,
                         CheckedArithmetic::Subtract,
                         RuntimeError::IntegerOverflow,
                     ),
                     NumericBinary::Multiply => (
+                        IntegerBinary::Multiply,
                         CheckedArithmetic::Multiply,
                         RuntimeError::IntegerOverflow,
                     ),
                     _ => unreachable!(),
                 };
+                if proven_safe || self.checks == OverflowChecks::Off {
+                    return self.integer_binary(plain, lhs, rhs);
+                }
                 let failure = self.error_block(error);
-                self.checked_binary(operation, lhs, rhs, failure)
+                self.checked_binary(checked, lhs, rhs, failure)
             }
             NumericBinary::IntegerDivide | NumericBinary::Remainder => {
                 let divisor = match rhs_expr.kind {
@@ -1826,6 +1848,14 @@ impl Builder {
                             min_dividend,
                             minus_one_divisor,
                         );
+                        if self.checks == OverflowChecks::Off {
+                            // Signed division traps on MIN / -1. Select +1 only
+                            // for that pair so the quotient is MIN on every CPU.
+                            let adjustment =
+                                self.integer_binary(IntegerBinary::Add, overflow, overflow);
+                            let adjusted = self.integer_binary(IntegerBinary::Add, rhs, adjustment);
+                            return self.integer_binary(IntegerBinary::Divide, lhs, adjusted);
+                        }
                         self.reject_if(overflow, RuntimeError::IntegerOverflow);
                     }
                     IntegerBinary::Divide

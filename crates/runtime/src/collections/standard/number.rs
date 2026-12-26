@@ -16,7 +16,11 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
     match op {
         Numeric => xb_abi::numeric::Binary::from_word(word())
             .ok_or(VALUE_ERROR)?
-            .evaluate(args.word(1) != 0, args.word(2), args.word(3)),
+            .evaluate(
+                xb_abi::numeric::NumericMode::from_word(args.word(1))?,
+                args.word(2),
+                args.word(3),
+            ),
         BitNot => Ok(!word()),
         FloatNegate => Ok(word() ^ Word::MIN),
         IntToFloat => Ok(from_float(word() as f64)),

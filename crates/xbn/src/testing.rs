@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use xb_semantic::TEST_FUNCTION_ENV;
+use xb_semantic::{OverflowChecks, TEST_FUNCTION_ENV};
 
 use crate::{
     native::NativeProgram,
@@ -16,8 +16,8 @@ struct Suite {
 }
 
 impl Suite {
-    fn load(path: &Path) -> Result<Self, String> {
-        let (project, tests) = Project::load(path)?.analyze_tests()?;
+    fn load(path: &Path, checks: OverflowChecks) -> Result<Self, String> {
+        let (project, tests) = Project::load(path, checks)?.analyze_tests()?;
         Ok(Self { project, tests })
     }
 }
@@ -86,7 +86,7 @@ impl Report {
     }
 }
 
-pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
+pub fn run(path: &Path, quiet: bool, checks: OverflowChecks) -> Result<(), String> {
     let files = discover(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !quiet {
         println!("==================== test session starts ====================");
@@ -94,7 +94,7 @@ pub fn run(path: &Path, quiet: bool) -> Result<(), String> {
     let suites: Vec<_> = files
         .into_iter()
         .map(|file| {
-            let suite = Suite::load(&file);
+            let suite = Suite::load(&file, checks);
             (file, suite)
         })
         .collect();

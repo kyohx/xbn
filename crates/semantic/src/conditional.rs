@@ -16,16 +16,16 @@ impl Analyzer<'_, '_> {
             self.facts.replace(yes);
             let body = self.block(&branch.body)?;
             let facts = self.facts.replace(no);
-            outcomes.push((facts, flow::can_fall_through(&body)));
+            outcomes.push((facts, flow::can_fall_through(&body, self.world.checks)));
             checked.push(HirIfBranch { condition, body });
         }
         let else_body = self.block(else_body)?;
-        let mut tail_falls = flow::can_fall_through(&else_body);
+        let mut tail_falls = flow::can_fall_through(&else_body, self.world.checks);
         let mut result = self.facts.borrow().clone();
         // Merge from the last branch, exactly as nested if/else would, without
         // constructing a recursive HIR chain or repeatedly walking its suffix.
         for (branch, (facts, falls)) in checked.iter().zip(outcomes).rev() {
-            let known = flow::known_bool(&branch.condition);
+            let known = flow::known_bool(&branch.condition, self.world.checks);
             (result, tail_falls) = merge_branch(known, (facts, falls), (result, tail_falls));
         }
         self.facts.replace(result);

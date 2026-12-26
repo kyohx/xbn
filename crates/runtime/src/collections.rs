@@ -406,9 +406,9 @@ pub unsafe extern "C" fn xb_array_update(
     rhs: Word,
     index: Word,
     operator: Word,
-    float: Word,
+    mode: Word,
 ) -> i32 {
-    use xb_abi::numeric::Binary;
+    use xb_abi::numeric::{Binary, NumericMode};
 
     let receiver = unsafe { object_at(&receiver) };
     match Object::edit_container(receiver, |object| {
@@ -418,13 +418,14 @@ pub unsafe extern "C" fn xb_array_update(
         let index = usize::try_from(index).map_err(|_| INDEX_ERROR)?;
         let element = array.elements.get_mut(index).ok_or(INDEX_ERROR)?;
         let op = Binary::from_word(operator).ok_or(VALUE_ERROR)?;
+        let mode = NumericMode::from_word(mode)?;
         match element {
             Value::Word(lhs) => {
-                *lhs = if op == Binary::Add && float == 0 {
+                *lhs = if op == Binary::Add && mode == NumericMode::Checked {
                     // Integer addition has a more specific diagnostic than other operators.
                     lhs.checked_add(rhs).ok_or(xb_abi::ADD_OVERFLOW)?
                 } else {
-                    op.evaluate(float != 0, *lhs, rhs)?
+                    op.evaluate(mode, *lhs, rhs)?
                 };
             }
             Value::Ref(lhs) if op == Binary::Add => {

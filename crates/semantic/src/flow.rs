@@ -27,11 +27,11 @@ pub(super) fn first_yield(body: &[Stmt]) -> Option<Span> {
     walk::statements(&mut FirstYield, body).break_value()
 }
 
-pub(super) fn can_fall_through(body: &[HirStmt]) -> bool {
-    sequence(body).falls_through
+pub(super) fn can_fall_through(body: &[HirStmt], checks: OverflowChecks) -> bool {
+    sequence(body, checks).falls_through
 }
 
-fn sequence(body: &[HirStmt]) -> Flow {
+fn sequence(body: &[HirStmt], checks: OverflowChecks) -> Flow {
     let mut flow = Flow {
         falls_through: true,
         breaks: false,
@@ -41,7 +41,7 @@ fn sequence(body: &[HirStmt]) -> Flow {
         if !flow.falls_through {
             break;
         }
-        let next = statement_flow(statement);
+        let next = statement_flow(statement, checks);
         flow.falls_through = next.falls_through;
         flow.breaks |= next.breaks;
         flow.continues |= next.continues;
@@ -49,14 +49,14 @@ fn sequence(body: &[HirStmt]) -> Flow {
     flow
 }
 
-fn statement_flow(statement: &HirStmt) -> Flow {
+fn statement_flow(statement: &HirStmt, checks: OverflowChecks) -> Flow {
     let ordinary = || Flow {
         falls_through: true,
         breaks: false,
         continues: false,
     };
     match statement {
-        HirStmt::Block(body) => sequence(body),
+        HirStmt::Block(body) => sequence(body, checks),
         HirStmt::Return(_) | HirStmt::Throw(_) => Flow::default(),
         HirStmt::Call(HirExpr {
             kind:
@@ -71,12 +71,12 @@ fn statement_flow(statement: &HirStmt) -> Flow {
             catches,
             finally,
         } => {
-            let flow = catches.iter().fold(sequence(body), |flow, catch| {
-                merge(flow, sequence(&catch.body))
+            let flow = catches.iter().fold(sequence(body, checks), |flow, catch| {
+                merge(flow, sequence(&catch.body, checks))
             });
             if finally
                 .as_ref()
-                .is_some_and(|body| !sequence(body).falls_through)
+                .is_some_and(|body| !sequence(body, checks).falls_through)
             {
                 Flow::default()
             } else {
@@ -96,18 +96,17 @@ fn statement_flow(statement: &HirStmt) -> Flow {
         HirStmt::If {
             branches,
             else_body,
-        } => branches
-            .iter()
-            .rev()
-            .fold(sequence(else_body), |tail, branch| {
-                match known_bool(&branch.condition) {
-                    Some(true) => sequence(&branch.body),
-                    Some(false) => tail,
-                    None => merge(sequence(&branch.body), tail),
-                }
-            }),
+        } => branches.iter().rev().fold(
+            sequence(else_body, checks),
+            |tail, branch| match known_bool(&branch.condition, checks) {
+                Some(true) => sequence(&branch.body, checks),
+                Some(false) => tail,
+                None => merge(sequence(&branch.body, checks), tail),
+            },
+        ),
         HirStmt::While { condition, body } => Flow {
-            falls_through: known_bool(condition) != Some(true) || sequence(body).breaks,
+            falls_through: known_bool(condition, checks) != Some(true)
+                || sequence(body, checks).breaks,
             breaks: false,
             continues: false,
         },
@@ -118,14 +117,16 @@ fn statement_flow(statement: &HirStmt) -> Flow {
             body,
             ..
         } => {
-            if let (Some(start), Some(end), Some(step)) =
-                (known_int(start), known_int(end), known_int(step))
-            {
+            if let (Some(start), Some(end), Some(step)) = (
+                known_int(start, checks),
+                known_int(end, checks),
+                known_int(step, checks),
+            ) {
                 if step == 0 {
                     return Flow::default();
                 }
                 if (step > 0 && start <= end) || (step < 0 && start >= end) {
-                    let inner = sequence(body);
+                    let inner = sequence(body, checks);
                     return Flow {
                         falls_through: inner.falls_through || inner.breaks || inner.continues,
                         breaks: false,
@@ -143,7 +144,7 @@ fn statement_flow(statement: &HirStmt) -> Flow {
             let value = if let HirExprKind::Data(bytes) = &target.kind {
                 Some(ConstantValue::Text(bytes.clone()))
             } else {
-                known_int(target).map(ConstantValue::Word)
+                known_int(target, checks).map(ConstantValue::Word)
             };
             if let Some(value) = value {
                 return sequence(
@@ -151,16 +152,17 @@ fn statement_flow(statement: &HirStmt) -> Flow {
                         .iter()
                         .find(|case| case.candidates.contains(&value))
                         .map_or(fallback.as_slice(), |case| case.body.as_slice()),
+                    checks,
                 );
             }
             let mut seen = HashSet::new();
-            cases.iter().fold(sequence(fallback), |flow, case| {
+            cases.iter().fold(sequence(fallback, checks), |flow, case| {
                 let mut can_match = false;
                 for value in &case.candidates {
                     can_match |= seen.insert(value);
                 }
                 if can_match {
-                    merge(flow, sequence(&case.body))
+                    merge(flow, sequence(&case.body, checks))
                 } else {
                     flow
                 }
@@ -178,32 +180,45 @@ fn merge(left: Flow, right: Flow) -> Flow {
     }
 }
 
-pub(super) fn known_int(expr: &HirExpr) -> Option<i64> {
+pub(super) fn known_int(expr: &HirExpr, checks: OverflowChecks) -> Option<i64> {
     if !matches!(expr.ty, Type::Int | Type::Byte | Type::Enum(_)) {
         return None;
     }
+    if checks == OverflowChecks::Off {
+        let ConstantValue::Word(word) = evaluate_expression(expr, checks).ok()? else {
+            return None;
+        };
+        return Some(word);
+    }
     match &expr.kind {
         HirExprKind::Int(value) => Some(*value),
-        HirExprKind::Unary(UnaryOp::Negate, operand) => known_int(operand)?.checked_neg(),
+        HirExprKind::Unary(UnaryOp::Negate, operand) => known_int(operand, checks)?.checked_neg(),
         HirExprKind::Binary(BinaryOp::Add, lhs, rhs) => {
-            known_int(lhs)?.checked_add(known_int(rhs)?)
+            known_int(lhs, checks)?.checked_add(known_int(rhs, checks)?)
         }
         _ => None,
     }
 }
 
-pub(super) fn known_bool(expr: &HirExpr) -> Option<bool> {
+pub(super) fn known_bool(expr: &HirExpr, checks: OverflowChecks) -> Option<bool> {
     match &expr.kind {
         HirExprKind::Bool(value) => Some(*value),
         HirExprKind::Int(value) if expr.ty == Type::Bool => Some(*value != 0),
-        HirExprKind::Unary(UnaryOp::Not, operand) => Some(!known_bool(operand)?),
-        HirExprKind::Binary(BinaryOp::And, lhs, rhs) => Some(known_bool(lhs)? && known_bool(rhs)?),
-        HirExprKind::Binary(BinaryOp::Or, lhs, rhs) => Some(known_bool(lhs)? || known_bool(rhs)?),
+        HirExprKind::Unary(UnaryOp::Not, operand) => Some(!known_bool(operand, checks)?),
+        HirExprKind::Binary(BinaryOp::And, lhs, rhs) => {
+            Some(known_bool(lhs, checks)? && known_bool(rhs, checks)?)
+        }
+        HirExprKind::Binary(BinaryOp::Or, lhs, rhs) => {
+            Some(known_bool(lhs, checks)? || known_bool(rhs, checks)?)
+        }
         HirExprKind::Binary(BinaryOp::Compare(cmp), lhs, rhs) => {
             let (lhs, rhs) = if lhs.ty == Type::Bool {
-                (i64::from(known_bool(lhs)?), i64::from(known_bool(rhs)?))
+                (
+                    i64::from(known_bool(lhs, checks)?),
+                    i64::from(known_bool(rhs, checks)?),
+                )
             } else {
-                (known_int(lhs)?, known_int(rhs)?)
+                (known_int(lhs, checks)?, known_int(rhs, checks)?)
             };
             Some(match cmp {
                 Comparison::Equal => lhs == rhs,

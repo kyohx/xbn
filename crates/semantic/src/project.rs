@@ -40,12 +40,20 @@ pub fn analyze_project(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
 ) -> Result<HirProgram, ProjectDiagnostic> {
-    analyze_modules(modules, initialization_order, false).map(|(program, _)| program)
+    analyze_project_with_checks(modules, initialization_order, OverflowChecks::On)
+}
+
+pub fn analyze_project_with_checks(
+    modules: &[Module<'_>],
+    order: &[ModuleId],
+    checks: OverflowChecks,
+) -> Result<HirProgram, ProjectDiagnostic> {
+    analyze_modules(modules, order, false, checks).map(|(program, _)| program)
 }
 
 /// Validate all declarations and call sites without producing executable HIR.
 pub fn check_project(modules: &[Module<'_>], order: &[ModuleId]) -> Result<(), ProjectDiagnostic> {
-    analyze_modules(modules, order, false).map(|_| ())
+    analyze_project(modules, order).map(|_| ())
 }
 
 pub const TEST_FUNCTION_ENV: &str = "XBN_TEST_FUNCTION";
@@ -54,7 +62,15 @@ pub fn analyze_test_project(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
-    analyze_modules(modules, initialization_order, true)
+    analyze_test_project_with_checks(modules, initialization_order, OverflowChecks::On)
+}
+
+pub fn analyze_test_project_with_checks(
+    modules: &[Module<'_>],
+    order: &[ModuleId],
+    checks: OverflowChecks,
+) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
+    analyze_modules(modules, order, true, checks)
 }
 
 enum EntryPoint {
@@ -73,9 +89,10 @@ fn analyze_modules(
     modules: &[Module<'_>],
     initialization_order: &[ModuleId],
     testing: bool,
+    checks: OverflowChecks,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
     let (programs, contracts) = types::resolve(modules)?;
-    let (world, entry) = World::new(modules, &programs, contracts, testing)?;
+    let (world, entry) = World::new(modules, &programs, contracts, testing, checks)?;
     let program = world.lower(initialization_order, &entry)?;
     let tests = match entry {
         EntryPoint::Main(_) => Vec::new(),
@@ -190,6 +207,7 @@ struct DeclaredStruct<'a> {
 }
 
 pub(super) struct World<'a> {
+    pub(super) checks: OverflowChecks,
     modules: Vec<Namespace<'a>>,
     pub(super) contracts: types::InterfaceContracts,
     contract_groups: HashMap<types::DeclId, HashMap<&'a str, Vec<usize>>>,
@@ -198,7 +216,8 @@ pub(super) struct World<'a> {
     signature_keys: Vec<(types::DeclId, usize)>,
     pub(super) template_owners: HashMap<(usize, usize), types::DeclId>,
     pub(super) checked_overloads: RefCell<HashMap<(usize, usize), (usize, usize)>>,
-    pub(super) inferred_contract_sites: RefCell<HashMap<(usize, usize, (usize, usize)), Vec<Option<Type>>>>,
+    pub(super) inferred_contract_sites:
+        RefCell<HashMap<(usize, usize, (usize, usize)), Vec<Option<Type>>>>,
     pub(super) forbidden_forwards: RefCell<HashSet<(usize, usize, usize)>>,
     pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::Contract>>>>,
     pub(super) contract_sites: RefCell<HashMap<(usize, usize), (types::Contract, FunctionId)>>,
@@ -256,8 +275,10 @@ impl<'a> World<'a> {
         programs: &'a [Program],
         contracts: types::InterfaceContracts,
         testing: bool,
+        checks: OverflowChecks,
     ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
+            checks,
             modules: Vec::new(),
             contracts,
             contract_groups: HashMap::new(),
@@ -715,6 +736,7 @@ impl<'a> World<'a> {
         let entry = FunctionId(functions.len());
         functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
         Ok(HirProgram {
+            checks: self.checks,
             functions,
             entry,
             global_count: self.globals.len(),
@@ -781,7 +803,9 @@ impl<'a> World<'a> {
             ));
         }
         let statements = analyzer.statements(&function.ast.statements)?;
-        if function.ast.result.is_some() && !function.yields && flow::can_fall_through(&statements)
+        if function.ast.result.is_some()
+            && !function.yields
+            && flow::can_fall_through(&statements, self.checks)
         {
             return Err(Diagnostic::new(
                 function.ast.name.span,

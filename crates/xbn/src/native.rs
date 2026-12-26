@@ -120,9 +120,13 @@ pub(super) fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("{}: オブジェクトを書き込めません: {error}", path.display()))
 }
 
-pub fn run(input: &Path, args: &[OsString]) -> Result<ExitCode, String> {
+pub fn run(
+    input: &Path,
+    args: &[OsString],
+    checks: xb_semantic::OverflowChecks,
+) -> Result<ExitCode, String> {
     check_source_extension(input)?;
-    let project = Project::load(input)?;
+    let project = Project::load(input, checks)?;
     let checked = project.analyze()?;
     let executable = NativeProgram::new()?;
     executable.build(checked)?;
