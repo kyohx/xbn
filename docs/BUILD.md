@@ -66,6 +66,12 @@ sh scripts/build-linux-standalone.sh
 
 配布先は同じ CPU の GNU/Linux 環境です。配布用の `xbn` と内蔵リンカは GNU/Linux の共有ライブラリを使います。生成したプログラムは musl と XBN ランタイムを静的にリンクします。
 
+#### Apple Silicon 上の Linux x86-64 の検証
+
+Colima の Rosetta を使う Linux x86-64 環境では、`posix_spawn()` が存在しない実行ファイルの起動に成功したと報告することがあります。子プロセスの終了コードは127です。このため、`system.run()` の `ProcessError` を確認するスモークテストが失敗します。Rust と C だけでも再現する、エミュレーション環境の問題です。
+
+Rosetta 上の Linux x86-64 は正式な動作検証の対象外です。Apple Silicon 上では Linux ARM64 のテストを実行します。Linux x86-64 の全テストはネイティブ環境で実施してください。GitHub Actions の Linux x86-64 CI でも確認できます。実行方法は [テストと CI](TEST-CI.md#処理系のテスト)を参照してください。
+
 ### macOS ARM64 のローカルビルド
 
 Apple Silicon の Mac で、ARM64 ネイティブのターミナルを使います。Intel Mac と Rosetta 上の実行は対象外です。
