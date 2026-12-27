@@ -1,15 +1,18 @@
 ' 外部参照のない循環を作り、保留した回収を終わらせる。
 import gc
 
+' ほかの Node へのリンクを配列で持つ。
 struct Node
     links: Node[]
 endstruct
 
+' リンク配列を参照する Node をその配列に加え、循環参照を作る。
 func make_cycle()
     let links: Node[] = []
     append(links, Node(links))
 endfunc
 
+' 保留中の回収がなくなるまでGCを進め、結果を表示する。
 func main()
     make_cycle()
     while gc.pending()

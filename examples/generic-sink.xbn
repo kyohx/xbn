@@ -1,20 +1,27 @@
+' 型 T の値を受け取るインターフェース。
 interface Sink[T]
+    ' 受け取った値の扱いは実装する型に任せる。
     func put(value: T)
 endinterface
 
+' 最後に受け取った整数を記録する。
 struct Counter implements Sink[int]
     value: int
 
+    ' 値を保存し、画面に表示する。
     func put(n: int = 9)
         self.value = n
         print(self.value)
     endfunc
 endstruct
 
+' Sink を実装した型に値を1つ渡す。
+' 構造体は値渡しなので、この例の呼び出し元の Counter の値は変わらない。
 func put_one[T, S: Sink[T]](sink: S, value: T)
     sink.put(value)
 endfunc
 
+' 型引数を省略する呼び出しと明示する呼び出しを試す。
 func main()
     let counter = Counter(0)
     put_one(counter, 7)

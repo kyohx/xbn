@@ -1,3 +1,4 @@
+' continue で2だけを飛ばし、1と3を表示する。
 func main()
     for i = 1 to 3
         if i == 2 then

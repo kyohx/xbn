@@ -1,15 +1,19 @@
+' 閉じたかどうかを記録する、簡単なリソースの例。
 struct Gate implements Closeable
     private closed: bool = false
 
+    ' ゲートを閉じる。
     func close()
         self.closed = true
     endfunc
 
+    ' ゲートが閉じているかを返す。
     func is_closed() -> bool
         return self.closed
     endfunc
 endstruct
 
+' 閉じる前後でゲートの状態を確かめる。
 func main()
     let gate = Gate()
     print(is_closed(gate))

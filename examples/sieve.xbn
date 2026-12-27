@@ -2,6 +2,7 @@ import env
 import files
 import system
 
+' エラトステネスのふるいで合成数に印を付け、上限以下の素数を数える。
 func sieve(flags: bytes, limit: int) -> int
     let p = 2
     while p * p <= limit
@@ -22,6 +23,7 @@ func sieve(flags: bytes, limit: int) -> int
     return count
 endfunc
 
+' ふるい用のバイト列をファイルから読み取り、素数の個数と計算時間を表示する。
 func main()
     let arguments = env.args()
     let flags = files.read_bytes(arguments[0])

@@ -1,20 +1,24 @@
-' 整数と文字列の最新値を同じ型で記録する。
+' 型引数で指定した型の最新値を記録する。
 struct Reading[T]
     private current: T
 
+    ' 最初の測定値や状態を保存する。
     init(initial: T)
         self.current = initial
     endinit
 
+    ' 記録を新しい値に置き換える。
     func update(value: T)
         self.current = value
     endfunc
 
+    ' 最後に保存した値を返す。
     property func latest() -> T
         return self.current
     endfunc
 endstruct
 
+' 整数の測定値と文字列の状態を記録し、それぞれ更新する。
 func main()
     let temperature = Reading[int](18)
     let status = Reading[str]("待機")

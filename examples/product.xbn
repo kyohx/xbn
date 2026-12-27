@@ -1,6 +1,8 @@
+' 0以上の価格を保持し、外部からの価格変更を防ぐ。
 struct Product
     private _price: int
 
+    ' 指定された価格を検査して保存する。
     init(price: int = 1200)
         if price < 0 then
             throw ValueError("価格は0以上で指定してください")
@@ -8,11 +10,13 @@ struct Product
         self._price = price
     endinit
 
+    ' 保存した価格を読み取り専用のプロパティとして公開する。
     property func price() -> int
         return self._price
     endfunc
 endstruct
 
+' 既定の価格で商品を作り、プロパティの2通りの読み方を示す。
 func main()
     let item = Product()
     print(item.price, item.price())

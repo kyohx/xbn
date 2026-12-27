@@ -49,6 +49,12 @@ test ! -s "$workdir/stderr"
 printf 'closed: log.txt\ntrue\n' | cmp - "$workdir/stdout"
 printf 'hello' | cmp - "$workdir/logged-example/log.txt"
 
+# Methods update only the selected department, including the overload and default argument.
+build examples/receiver-totals.xbn
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '1500 700\n1\n1650\n723\n' | cmp - "$workdir/stdout"
+
 build examples/shipping-labels.xbn
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"

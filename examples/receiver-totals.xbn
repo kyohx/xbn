@@ -1,32 +1,48 @@
+' 税抜きの売上合計と更新回数を一緒に管理する。
 struct Total
-    value: int
+    private amount: int
     private updates: int = 0
 
+    ' 売上の初期金額を設定する。
+    init(opening_amount: int)
+        self.amount = opening_amount
+    endinit
+
+    ' 税抜きの合計を返す。
+    property func subtotal() -> int
+        return self.amount
+    endfunc
+
+    ' 売上を加算した回数を返す。
     property func changes() -> int
         return self.updates
     endfunc
 
+    ' 整数除算で10%の税額を求め、合計に加えて返す。
     property func with_tax() -> int
-        return self.value + self.value // 10
+        return self.amount + self.amount // 10
     endfunc
 
+    ' 指定された回数分の金額を加算し、更新回数を1増やす。
     func add(amount: int, times: int = 1)
-        self.value += amount * times
+        self.amount += amount * times
         self.updates += 1
     endfunc
 
+    ' 文字列を整数に変換し、金額の加算処理に渡す。
     func add(amount: str)
         self.add(int(amount))
     endfunc
 endstruct
 
+' 商品分類ごとの売上を辞書に保存し、各分類を個別に更新する。
 func main()
     let sales = {"books": Total(1200), "food": Total(700)}
     sales["books"].add(300)
-    print(sales["books"].value, sales["food"].value)  ' 1500 700
+    print(sales["books"].subtotal, sales["food"].subtotal)  ' 1500 700
     print(sales["books"].changes)  ' 1
     print(sales["books"].with_tax)  ' 1650
     sales["food"].add(10, times=2)
     sales["food"].add("3")
-    print(sales["food"].value)  ' 723
+    print(sales["food"].subtotal)  ' 723
 endfunc

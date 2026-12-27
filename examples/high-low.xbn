@@ -1,5 +1,6 @@
 import random
 
+' 1〜100の整数が入力されるまで聞き直す。
 func read_guess() -> int
     while true
         try
@@ -13,6 +14,7 @@ func read_guess() -> int
     endwhile
 endfunc
 
+' 正解までの試行回数を数え、各予想にヒントを表示する。
 func main()
     let answer = random.int(1, 100)
     let attempts = 0
