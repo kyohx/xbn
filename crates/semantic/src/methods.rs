@@ -92,25 +92,22 @@ impl<'w, 's> Analyzer<'w, 's> {
         self.expression(source, false, None)
     }
 
-    pub(super) fn method_call<'m, 'a: 'm>(
+    pub(super) fn prepare_method_receiver(
         &self,
         source: &Expr,
-        mut receiver: HirExpr,
-        name: &Name,
-        methods: impl Iterator<Item = &'m project::DeclaredFunction<'a>> + Clone,
-        contract: Option<types::Contract>,
-        actual: &CallArguments,
+        receiver: &mut HirExpr,
+        method: &str,
         span: Span,
-    ) -> Result<HirExpr, Diagnostic> {
+    ) -> Result<(), Diagnostic> {
         if self.initializing_receiver
             && let ExprKind::Name(n) = &source.kind
             && self.is_self_name(n)
         {
             return Err(Diagnostic::new(
-                name.span,
+                span,
                 format!(
                     "初期化中の `self` でメソッド `{}` は呼び出せません",
-                    name.text
+                    method
                 ),
             ));
         }
@@ -131,7 +128,20 @@ impl<'w, 's> Analyzer<'w, 's> {
         {
             return Err(Diagnostic::new(base.span, "Optional 型の変数から取り出した構造体は、別の変数に代入してからメソッドを呼び出してください".into()));
         }
-        Self::borrow_record(source, &mut receiver, false)?;
+        Self::borrow_record(source, receiver, false)
+    }
+
+    pub(super) fn method_call<'m, 'a: 'm>(
+        &self,
+        source: &Expr,
+        mut receiver: HirExpr,
+        name: &Name,
+        methods: impl Iterator<Item = &'m project::DeclaredFunction<'a>> + Clone,
+        contract: Option<types::Contract>,
+        actual: &CallArguments,
+        span: Span,
+    ) -> Result<HirExpr, Diagnostic> {
+        self.prepare_method_receiver(source, &mut receiver, &name.text, name.span)?;
         let owner = match &receiver.ty {
             Type::Struct(id) => Some(id),
             Type::Param(_) if contract.is_some() => None, // symbolic body: never emitted

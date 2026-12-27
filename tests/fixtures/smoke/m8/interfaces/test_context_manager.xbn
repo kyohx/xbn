@@ -1,0 +1,205 @@
+import gc
+import test
+
+struct Reading
+    number: int
+    history: int[]
+endstruct
+
+' close / is_closed を持たず、管理対象とは別の型を返す。
+struct Session implements ContextManager[Reading]
+    id: int
+    history: int[]
+    opened: bool = false
+
+    func enter() -> Reading
+        test.assert(not self.opened)
+        append(self.history, self.id)
+        if self.id == 7 then
+            throw ValueError("enter")
+        endif
+        self.opened = true
+        return Reading(self.id, self.history)
+    endfunc
+
+    func exit()
+        test.assert(self.opened)
+        self.opened = false
+        append(self.history, -self.id)
+        if self.id == 8 then
+            throw ValueError("exit")
+        endif
+    endfunc
+endstruct
+
+func check_history(actual: int[], expected: int[])
+    test.assert_equal(len(actual), len(expected))
+    for i = 0 to len(actual) - 1
+        test.assert_equal(actual[i], expected[i])
+    next
+endfunc
+
+func enter_and_return[R, M: ContextManager[R]](manager: M) -> R
+    with result = manager
+        return result
+    endwith
+endfunc
+
+func next_index(trace: int[]) -> int
+    append(trace, 9)
+    return 0
+endfunc
+
+func test_retained_manager_and_result()
+    let history: int[] = []
+    let items = [Session(1, history)]
+    with reading = items[next_index(history)]
+        test.assert_equal(reading.number, 1)
+        reading.number = 10
+        append(reading.history, reading.number)
+        items[0] = Session(2, history)
+        gc.collect()
+    endwith
+    let slots = {"one": Session(3, history)}
+    with reading = slots["one"]
+        slots["one"] = Session(4, history)
+    endwith
+    let item = Session(5, history)
+    with reading = item
+        item = Session(6, history)
+    endwith
+    let original = Session(6, history)
+    with reading = original
+        test.assert(original.opened)
+        test.assert_equal(reading.number, 6)
+    endwith
+    test.assert(not original.opened)
+    let result = enter_and_return(items[0])
+    gc.collect()
+    test.assert_equal(result.number, 2)
+    append(result.history, 20)
+    check_history(history, [9, 1, 10, -1, 3, -3, 5, -5, 6, -6, 2, -2, 20])
+endfunc
+
+func rhs_failure() -> Session
+    throw ValueError("rhs")
+endfunc
+
+func return_inside(history: int[]) -> int
+    with outer = Session(1, history)
+        with inner = Session(2, history)
+            return inner.number
+        endwith
+    endwith
+endfunc
+
+func test_normal_return_and_loop_exits()
+    let history: int[] = []
+    test.assert_equal(return_inside(history), 2)
+    for i = 1 to 3
+        with reading = Session(i, history)
+            if i == 1 then
+                continue
+            endif
+            break
+        endwith
+    next
+    with reading = Session(3, history)
+        for i = 1 to 2
+            if i == 1 then
+                continue
+            endif
+            break
+        next
+        append(history, 9)
+    endwith
+    check_history(history, [1, 2, -2, -1, 1, -1, 2, -2, 3, 9, -3])
+endfunc
+
+func test_failures_before_and_after_enter()
+    let history: int[] = []
+    try
+        with outer = Session(1, history)
+            with inner = rhs_failure()
+                test.assert(false)
+            endwith
+        endwith
+    catch failure: ValueError
+        append(history, 9)
+    endtry
+    try
+        with outer = Session(2, history)
+            with inner = Session(7, history)
+                test.assert(false)
+            endwith
+        endwith
+    catch failure: ValueError
+        append(history, 9)
+    endtry
+    try
+        with reading = Session(3, history)
+            throw IndexError("body")
+        endwith
+    catch failure: IndexError
+        append(history, 9)
+    endtry
+    try
+        with outer = Session(4, history)
+            with inner = Session(8, history)
+                throw IndexError("body")
+            endwith
+        endwith
+    catch failure: ValueError
+        append(history, 9)
+    endtry
+    try
+        let result = enter_and_return(Session(8, history))
+        test.assert(false)
+    catch failure: ValueError
+        append(history, 9)
+    endtry
+    check_history(history, [1, -1, 9, 2, 7, -2, 9, 3, -3, 9, 4, 8, -8, -4, 9, 8, -8, 9])
+endfunc
+
+struct Node
+    children: Node[]
+endstruct
+
+struct Root implements ContextManager[Node]
+    node: Node
+    count: int[]
+
+    func enter() -> Node
+        return self.node
+    endfunc
+
+    func exit()
+        test.assert_equal(len(self.node.children), 1)
+        self.count[0] += 1
+    endfunc
+endstruct
+
+func cyclic_root(count: int[]) -> Root
+    let children: Node[] = []
+    append(children, Node(children))
+    return Root(Node(children), count)
+endfunc
+
+func test_cycle_stays_live_until_exit()
+    let count = [0]
+    for i = 1 to 50
+        try
+            with node = cyclic_root(count)
+                gc.collect()
+                test.assert_equal(len(node.children[0].children), 1)
+                throw ValueError("done")
+            endwith
+        catch failure: ValueError
+            test.assert_equal(count[0], i)
+        endtry
+    next
+    while gc.pending()
+        gc.collect()
+    endwhile
+    test.assert_equal(count[0], 50)
+endfunc

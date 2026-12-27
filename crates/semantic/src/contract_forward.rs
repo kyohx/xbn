@@ -297,7 +297,23 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
             } => {
                 scan_expr(a, resource)?;
                 let ty = evidence_type(a, resource).unwrap_or(UNKNOWN);
-                flow.extend(scoped(a, Some((name, ty)), body)?);
+                let bound = if let Some(c) = a.world.contracts.context_manager(&ty, &[]) {
+                    c.arguments[0].clone()
+                } else if matches!(ty, Type::Param(_)) {
+                    // Unconstrained templates could already close native handles.
+                    // At this site, specialization must use the native identity binding.
+                    a.world
+                        .native_only_with
+                        .borrow_mut()
+                        .insert((a.module.0, resource.span.start));
+                    ty
+                } else {
+                    return Err(Diagnostic::new(
+                        resource.span,
+                        "`with` の管理対象には組み込みの ContextManager[T] の実装または型制約が必要です".into(),
+                    ));
+                };
+                flow.extend(scoped(a, Some((name, bound)), body)?);
             }
             StmtKind::Switch {
                 target,

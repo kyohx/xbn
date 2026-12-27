@@ -40,6 +40,15 @@ check_xbn_test "$fixtures/m8/interfaces/test_closeable.xbn"
 
 check_xbn_test "$fixtures/m8/interfaces/test_generic_contracts.xbn" 2
 
+check_xbn_test "$fixtures/m8/interfaces/test_context_manager.xbn" 4
+
+build examples/logged-file.xbn
+mkdir -p "$workdir/logged-example"
+(cd "$workdir/logged-example" && "$workdir/program") > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf 'closed: log.txt\ntrue\n' | cmp - "$workdir/stdout"
+printf 'hello' | cmp - "$workdir/logged-example/log.txt"
+
 build examples/shipping-labels.xbn
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"

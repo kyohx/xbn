@@ -1,0 +1,32 @@
+import env
+import system
+
+struct Trace implements ContextManager[int]
+    id: int
+    fail: bool
+
+    func enter() -> int
+        print("enter", self.id)
+        return self.id
+    endfunc
+
+    func exit()
+        print("exit", self.id)
+        if self.fail then
+            throw ValueError("cleanup")
+        endif
+    endfunc
+endstruct
+
+func main()
+    let mode = env.args()[0]
+    try
+        with a = Trace(1, false)
+            with b = Trace(2, mode == "cancel")
+                system.exit(12, now=mode == "now")
+            endwith
+        endwith
+    catch failure: ValueError
+        print("caught")
+    endtry
+endfunc

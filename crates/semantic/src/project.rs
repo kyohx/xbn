@@ -199,6 +199,7 @@ pub(super) struct World<'a> {
     pub(super) template_owners: HashMap<(usize, usize), types::DeclId>,
     pub(super) checked_overloads: RefCell<HashMap<(usize, usize), (usize, usize)>>,
     pub(super) inferred_contract_sites: RefCell<HashMap<(usize, usize, (usize, usize)), Vec<Option<Type>>>>,
+    pub(super) native_only_with: RefCell<HashSet<(usize, usize)>>,
     pub(super) forbidden_forwards: RefCell<HashSet<(usize, usize, usize)>>,
     pub(super) abstract_bounds: RefCell<Option<Vec<Option<types::Contract>>>>,
     pub(super) contract_sites: RefCell<HashMap<(usize, usize), (types::Contract, FunctionId)>>,
@@ -266,6 +267,7 @@ impl<'a> World<'a> {
             template_owners: HashMap::new(),
             checked_overloads: RefCell::default(),
             inferred_contract_sites: RefCell::default(),
+            native_only_with: RefCell::default(),
             forbidden_forwards: RefCell::default(),
             abstract_bounds: RefCell::default(),
             contract_sites: RefCell::default(),
@@ -276,7 +278,14 @@ impl<'a> World<'a> {
             instances: RefCell::default(),
             enums: HashMap::new(),
         };
-        if world.contracts.uses_closeable() {
+        if world.contracts.uses_builtin(context_manager::ID) {
+            world.register_contract_methods(
+                context_manager::ID,
+                ModuleId(0),
+                &*context_manager::SIGNATURES,
+            )?;
+        }
+        if world.contracts.uses_builtin(closeable::ID) {
             world.register_contract_methods(closeable::ID, ModuleId(0), &*closeable::SIGNATURES)?;
         }
         let mut main = None;

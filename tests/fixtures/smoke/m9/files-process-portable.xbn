@@ -18,6 +18,12 @@ func close_resource[T: Closeable](resource: T)
     test.assert(resource.is_closed())
 endfunc
 
+func return_bound_handle[H, M: ContextManager[H]](resource: M) -> H
+    with active = resource
+        return active
+    endwith
+endfunc
+
 func main()
     let args = env.args()
     let directory = args[0]
@@ -57,6 +63,8 @@ func main()
     catch error: ValueError
         test.assert_equal(len(files.read_bytes(bin)), 5)
     endtry
+    let returned = return_bound_handle(files.open(bin, "rb"))
+    test.assert(is_closed(returned))
     let names = files.list_dir(sub)
     test.assert_equal(len(names), 2)
     test.assert(files.exists(name) and files.is_dir(sub))

@@ -629,6 +629,17 @@ impl Builder {
             };
             match stmt {
                 HirStmt::Block(body) => self.statements(body),
+                HirStmt::Pin { local, value } => {
+                    // Unlike assignment, holding a receiver never copies the record.
+                    // Publish the owner only after successful evaluation.
+                    let slot = local_slot(*local);
+                    let result = self.owned_expression(value);
+                    if value.ty.is_managed() {
+                        self.program.managed_slots.push(slot);
+                        self.locals.push(slot);
+                    }
+                    self.store(slot, result);
+                }
                 HirStmt::Store {
                     local,
                     value,
@@ -2151,6 +2162,56 @@ endfunc
             // `via(item)` and `via[S](item)` share one body; direct has the other call.
             assert_eq!(calls, 2);
         }
+    }
+
+    #[test]
+    fn with_guards_record_binding_only_after_successful_enter() {
+        let source = r#"
+struct ResultValue
+    n: int
+endstruct
+struct Manager implements ContextManager[ResultValue]
+    func enter() -> ResultValue
+        return ResultValue(1)
+    endfunc
+    func exit()
+    endfunc
+endstruct
+func use_manager(m: Manager)
+    with value = m
+        print(value.n)
+    endwith
+endfunc
+func main()
+endfunc
+"#;
+        let hir = analyze(&parse(source).unwrap()).unwrap();
+        let mir = lower(&hir);
+        let body = &mir.functions[2];
+        let call = |wanted| {
+            body.blocks.iter().find_map(|block| match &block.terminator {
+                Some(Terminator::Call { target, failure, .. }) if *target == wanted => Some(*failure),
+                _ => None,
+            }).unwrap()
+        };
+        let reaches_exit = |start: BlockId| {
+            let mut pending = vec![start];
+            let mut seen = vec![false; body.blocks.len()];
+            while let Some(id) = pending.pop() {
+                if seen[id.0] {
+                    continue;
+                }
+                seen[id.0] = true;
+                let term = body.blocks[id.0].terminator.as_ref().unwrap();
+                if matches!(term, Terminator::Call { target: CallTarget::Direct(FunctionId(1)), .. }) {
+                    return true;
+                }
+                term.for_each_successor(|next| pending.push(next));
+            }
+            false
+        };
+        assert!(!reaches_exit(call(CallTarget::Direct(FunctionId(0)))));
+        assert!(reaches_exit(call(CallTarget::Runtime(Operation::CopyStruct))));
     }
 
     #[test]

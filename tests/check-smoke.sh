@@ -63,7 +63,7 @@ check_with_source_rejects() {
 }
 
 check_with_source_rejects 'with file = 42
-endwith' '`with` にはファイルまたはソケットのハンドルが必要です'
+endwith' '`with` には組み込みの `ContextManager[T]` を実装した値が必要です'
 check_with_source_rejects 'with file = files.open("data.bin", "rb")
     file = files.open("other.bin", "rb")
 endwith' '読み取り専用の名前には代入できません: file'
@@ -260,3 +260,78 @@ if "$check_xbn" build --emit=obj "$check_dir/partial-generic-receiver.xbn" -o "$
     return 1
 fi
 test ! -e "$check_dir/partial-generic.o"
+
+# Only the built-in contract grants with; a matching name or method shape is not enough.
+cat > "$check_dir/lookalike.xbn" <<'XBN'
+pub interface ContextManager[T]
+    func enter() -> T
+    func exit()
+endinterface
+XBN
+for contract in 'lookalike.ContextManager[int]' 'Closeable'; do
+    cat > "$check_dir/wrong-context.xbn" <<XBN
+import .lookalike
+struct Gate implements $contract
+    func enter() -> int
+        return 1
+    endfunc
+    func exit()
+    endfunc
+    func close()
+    endfunc
+    func is_closed() -> bool
+        return false
+    endfunc
+endstruct
+func main()
+    with value = Gate()
+        print(value)
+    endwith
+endfunc
+XBN
+    check_rejects "$check_dir/wrong-context.xbn" '組み込みの `ContextManager[T]`'
+done
+
+cat > "$check_dir/rebind-context.xbn" <<'XBN'
+struct Gate implements ContextManager[int]
+    func enter() -> int
+        return 1
+    endfunc
+    func exit()
+    endfunc
+endstruct
+func use_gate[R, M: ContextManager[R]](gate: M)
+    with value = gate
+        value = value
+    endwith
+endfunc
+func main()
+    use_gate(Gate())
+endfunc
+XBN
+check_rejects "$check_dir/rebind-context.xbn" '読み取り専用の名前には代入できません: value'
+
+cat > "$check_dir/partial-context.xbn" <<'XBN'
+struct Gate implements ContextManager[int]
+    code: int
+    init(n: int)
+        with value = self
+            print(value)
+        endwith
+        self.code = n
+    endinit
+    func enter() -> int
+        return self.code
+    endfunc
+    func exit()
+    endfunc
+endstruct
+func main()
+    let gate = Gate(7)
+endfunc
+XBN
+check_rejects "$check_dir/partial-context.xbn" '初期化中'
+if "$check_xbn" build --emit=obj "$check_dir/partial-context.xbn" -o "$check_dir/partial-context.o" 2>"$workdir/stderr"; then
+    return 1
+fi
+test ! -e "$check_dir/partial-context.o"

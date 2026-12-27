@@ -11,6 +11,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 ## 目次
 
 - [組み込み](#組み込み)
+- [ContextManager](#contextmanager)
 - [標準例外リファレンス](XBN-EXCEPTION-REFERENCE.md)
 - [string](#string)
 - [math](#math)
@@ -394,6 +395,19 @@ false
 1
 true
 ```
+
+### ContextManager
+
+**契約**　`ContextManager[T]` を実装した値を `with` の右辺に指定できる。
+
+| メソッド | 動作 |
+| --- | --- |
+| `enter() -> T` | ブロック内で使う値を返す。 |
+| `exit()` | ブロックを抜けるとき、元の管理対象に対して呼ぶ。戻り値はない。 |
+
+`enter()` が失敗した場合は `exit()` を呼ばない。終了条件は[言語仕様の第6.3節](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ)を参照。
+
+ファイルやソケットでは同じハンドルを受け取り、終了時に閉じる。[ファイルを閉じて記録する例](../examples/logged-file.xbn)では、管理対象とブロックで使う値の型が異なる。
 
 ### `format`
 
