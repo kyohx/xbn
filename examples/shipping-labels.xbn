@@ -1,28 +1,35 @@
-' 商品と荷物に共通する印字処理
+' 商品と荷物が提供するラベルのインターフェース。
 interface Labeled
+    ' 表示用のラベル文字列を返す。
     func label() -> str
 endinterface
 
+' 商品の名前を保持する。
 struct Product implements Labeled
     name: str
 
+    ' 商品名からラベル文字列を作る。
     func label() -> str
         return "商品: " + self.name
     endfunc
 endstruct
 
+' 荷物の宛先を保持する。
 struct Parcel implements Labeled
     destination: str
 
+    ' 宛先からラベル文字列を作る。
     func label() -> str
         return "宛先: " + self.destination
     endfunc
 endstruct
 
+' Labeled を実装した型のラベルを表示する。
 func print_label[T: Labeled](item: T)
     print(item.label())
 endfunc
 
+' 型の異なる商品と荷物を、同じ関数で表示する。
 func main()
     print_label(Product("本"))
     print_label(Parcel("東京"))

@@ -17,6 +17,7 @@ func insertion_sort(values: int[])
     next
 endfunc
 
+' 配列を並べ替え、昇順に結果を表示する。
 func main()
     let values = [7, -3, 4, 7, 0, 2]
     insertion_sort(values)

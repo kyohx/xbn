@@ -2,22 +2,26 @@ import env
 import random
 import system
 
+' 出目の役を名前と勝敗判定用の点数で表す。
 struct Role
     points: int
     name: str
 endstruct
 
+' プレイヤーから見た1ラウンドの勝敗を表す。
 enum RoundResult
     Win
     Loss
     Draw
 endenum
 
+' 対戦全体の勝ち・負け・引き分けの回数を管理する。
 struct Score
     wins: int = 0
     losses: int = 0
     draws: int = 0
 
+    ' 両者の点数を比べて戦績に加え、今回の勝敗を返す。
     func record(player_points: int, cpu_points: int) -> RoundResult
         if player_points > cpu_points then
             self.wins += 1
@@ -34,7 +38,7 @@ endstruct
 
 const MAX_ROUND = 100
 
-' 点数が大きい役が勝つ。役が付かない出目は0点。
+' 点数の高い役が勝つ。役なしの出目は0点。
 func judge_roll(a: int, b: int, c: int) -> Role
     if a == b and b == c then
         if a == 1 then
@@ -62,6 +66,7 @@ func judge_roll(a: int, b: int, c: int) -> Role
     endswitch
 endfunc
 
+' 手番の出目を表示し、最大3投で得た役の点数を返す。
 func take_turn(player: str) -> int
     for turn = 1 to 3
         let a = random.int(1, 6)
@@ -76,6 +81,7 @@ func take_turn(player: str) -> int
     return 0
 endfunc
 
+' ラウンド数を検査し、不正な指定なら終了する。
 func parse_args(args: str[]) -> int
     if len(args) < 1 then
         print(f"使い方: ccr <ラウンド数(1-{MAX_ROUND}まで)>")
@@ -95,6 +101,7 @@ func parse_args(args: str[]) -> int
     return round
 endfunc
 
+' 対戦を進め、各ラウンドの勝敗と最終結果を表示する。
 func main()
     let max_round = parse_args(env.args())
     let score = Score()

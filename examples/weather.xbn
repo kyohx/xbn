@@ -7,10 +7,12 @@ import regex
 import string
 import system
 
+' 予報対象の地域名を保持する。
 struct Area
     name: str
 endstruct
 
+' 1地域の天気と降水確率を保持する。
 struct AreaForecast
     area: Area
     ' 時系列によって含まれる予報項目が異なる。
@@ -18,17 +20,20 @@ struct AreaForecast
     pops: str[]?
 endstruct
 
+' 予報時刻の一覧と地域ごとの予報値を保持する。
 struct TimeSeries
     timeDefines: str[]
     areas: AreaForecast[]
 endstruct
 
+' 気象庁の府県天気予報のJSONデータを表す。
 struct Forecast
     publishingOffice: str
     reportDatetime: str
     timeSeries: TimeSeries[]
 endstruct
 
+' 使い方を表示し、指定された終了コードで終了する。
 func usage(exit_code: int = 0)
     print("使い方: weather <予報エリアコード>")
     print("例: 130000（東京都）、270000（大阪府）、340000（広島県）")
@@ -36,6 +41,7 @@ func usage(exit_code: int = 0)
     system.exit(exit_code)
 endfunc
 
+' 地域ごとに予報時刻と値を整形して表示する。
 func print_area(name: str, times: str[], values: str[]?, unit: str, date_length: int)
     if values == null then
         throw ValueError(f"{name} の予報値が見つかりません")
@@ -52,6 +58,7 @@ func print_area(name: str, times: str[], values: str[]?, unit: str, date_length:
     next
 endfunc
 
+' 取得済みの天気予報を発表情報・天気・降水確率に分けて表示する。
 func print_forecast(forecast: Forecast)
     let series = forecast.timeSeries
     print(f"{forecast.publishingOffice}  {forecast.reportDatetime} 発表")
@@ -71,6 +78,7 @@ func print_forecast(forecast: Forecast)
     endif
 endfunc
 
+' 予報エリアコードを使って府県天気予報を取得し、構造体に変換する。
 func fetch_forecast(code: str) -> Forecast
     let options = http.request_options(timeout=10.0)
     let response = http.get(f"https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json", options)
@@ -84,6 +92,7 @@ func fetch_forecast(code: str) -> Forecast
     return json.decode[Forecast[]](decode(response.body_bytes))[0]
 endfunc
 
+' 引数を検査し、予報の取得と表示を順に行う。
 func main()
     let args = env.args()
     if len(args) == 1 and (args[0] == "--help" or args[0] == "-h") then

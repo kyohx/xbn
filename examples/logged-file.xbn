@@ -1,36 +1,44 @@
 import files
 
+' ファイルを管理し、閉じたときに名前を表示する。
 struct LoggedFile implements ContextManager[files.File], Closeable
     private handle: files.File
     name: str
 
+    ' 書き込み用のファイルを開き、名前を保存する。
     init(path: str)
         self.handle = files.open(path, "wb")
         self.name = path
     endinit
 
+    ' 管理しているファイルにバイト列を書き込む。
     func write(data: bytes)
         files.write(self.handle, data)
     endfunc
 
+    ' with の本体で使うファイルを返す。
     func enter() -> files.File
         return self.handle
     endfunc
 
+    ' with の終了処理を close に任せる。
     func exit()
         self.close()
     endfunc
 
+    ' ファイルを閉じ、閉じたファイルの名前を表示する。
     func close()
         files.close(self.handle)
         print(f"closed: {self.name}")
     endfunc
 
+    ' 内部のファイルが閉じているかを返す。
     func is_closed() -> bool
         return is_closed(self.handle)
     endfunc
 endstruct
 
+' with で書き込み、ブロックを抜けるとファイルが閉じることを確かめる。
 func main()
     let log = LoggedFile("log.txt")
     with file = log

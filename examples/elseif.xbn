@@ -1,3 +1,4 @@
+' 点数に応じて成績をA〜Dの4段階に分ける。
 func main()
     let score = 75
     if score >= 90 then

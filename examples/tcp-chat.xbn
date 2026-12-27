@@ -6,16 +6,19 @@ const HOST = "127.0.0.1"
 const DEFAULT_PORT = 8765
 const MAX_MESSAGE_BYTES = 4096
 
+' 接続を待つ側と接続する側を区別する。
 enum Mode
     Server
     Client
 endenum
 
+' 接続方法とポート番号をまとめて保持する。
 struct ChatOptions
     mode: Mode
     port: int
 endstruct
 
+' 改行まで1件のメッセージを読み取る。何も受信せず切断されたら null を返す。
 func receive_message(tcpstream: net.TcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
     let message = b""
@@ -37,6 +40,7 @@ func receive_message(tcpstream: net.TcpStream) -> str?
     endwhile
 endfunc
 
+' 送る文字列を入力する。入力が終了したら終了コマンドを返す。
 func prompt_message() -> str
     try
         return input("あなた> ")
@@ -45,6 +49,7 @@ func prompt_message() -> str
     endtry
 endfunc
 
+' 開いている接続でメッセージを交互に送受信する。接続の開閉は担当しない。
 func chat(tcpstream: net.TcpStream, sends_first: bool)
     let send_turn = sends_first
     print("接続しました。クライアントから送信します。/quit で終了します。")
@@ -74,6 +79,7 @@ func chat(tcpstream: net.TcpStream, sends_first: bool)
     endwhile
 endfunc
 
+' 接続を1件受け付け、通信に使う接続を返す。
 func accept_peer(port: int) -> net.TcpStream
     with listener = net.tcp_listen(HOST, port)
         print(f"{HOST}:{port} で接続を待っています。")
@@ -81,6 +87,7 @@ func accept_peer(port: int) -> net.TcpStream
     endwith
 endfunc
 
+' 接続方法とポート番号を検査し、接続設定を返す。
 func parse_args(args: str[]) -> ChatOptions
     let len_args = len(args)
     if len_args < 1 or len_args > 2 then
@@ -111,6 +118,7 @@ func parse_args(args: str[]) -> ChatOptions
     return ChatOptions(mode, port)
 endfunc
 
+' 接続を開いて会話を始め、with で接続を閉じる。
 func main()
     let options = parse_args(env.args())
     try
