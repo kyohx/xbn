@@ -52,9 +52,7 @@ func print_area(name: str, times: str[], values: str[]?, unit: str, date_length:
     next
 endfunc
 
-func print_forecast(body: str)
-    ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
-    let forecast = json.decode[Forecast[]](body)[0]
+func print_forecast(forecast: Forecast)
     let series = forecast.timeSeries
     print(f"{forecast.publishingOffice}  {forecast.reportDatetime} 発表")
     print()
@@ -73,7 +71,7 @@ func print_forecast(body: str)
     endif
 endfunc
 
-func show_forecast(code: str)
+func fetch_forecast(code: str) -> Forecast
     let options = http.request_options(timeout=10.0)
     let response = http.get(f"https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json", options)
     if response.status == 404 then
@@ -82,7 +80,8 @@ func show_forecast(code: str)
     if response.status != 200 then
         throw NetworkError(f"気象庁の予報を取得できませんでした（HTTP {response.status}）")
     endif
-    print_forecast(decode(response.body_bytes))
+    ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
+    return json.decode[Forecast[]](decode(response.body_bytes))[0]
 endfunc
 
 func main()
@@ -95,5 +94,6 @@ func main()
         usage(2)
         return
     endif
-    show_forecast(args[0])
+    let forecast = fetch_forecast(args[0])
+    print_forecast(forecast)
 endfunc

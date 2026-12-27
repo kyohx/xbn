@@ -2,23 +2,19 @@ import env
 import net
 import system
 
-
 const HOST = "127.0.0.1"
 const DEFAULT_PORT = 8765
 const MAX_MESSAGE_BYTES = 4096
 
-enum Mode ' モード
+enum Mode
     Server
     Client
 endenum
 
-struct Param ' パラメータ
+struct ChatOptions
     mode: Mode
     port: int
 endstruct
-
-let mode_dict: dict[str, Mode] = {"server": Mode.Server, "client": Mode.Client}
-
 
 func receive_message(tcpstream: net.TcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
@@ -41,7 +37,6 @@ func receive_message(tcpstream: net.TcpStream) -> str?
     endwhile
 endfunc
 
-
 func prompt_message() -> str
     try
         return input("あなた> ")
@@ -50,38 +45,34 @@ func prompt_message() -> str
     endtry
 endfunc
 
-
 func chat(tcpstream: net.TcpStream, sends_first: bool)
-    with tcpstream = tcpstream
-        let send_turn = sends_first
-        print("接続しました。クライアントから送信します。/quit で終了します。")
-        while true
-            if send_turn then
-                let message = prompt_message()
-                let data = encode(message)
-                if len(data) > MAX_MESSAGE_BYTES then
-                    print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
-                    continue
-                endif
-                append(data, 10)
-                net.tcp_write(tcpstream, data)
-                if message == "/quit" then
-                    return
-                endif
-                send_turn = false
-            else
-                let message = receive_message(tcpstream)
-                if message == null or message == "/quit" then
-                    print("相手がチャットを終了しました。")
-                    return
-                endif
-                print(f"相手> {message}")
-                send_turn = true
+    let send_turn = sends_first
+    print("接続しました。クライアントから送信します。/quit で終了します。")
+    while true
+        if send_turn then
+            let message = prompt_message()
+            let data = encode(message)
+            if len(data) > MAX_MESSAGE_BYTES then
+                print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
+                continue
             endif
-        endwhile
-    endwith
+            append(data, 10)
+            net.tcp_write(tcpstream, data)
+            if message == "/quit" then
+                return
+            endif
+            send_turn = false
+        else
+            let message = receive_message(tcpstream)
+            if message == null or message == "/quit" then
+                print("相手がチャットを終了しました。")
+                return
+            endif
+            print(f"相手> {message}")
+            send_turn = true
+        endif
+    endwhile
 endfunc
-
 
 func accept_peer(port: int) -> net.TcpStream
     with listener = net.tcp_listen(HOST, port)
@@ -90,16 +81,15 @@ func accept_peer(port: int) -> net.TcpStream
     endwith
 endfunc
 
-
-func parse_args(args: str[]) -> Param
-    /* パラメータ解析 */
+func parse_args(args: str[]) -> ChatOptions
     let len_args = len(args)
     if len_args < 1 or len_args > 2 then
         print("使い方: tcp-chat <server|client> [ポート番号]")
         system.exit(1)
     endif
 
-    let mode = get(mode_dict, args[0])
+    let modes = {"server": Mode.Server, "client": Mode.Client}
+    let mode = get(modes, args[0])
     if mode == null then
         print("server または client を指定してください。")
         system.exit(1)
@@ -118,19 +108,21 @@ func parse_args(args: str[]) -> Param
         system.exit(1)
     endtry
 
-    return Param(mode, port)
+    return ChatOptions(mode, port)
 endfunc
 
-
 func main()
-    /* メインルーチン */
-    let param = parse_args(env.args())
+    let options = parse_args(env.args())
     try
-        switch param.mode
+        switch options.mode
             case Mode.Server
-                chat(accept_peer(param.port), false)
+                with peer = accept_peer(options.port)
+                    chat(peer, sends_first=false)
+                endwith
             case Mode.Client
-                chat(net.tcp_connect(HOST, param.port), true)
+                with peer = net.tcp_connect(HOST, options.port)
+                    chat(peer, sends_first=true)
+                endwith
         endswitch
     catch e: NetworkError
         print("通信に失敗しました。接続先の起動とポート番号を確認してください。")
