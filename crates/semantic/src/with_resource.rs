@@ -30,6 +30,17 @@ impl Analyzer<'_, '_> {
             ]));
         }
 
+        if self
+            .world
+            .native_only_with
+            .borrow()
+            .contains(&(self.module.0, span.start))
+        {
+            return Err(Diagnostic::new(
+                span,
+                "`with` で標準ハンドル以外を使うには、型引数に組み込みの ContextManager[T] 制約が必要です".into(),
+            ));
+        }
         let bounds = self.world.abstract_bounds.borrow();
         let contract = self
             .world

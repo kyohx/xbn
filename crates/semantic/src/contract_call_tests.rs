@@ -557,8 +557,45 @@ fn context_manager_checks_nominal_signature_and_bound_type() {
         "func use[M](m:M)\nwith v=m\nendwith\nendfunc\n",
         "func use[M](m:M)\nlet saved=m\nif true then\nwith v=saved\nendwith\nendif\nendfunc\n",
     ] {
-        let error = lower("", unbound, "").unwrap_err();
+        // The unused template may later receive a native handle.
+        lower("", unbound, "").unwrap();
+        let error = lower(MANAGER, unbound, "use(Manager(4))").unwrap_err();
         assert!(error.message.contains("ContextManager"), "{error:?}");
+    }
+}
+
+#[test]
+fn unconstrained_with_keeps_only_legacy_native_specializations() {
+    use xb_abi::standard::Module as Std;
+    let check = |ty: &str| {
+        let program = xb_syntax::parse(&format!(
+            "import files\nimport net\n{MANAGER}func use[M](m:M)\nlet saved=m\nwith h=saved\nwith again=h\nendwith\nendwith\nendfunc\nfunc relay[T](value:T)\nuse(value)\nendfunc\nfunc apply(h:{ty})\nrelay(h)\nendfunc\nfunc main()\nendfunc"
+        ))?;
+        analyze_project(
+            &[Module {
+                program: &program,
+                imports: [Std::Files, Std::Net]
+                    .into_iter()
+                    .map(|m| (m.name().into(), ModuleId::for_standard(m)))
+                    .collect(),
+            }],
+            &[ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    for ty in [
+        "files.File",
+        "net.TcpStream",
+        "net.TcpListener",
+        "net.UdpSocket",
+    ] {
+        check(ty).unwrap_or_else(|e| panic!("{ty}: {e:?}"));
+    }
+    for ty in ["Manager", "int", "stream[int]"] {
+        assert!(
+            check(ty).unwrap_err().message.contains("ContextManager"),
+            "{ty}"
+        );
     }
 }
 

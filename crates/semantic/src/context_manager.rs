@@ -45,8 +45,8 @@ pub(super) fn native(ty: &Type) -> Option<&'static types::Contract> {
     Some(&NATIVE[i])
 }
 
-/// Unlike ordinary duck-typed operations in an unconstrained generic body,
-/// with needs a nominal guarantee even when no contract is declared anywhere.
+/// In an unconstrained template, record native-only with sites even if no
+/// other declaration mentions a contract.
 pub(super) fn contains_with(body: &[Stmt]) -> bool {
     use std::ops::ControlFlow;
     struct Find;
