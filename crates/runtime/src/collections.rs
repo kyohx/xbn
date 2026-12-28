@@ -15,6 +15,7 @@ use std::{
     io::{self, Write},
 };
 
+use xb_abi::storage::{ElementStorage, StorageKind};
 use xb_abi::{
     INDEX_ERROR, Operation, PRINT_BOOL, PRINT_INT, PRINT_NULL, PRINT_OPTIONAL, PRINT_TEXT,
     SIZE_OVERFLOW, VALUE_ERROR,
@@ -65,7 +66,7 @@ impl Object {
     /// Eligibility depends on storage, not on the current number of children.
     fn gc_candidate(&self) -> bool {
         match self {
-            Self::Array(a) => can_hold_cycle(a.managed_elements),
+            Self::Array(a) => a.element_storage.can_hold_cycle(),
             Self::Dict(d) => d.gc_candidate(),
             // Set keys can only be immediate words or immutable strings.
             Self::Set(_) => false,
@@ -81,7 +82,7 @@ impl Object {
     fn gc_slot(&self, index: usize) -> Option<Word> {
         match self {
             Self::Stream(s) => return s.gc_slot(index),
-            Self::Array(a) if a.managed_elements == 0 => return None,
+            Self::Array(a) if !a.element_storage.is_managed() => return None,
             Self::Set(s) if !s.has_managed_slots() => return None,
             Self::Dict(d) if !d.has_managed_slots() => return None,
             _ => {}
@@ -131,7 +132,7 @@ impl Object {
 struct Array {
     elements: Vec<Value>,
     shape: Vec<usize>,
-    managed_elements: Word,
+    element_storage: ElementStorage,
 }
 
 enum Value {
@@ -162,22 +163,21 @@ fn copy_record(value: &ownership::Allocation) -> Handle {
 
 impl Value {
     // The compiler supplies the storage kind of the element.
-    unsafe fn copy_from(value: Word, kind: Word) -> Self {
-        match kind & !xb_abi::GC_LEAF_ELEMENT {
-            0 => Self::Word(value),
-            1 => Self::Ref(unsafe { Handle::acquire(value) }.expect("a reference is nonnull")),
-            2 => Self::Record(copy_record(unsafe { object_at(&value) })),
-            3 => Self::Nullable(unsafe { Handle::acquire(value) }),
-            _ => unreachable!("invalid storage kind"),
+    unsafe fn copy_from(value: Word, storage: ElementStorage) -> Self {
+        match storage.kind() {
+            StorageKind::Immediate => Self::Word(value),
+            StorageKind::Reference => Self::Ref(unsafe { Handle::acquire(value) }.expect("a reference is nonnull")),
+            StorageKind::Record => Self::Record(copy_record(unsafe { object_at(&value) })),
+            StorageKind::Optional => Self::Nullable(unsafe { Handle::acquire(value) }),
         }
     }
 
-    fn kind(&self) -> Word {
+    fn kind(&self) -> StorageKind {
         match self {
-            Self::Word(_) => 0,
-            Self::Ref(_) => 1,
-            Self::Record(_) => 2,
-            Self::Nullable(_) => 3,
+            Self::Word(_) => StorageKind::Immediate,
+            Self::Ref(_) => StorageKind::Reference,
+            Self::Record(_) => StorageKind::Record,
+            Self::Nullable(_) => StorageKind::Optional,
         }
     }
 
@@ -220,23 +220,22 @@ impl Value {
     }
 }
 
-// Legacy object code has no leaf bit; unknown managed storage is conservative.
-fn can_hold_cycle(kind: Word) -> bool {
-    kind != 0 && kind & xb_abi::GC_LEAF_ELEMENT == 0
-}
-
 impl Array {
-    fn from_elements(elements: Vec<Value>, shape: Vec<usize>, managed_elements: Word) -> Word {
+    fn from_elements(
+        elements: Vec<Value>,
+        shape: Vec<usize>,
+        element_storage: ElementStorage,
+    ) -> Word {
         object(Object::Array(Self {
             elements,
             shape,
-            managed_elements,
+            element_storage,
         }))
     }
 
     // The value must have the storage kind of this array's elements.
     unsafe fn set(&mut self, index: usize, value: Word) {
-        self.elements[index] = unsafe { Value::copy_from(value, self.managed_elements) };
+        self.elements[index] = unsafe { Value::copy_from(value, self.element_storage) };
     }
 
     fn index(&self, indices: &[Word]) -> Result<usize, i32> {
@@ -364,7 +363,7 @@ pub unsafe extern "C" fn xb_array_set(receiver: Word, value: Word, index: Word) 
         };
         let index = checked_index(index, array.elements.len())?;
         unsafe { array.set(index, value) };
-        Ok(array.managed_elements != 0)
+        Ok(array.element_storage.is_managed())
     }) {
         Ok(_) => 0,
         Err(status) => status,
@@ -467,19 +466,15 @@ pub unsafe extern "C" fn xb_collection_op(
 
 unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Result<Word, i32> {
     if operation == Operation::ArrayLiteral {
-        let managed = args[0];
+        let storage = ElementStorage::from_word(args[0]);
         let elements = args[1..]
             .iter()
-            .map(|&v| unsafe { Value::copy_from(v, managed) })
+            .map(|&v| unsafe { Value::copy_from(v, storage) })
             .collect();
-        return Ok(Array::from_elements(
-            elements,
-            vec![args.len() - 1],
-            managed,
-        ));
+        return Ok(Array::from_elements(elements, vec![args.len() - 1], storage));
     }
     if operation == Operation::ArrayFill {
-        let managed = args[0];
+        let storage = ElementStorage::from_word(args[0]);
         let shape = args[2..]
             .iter()
             .map(|&v| usize::try_from(v).map_err(|_| VALUE_ERROR))
@@ -496,8 +491,8 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
         elements
             .try_reserve_exact(count)
             .map_err(|_| SIZE_OVERFLOW)?;
-        elements.resize(count, unsafe { Value::copy_from(args[1], managed) });
-        return Ok(Array::from_elements(elements, shape, managed));
+        elements.resize(count, unsafe { Value::copy_from(args[1], storage) });
+        return Ok(Array::from_elements(elements, shape, storage));
     }
 
     match operation {
@@ -517,16 +512,20 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
         Operation::StructLiteral => {
             let fields = args
                 .chunks_exact(2)
-                .map(|pair| unsafe { Value::copy_from(pair[1], pair[0]) })
+                .map(|pair| unsafe {
+                    Value::copy_from(pair[1], ElementStorage::from_word(pair[0]))
+                })
                 .collect();
-            let tracked = args.chunks_exact(2).any(|pair| can_hold_cycle(pair[0]));
+            let tracked = args
+                .chunks_exact(2)
+                .any(|pair| ElementStorage::from_word(pair[0]).can_hold_cycle());
             return Ok(Handle::new_classified(Object::Record(fields), tracked).into_word());
         }
         Operation::CopyStruct => {
             return Ok(copy_record(unsafe { object_at(&args[0]) }).into_word());
         }
         Operation::OptionalSome => {
-            let value = unsafe { Value::copy_from(args[1], args[0]) };
+            let value = unsafe { Value::copy_from(args[1], ElementStorage::from_word(args[0])) };
             return Ok(object(Object::Optional(value)));
         }
         Operation::OptionalEqual | Operation::OptionalNotEqual => {
@@ -639,8 +638,8 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             };
             let index = checked_index(args[1], fields.len())?;
             let kind = fields[index].kind();
-            fields[index] = unsafe { Value::copy_from(args[2], kind) };
-            Ok(kind != 0)
+            fields[index] = unsafe { Value::copy_from(args[2], kind.element()) };
+            Ok(kind.is_managed())
         }),
         Operation::CheckIndex => match &*receiver.borrow() {
             Object::Array(array) => array.index(&args[1..]).map(|_| 0),
@@ -652,7 +651,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             Object::Array(array) => {
                 let index = array.index(&args[2..])?;
                 unsafe { array.set(index, args[1]) };
-                Ok(array.managed_elements != 0)
+                Ok(array.element_storage.is_managed())
             }
             Object::Bytes(bytes) => write_byte(bytes, args[2], args[1]).map(|()| false),
             _ => Err(VALUE_ERROR),
@@ -662,8 +661,8 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
                 array.elements.try_reserve(1).map_err(|_| SIZE_OVERFLOW)?;
                 array
                     .elements
-                    .push(unsafe { Value::copy_from(args[1], array.managed_elements) });
-                Ok(array.managed_elements != 0)
+                    .push(unsafe { Value::copy_from(args[1], array.element_storage) });
+                Ok(array.element_storage.is_managed())
             }
             Object::Bytes(bytes) => {
                 let value = byte(args[1])?;
@@ -679,7 +678,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             };
             let index = checked_index(args[1], array.elements.len())?;
             array.elements.remove(index);
-            Ok(array.managed_elements != 0)
+            Ok(array.element_storage.is_managed())
         }),
         Operation::Len => collection_len(&receiver.borrow()),
         Operation::Dimension => {
@@ -699,7 +698,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             Object::Array(array) => Ok(Array::from_elements(
                 array.elements.clone(),
                 vec![array.elements.len()],
-                array.managed_elements,
+                array.element_storage,
             )),
             Object::Bytes(bytes) => Ok(object(Object::Bytes(bytes.clone()))),
             _ => Err(VALUE_ERROR),
@@ -807,7 +806,7 @@ mod tests {
     #[test]
     fn leaf_storage_and_typed_record_copy_do_not_become_candidates() {
         let text = Handle::new(Object::Text("name".into()));
-        let kind = 1 | xb_abi::GC_LEAF_ELEMENT;
+        let kind = StorageKind::Reference.element().as_leaf().word();
         let mut pending = 0;
         let make = |op, args: &[Word], pending: &mut Word| unsafe {
             Handle::from_owned_word(execute(op, args, pending).unwrap()).unwrap()
@@ -855,7 +854,7 @@ mod tests {
         let array = Handle::new(Object::Array(Array {
             elements: vec![Value::Record(stored_record)],
             shape: vec![1],
-            managed_elements: 2,
+            element_storage: StorageKind::Record.element(),
         }));
         assert_eq!(references(&array.borrow()), [record_word]);
         let optional = Handle::new(Object::Optional(Value::Ref(text.clone())));

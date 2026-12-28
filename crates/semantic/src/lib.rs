@@ -1,4 +1,5 @@
 pub use xb_abi::numeric::Binary as NumericBinary;
+pub use xb_abi::storage::{ElementStorage, StorageKind, StreamStorage};
 
 mod argument_names;
 mod closeable;
@@ -74,14 +75,14 @@ pub struct HirFunction {
     pub managed_parameters: Vec<LocalId>,
     pub returns_value: bool,
     /// Factory ABI: yielded value representation plus independent frame classification.
-    pub stream_kind: Option<i64>,
+    pub stream_kind: Option<StreamStorage>,
     pub module: ModuleId,
 }
 
 #[derive(Debug)]
 pub struct ConstructorFrame {
     pub receiver: LocalId,
-    pub fields: Vec<(LocalId, i64)>,
+    pub fields: Vec<(LocalId, ElementStorage)>,
 }
 
 #[derive(Debug)]
@@ -308,12 +309,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 .collect(),
             returns_value: self.result != Type::Void && self.yield_type.is_none(),
             stream_kind: self.yield_type.map(|ty| {
-                let flags = if self.stream_frame_may_cycle.get() {
-                    0
-                } else {
-                    xb_abi::STREAM_LEAF_FRAME
-                };
-                ty.storage_kind() | flags
+                StreamStorage::new(ty.storage_kind(), self.stream_frame_may_cycle.get())
             }),
             module: self.module,
         }
@@ -1544,7 +1540,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 for ((_, ty), expr) in fields.iter().zip(args) {
                     generics::validate(ty, expr.span)?;
                     resolved.push(collections::integer(
-                        self.world.collection_storage_kind(ty),
+                        self.world.collection_storage_kind(ty).word(),
                         expr.span,
                     ));
                     resolved.push(self.typed(expr, ty.clone())?);

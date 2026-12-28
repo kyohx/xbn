@@ -8,8 +8,9 @@ mod tiny_calls;
 
 use exceptions::{Destination, FinallyFrame, Transfer};
 use xb_semantic::{
-    BinaryOp, Callee, ConstantValue, GlobalId, HirCase, HirCatch, HirExpr, HirExprKind,
-    HirFunction, HirIfBranch, HirProgram, HirStmt, LocalId, Type, UnaryOp,
+    BinaryOp, Callee, ConstantValue, ElementStorage, GlobalId, HirCase, HirCatch, HirExpr,
+    HirExprKind, HirFunction, HirIfBranch, HirProgram, HirStmt, LocalId, StorageKind, StreamStorage,
+    Type, UnaryOp,
 };
 pub use xb_semantic::{
     Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
@@ -368,7 +369,7 @@ pub struct MirFunction {
     pub parameter_count: usize,
     pub managed_slots: Vec<Slot>,
     pub returns_value: bool,
-    pub yield_kind: Option<i64>,
+    pub yield_kind: Option<StreamStorage>,
     pub module: usize,
 }
 
@@ -514,7 +515,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
             .map(|&(local, kind)| (local_slot(local), kind))
             .collect();
         for &(slot, kind) in &slots {
-            if kind != 0 {
+            if kind.is_managed() {
                 builder.program.managed_slots.push(slot);
             }
         }
@@ -525,7 +526,7 @@ fn lower_function(function: &HirFunction, globals: &[GlobalId]) -> MirFunction {
         let (_, fields, _) = builder.constructor.take().unwrap();
         let mut args = Vec::with_capacity(fields.len() * 2);
         for (slot, kind) in fields {
-            let tag = builder.integer(kind);
+            let tag = builder.integer(kind.word());
             let v = builder.load(slot);
             args.extend([tag, v]);
         }
@@ -599,7 +600,7 @@ struct Builder {
     finally_frames: Vec<FinallyFrame>,
     cached_length: Option<(LocalId, ValueId)>,
     return_slot: Option<Slot>,
-    constructor: Option<(LocalId, Vec<(Slot, i64)>, Destination)>,
+    constructor: Option<(LocalId, Vec<(Slot, ElementStorage)>, Destination)>,
 }
 
 #[derive(Clone, Copy)]
@@ -1379,7 +1380,7 @@ impl Builder {
     // The caller must immediately take ownership, before a release, call or
     // safepoint. Subexpressions remain protected on every failure path.
     fn transfer_value(&mut self, expr: &HirExpr) -> ValueId {
-        if expr.ty.storage_kind() == 2 {
+        if expr.ty.storage_kind() == StorageKind::Record {
             let value = self.expression(expr);
             self.runtime(Operation::CopyStruct, vec![value], true).unwrap()
         } else if let Some(value) = self.literal_field(expr) {
@@ -1582,7 +1583,7 @@ impl Builder {
                     && let Some(slot) = self.initializing_field(target, *index as usize) =>
             {
                 let v = self.load(slot);
-                if expr.ty.storage_kind() == 2 && *op == Operation::GetField {
+                if expr.ty.storage_kind() == StorageKind::Record && *op == Operation::GetField {
                     return self.runtime(Operation::CopyStruct, vec![v], true);
                 }
                 if expr.ty.is_managed() {
@@ -1602,7 +1603,7 @@ impl Builder {
         };
         let array_read = matches!(target, CallTarget::Runtime(Operation::ArrayGet));
         // Record reads create independent copies, not aliases of the stored value.
-        let address = if use_result && array_read && expr.ty.storage_kind() != 2 {
+        let address = if use_result && array_read && expr.ty.storage_kind() != StorageKind::Record {
             array_reads::Address::of(args)
         } else {
             None

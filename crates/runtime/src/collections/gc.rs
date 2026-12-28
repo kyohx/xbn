@@ -618,13 +618,13 @@ pub extern "C" fn xb_gc_exit_step() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::{Array, Handle, Object, Value};
+    use crate::collections::{Array, Handle, Object, StorageKind, Value};
 
     fn arr() -> Handle {
         Handle::new(Object::Array(Array {
             elements: vec![],
             shape: vec![0],
-            managed_elements: 1,
+            element_storage: StorageKind::Reference.element(),
         }))
     }
     fn edge(from: &Handle, to: &Handle, n: usize) {
@@ -697,7 +697,7 @@ mod tests {
         let scalar = Handle::new(Object::Array(Array {
             elements: vec![Value::Word(2)],
             shape: vec![1],
-            managed_elements: 0,
+            element_storage: StorageKind::Immediate.element(),
         }));
         drop(scalar.clone());
         drop(scalar);

@@ -340,7 +340,7 @@ impl Codec {
                     let value = self.child(world, inner, self.input(), self.path(), false);
                     self.op(
                         O::OptionalSome,
-                        vec![self.int(inner.storage_kind()), value],
+                        vec![self.int(inner.storage_kind().word()), value],
                         self.ty.clone(),
                     )
                 } else {
@@ -361,7 +361,7 @@ impl Codec {
                             json(),
                         );
                         let path = self.concat(self.path(), self.text(&format!(".{}", name.text)));
-                        values.push(self.int(world.collection_storage_kind(&ty)));
+                        values.push(self.int(world.collection_storage_kind(&ty).word()));
                         values.push(self.child(world, &ty, value, path, true));
                     }
                     self.op(O::StructLiteral, values, self.ty.clone())
@@ -390,7 +390,7 @@ impl Codec {
                     (
                         self.op(
                             O::ArrayLiteral,
-                            vec![self.int(world.collection_storage_kind(inner))],
+                            vec![self.int(world.collection_storage_kind(inner).word())],
                             self.ty.clone(),
                         ),
                         O::JsonArrayLen,

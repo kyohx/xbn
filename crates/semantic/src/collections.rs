@@ -62,7 +62,7 @@ impl Analyzer<'_, '_> {
             return Err(Diagnostic::new(span, "配列の要素には値が必要です".into()));
         }
         let mut args = vec![integer(
-            self.world.collection_storage_kind(&element_type),
+            self.world.collection_storage_kind(&element_type).word(),
             span,
         )];
         for element in elements {
@@ -101,12 +101,12 @@ impl Analyzer<'_, '_> {
             }
         };
         require_key(&key, span)?;
-        let mut args = vec![integer(i64::from(key.is_managed()), span)];
+        let mut args = vec![integer(key.storage_kind().word(), span)];
         if let Some(ty) = &value {
             if matches!(*ty, Type::Void | Type::Null) {
                 return Err(Diagnostic::new(span, "辞書の項目には値が必要です".into()));
             }
-            args.push(integer(self.world.collection_storage_kind(ty), span));
+            args.push(integer(self.world.collection_storage_kind(ty).word(), span));
         }
         for (expr, second) in elements {
             args.push(self.typed(expr, key.clone())?);
@@ -506,7 +506,7 @@ impl Analyzer<'_, '_> {
                 }
                 let element = initial.ty.clone();
                 let mut resolved = vec![
-                    integer(self.world.collection_storage_kind(&element), span),
+                    integer(self.world.collection_storage_kind(&element).word(), span),
                     initial,
                 ];
                 for dim in dimensions {

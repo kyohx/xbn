@@ -1,4 +1,5 @@
 pub use xb_abi::ExceptionKind;
+use xb_abi::storage::StorageKind;
 
 mod expr_children;
 mod formatter;
@@ -284,10 +285,10 @@ pub struct Nominal {
 
 impl Type {
     pub fn is_managed(&self) -> bool {
-        self.storage_kind() != 0
+        self.storage_kind().is_managed()
     }
 
-    pub fn storage_kind(&self) -> i64 {
+    pub fn storage_kind(&self) -> StorageKind {
         match self {
             Self::Array(..)
             | Self::Dict(..)
@@ -295,17 +296,17 @@ impl Type {
             | Self::Stream(..)
             | Self::String
             | Self::Bytes
-            | Self::Exception(_) => 1,
-            Self::Struct(..) => 2,
+            | Self::Exception(_) => StorageKind::Reference,
+            Self::Struct(..) => StorageKind::Record,
             Self::Standard(ty) => {
                 if ty.fields().is_empty() {
-                    1
+                    StorageKind::Reference
                 } else {
-                    2
+                    StorageKind::Record
                 }
             }
-            Self::Optional(_) => 3,
-            _ => 0,
+            Self::Optional(_) => StorageKind::Optional,
+            _ => StorageKind::Immediate,
         }
     }
 }

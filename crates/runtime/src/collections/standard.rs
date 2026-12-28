@@ -158,7 +158,7 @@ fn strings(values: Vec<String>) -> Word {
     let values = values
         .into_iter()
         .map(|value| managed(Object::Text(value.into())));
-    Array::from_elements(values.collect(), vec![len], 1 | xb_abi::GC_LEAF_ELEMENT)
+    Array::from_elements(values.collect(), vec![len], StorageKind::Reference.element().as_leaf())
 }
 
 fn record(ty: PublicType, fields: Vec<Value>) -> Word {

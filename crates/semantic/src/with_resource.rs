@@ -69,7 +69,7 @@ impl Analyzer<'_, '_> {
         }];
         // Only a value-record binding can require a fallible copy. Its source must
         // be rooted on the unguarded side of enter, and copied on the guarded side.
-        if result.storage_kind() == 2 {
+        if result.storage_kind() == xb_abi::storage::StorageKind::Record {
             let raw = self.allocate_local(result, span)?;
             statements.push(HirStmt::Pin {
                 local: raw,

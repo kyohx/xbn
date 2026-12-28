@@ -80,7 +80,7 @@ impl ProgramSymbols {
                     &mut context.func,
                     builder_context,
                     function,
-                    *kind,
+                    kind.word(),
                     resume,
                     layout,
                 )?;
