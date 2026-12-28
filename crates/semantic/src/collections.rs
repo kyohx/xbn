@@ -136,6 +136,17 @@ impl Analyzer<'_, '_> {
             ExprKind::Name(name) => {
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
                 match binding.value {
+                    BindingValue::Local { id, .. }
+                        if self
+                            .nested
+                            .as_ref()
+                            .is_some_and(|s| s.captured.contains(&id)) =>
+                    {
+                        Err(Diagnostic::new(
+                            name.span,
+                            "外側の変数が保持する値型のフィールドには代入できません".into(),
+                        ))
+                    }
                     BindingValue::Local { writable: true, .. } | BindingValue::Global(_) => Ok(()),
                     // A for-in record is a per-iteration copy. Only rebinding its name is forbidden.
                     BindingValue::Local { .. } if matches!(binding.ty, Type::Struct(_)) => Ok(()),

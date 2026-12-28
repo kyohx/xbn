@@ -15,6 +15,13 @@ pub(super) fn check(
     kind: &project::FunctionKind,
 ) -> Result<(), Diagnostic> {
     let mut a = Analyzer::new(world, module, Type::Void);
+    a.prepare_nested(
+        f,
+        matches!(
+            kind,
+            project::FunctionKind::Method(_) | project::FunctionKind::ExplicitConstructor
+        ),
+    )?;
     a.type_arguments = f
         .type_params
         .iter()
@@ -82,6 +89,20 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
     let mut flow = Vec::new();
     for stmt in body {
         match &stmt.kind {
+            StmtKind::NestedFunction(f) => {
+                // The body has its own control flow; only its contract obligations escape.
+                let facts = a.facts.borrow().clone();
+                a.scopes.push(HashMap::new());
+                for p in &f.params {
+                    if let Some(e) = &p.default {
+                        scan_expr(a, e)?;
+                    }
+                    a.declare_local(&p.name, p.ty.clone(), true)?;
+                }
+                scan_body(a, &f.statements)?;
+                a.scopes.pop();
+                a.facts.replace(facts);
+            }
             StmtKind::Declare(d) => {
                 scan_expr(a, &d.value)?;
                 let ty = d
@@ -519,6 +540,13 @@ fn named_target<'s>(
         _ => (e, None),
     };
     Ok(match &target.kind {
+        ExprKind::Name(n)
+            if a.nested
+                .as_ref()
+                .is_some_and(|s| s.plan.calls.contains_key(&n.span.start)) =>
+        {
+            None
+        }
         ExprKind::Name(n) if a.resolve(n)?.is_none() => Some((None, n, explicit)),
         ExprKind::Member { target, name } => match &target.kind {
             ExprKind::Name(q) if a.resolve(q)?.is_none() && a.world.is_import(a.module, q) => {

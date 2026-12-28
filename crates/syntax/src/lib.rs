@@ -175,6 +175,7 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
+    NestedFunction(Box<Function>),
     Declare(Declaration),
     Call(Expr),
     Return(Option<Expr>),

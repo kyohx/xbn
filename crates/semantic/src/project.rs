@@ -653,6 +653,10 @@ impl<'a> World<'a> {
         let mut codec_index = 0;
         let mut wrapper_index = 0;
         loop {
+            if let Some(nested) = self.instances.borrow_mut().nested.remove(&functions.len()) {
+                functions.push(nested);
+                continue;
+            }
             let wrapper = self
                 .instances
                 .borrow()
@@ -744,6 +748,10 @@ impl<'a> World<'a> {
             );
         }
         let mut analyzer = Analyzer::new(self, function.module, function.result());
+        analyzer.prepare_nested(
+            &function.ast,
+            matches!(function.kind, FunctionKind::Method(_)),
+        )?;
         if function.yields {
             let Type::Stream(element) = function.result() else {
                 unreachable!("stream function signature was checked in World::new");

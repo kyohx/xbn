@@ -404,7 +404,7 @@ impl Parser<'_> {
     fn function(&mut self) -> Result<Function, Diagnostic> {
         let mut function = self.function_signature()?;
         self.line_end()?;
-        function.statements = self.body(&[Kind::EndFunc])?;
+        function.statements = self.nested(|p| p.body_inner(&[Kind::EndFunc], true))?;
         self.expect(Kind::EndFunc, "`endfunc`")?;
         Ok(function)
     }
@@ -498,7 +498,7 @@ impl Parser<'_> {
                 {
                     return Err(p.expected("`endinit`").with_related(Some(name.span)));
                 }
-                statements.push(p.statement()?);
+                statements.push(p.body_statement(true)?);
                 p.line_end()?;
             }
         })
@@ -702,19 +702,43 @@ impl Parser<'_> {
     }
 
     fn body(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
-        self.nested(|parser| parser.body_inner(stops))
+        self.nested(|parser| parser.body_inner(stops, false))
     }
 
-    fn body_inner(&mut self, stops: &[Kind]) -> Result<Vec<Stmt>, Diagnostic> {
+    fn body_inner(&mut self, stops: &[Kind], functions: bool) -> Result<Vec<Stmt>, Diagnostic> {
         let mut statements = Vec::new();
         while self.current().kind != Kind::Eof && !stops.contains(&self.current().kind) {
             if is_block_end(self.current().kind) {
                 break;
             }
-            statements.push(self.statement()?);
+            statements.push(self.body_statement(functions)?);
             self.line_end()?;
         }
         Ok(statements)
+    }
+
+    fn body_statement(&mut self, functions: bool) -> Result<Stmt, Diagnostic> {
+        let token = self.current();
+        if token.kind == Kind::Pub {
+            return Err(Diagnostic::new(
+                token.span,
+                "関数内の宣言には pub を指定できません".into(),
+            ));
+        }
+        if token.kind != Kind::Func {
+            return self.statement();
+        }
+        if !functions {
+            return Err(Diagnostic::new(
+                token.span,
+                "関数内関数は関数本体の直下に宣言してください".into(),
+            ));
+        }
+        let f = self.child(Self::function)?;
+        Ok(Stmt {
+            span: token.span.through(self.tokens[self.cursor - 1].span),
+            kind: StmtKind::NestedFunction(Box::new(f)),
+        })
     }
 
     fn statement(&mut self) -> Result<Stmt, Diagnostic> {

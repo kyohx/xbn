@@ -63,7 +63,8 @@ pub(super) fn statement<'ast, V: Visit<'ast> + ?Sized>(
             }
             statements(visitor, fallback)?;
         }
-        StmtKind::Declare(_)
+        StmtKind::NestedFunction(_)
+        | StmtKind::Declare(_)
         | StmtKind::Assign { .. }
         | StmtKind::Call(_)
         | StmtKind::Return(_)
@@ -138,7 +139,8 @@ pub(super) fn statement_mut<V: VisitMut + ?Sized>(
             }
             statements_mut(visitor, fallback)?;
         }
-        StmtKind::Declare(_)
+        StmtKind::NestedFunction(_)
+        | StmtKind::Declare(_)
         | StmtKind::Assign { .. }
         | StmtKind::Call(_)
         | StmtKind::Return(_)

@@ -26,6 +26,7 @@ pub(super) struct ContractWrapper {
 #[derive(Default)]
 pub(super) struct Instances {
     pub next: usize,
+    pub nested: std::collections::BTreeMap<usize, HirFunction>,
     pub items: Vec<Instance>,
     pub contract_wrappers: Vec<ContractWrapper>,
     pub codecs: Vec<super::json_codec::Codec>,
@@ -393,6 +394,15 @@ pub(super) fn specialize_body(body: &mut [Stmt], args: &[Type]) {
         type Error = std::convert::Infallible;
 
         fn statement(&mut self, stmt: &mut Stmt) -> Result<(), Self::Error> {
+            if let StmtKind::NestedFunction(f) = &mut stmt.kind {
+                for p in &mut f.params {
+                    p.ty = substitute(&p.ty, self.0);
+                }
+                if let Some(ty) = &mut f.result {
+                    *ty = substitute(ty, self.0);
+                }
+                specialize_body(&mut f.statements, self.0);
+            }
             if let StmtKind::Declare(declaration) = &mut stmt.kind
                 && let Some(ty) = &mut declaration.annotation
             {

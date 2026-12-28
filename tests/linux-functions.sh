@@ -1,5 +1,11 @@
 # Sourced by smoke.sh after building the compiler and runtime.
 
+# Nested calls use the caller's latest bindings, not same-named parameters.
+build "$fixtures/m6/nested.xbn"
+"$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
+test ! -s "$workdir/stderr"
+printf '%s\n' '200 999' '300 888' '1 2 2' '2 1' 'generic 7' 'nested' 'finally' '41 ok' 'owned' '1' | cmp - "$workdir/stdout"
+
 build "$fixtures/m6/modules/functions.xbn"
 "$workdir/program" > "$workdir/stdout" 2> "$workdir/stderr"
 test ! -s "$workdir/stderr"

@@ -2085,6 +2085,26 @@ endfunc
     }
 
     #[test]
+    fn nested_call_lowers_like_a_direct_call_with_trailing_value_parameters() {
+        let src = "struct S\nv: int\nendstruct\nfunc outer(s: S) -> int\n\
+                   func plus(x: int) -> int\nreturn x + s.v\nendfunc\nreturn plus(1)\nendfunc\n\
+                   func main()\nprint(outer(S(7)))\nendfunc";
+        let hir = analyze(&parse(src).unwrap()).unwrap();
+        let helper = hir.functions.iter().position(|f| f.parameter_count == 2).unwrap();
+        let mir = lower(&hir);
+        let caller = mir.functions.iter().find(|f| f.blocks.iter().any(|b| matches!(
+            &b.terminator, Some(Terminator::Call {target: CallTarget::Direct(id), args, ..})
+                if id.0 == helper && args.len() == 2
+        ))).expect("explicit integer, then captured record");
+        let calls = || caller.blocks.iter().filter_map(|b| match &b.terminator {
+            Some(Terminator::Call { target, .. }) => Some(*target),
+            _ => None,
+        });
+        assert_eq!(calls().filter(|op| *op == CallTarget::Runtime(Operation::CopyStruct)).count(), 1);
+        assert!(!calls().any(|op| matches!(op, CallTarget::Indirect(_))));
+    }
+
+    #[test]
     fn method_receiver_is_pinned_but_never_copied() {
         // The identical explicit operand of an ordinary direct call still needs a value copy.
         let src = "struct S\nv: int\nfunc read() -> int\nreturn self.v\nendfunc\nendstruct\n\

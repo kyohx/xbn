@@ -1477,3 +1477,54 @@ fn typed_json_rejects_private_fields_even_without_values_to_visit() {
         }
     }
 }
+
+#[test]
+fn nested_declarations_are_lexical_and_not_first_class() {
+    let wrap = |body: &str| format!("import test\nfunc main()\n{body}\nendfunc");
+    let f = "func helper()\nendfunc";
+    for (src, message) in [
+        (wrap(&format!("helper()\n{f}")),"helper"),
+        (format!("func holder()\n{f}\nendfunc\nfunc main()\nhelper()\nendfunc"),"helper"),
+        (wrap(&format!("{f}\nlet h = helper")), "関数値"),
+        (wrap(&format!("{f}\ntest.assert_throws[ValueError](helper)")), "関数値"),
+        (format!("func get() -> func()\n{f}\nreturn helper\nendfunc\nfunc main()\nendfunc"), "関数値"),
+        (wrap("let x = 1\nfunc f()\nx += 1\nendfunc"),"読み取り専用"),
+        ("func f(x: int)\nfunc g()\nx = 0\nendfunc\nendfunc\nfunc main()\nendfunc".into(),"読み取り専用"),
+        ("struct Box\nx: int\nendstruct\nfunc main()\nlet b = Box(1)\nfunc f()\nb.x = 0\nendfunc\nendfunc".into(),"代入できません"),
+        (wrap("func identity[T](x: T) -> T\nreturn x\nendfunc"),"独自の型パラメータ"),
+        (wrap(&format!("let helper = 1\n{f}")),"重複"),
+        (wrap(&format!("{f}\n{f}")),"重複"),
+        ("struct A\nx: int\ninit()\nself.x = 1\nfunc g() -> int\nreturn self.x\nendfunc\nendinit\nendstruct\nfunc main()\nendfunc".into(),"初期化中"),
+    ] {
+        let error=check(&src).unwrap_err();
+        assert!(error.message.contains(message),"{src}: {error:?}");
+        assert!(error.span.end>error.span.start,"{src}: {error:?}");
+    }
+    for src in [
+        wrap("if true then\nfunc helper()\nendfunc\nendif"),
+        wrap("pub func helper()\nendfunc"),
+    ] {
+        assert!(xb_syntax::parse(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn nested_parameter_abi_contains_only_captures_and_forwards_by_identity() {
+    let src = "func main()\nlet fee=10\nlet untouched=[7]\nfunc read_fee() -> int\nreturn fee\nendfunc\nfunc relay(fee:int) -> int\nreturn read_fee() + fee\nendfunc\nprint(relay(999))\nendfunc";
+    let program = check(src).unwrap();
+    let f = &program.functions;
+    assert_eq!(
+        f.iter().map(|f| f.parameter_count).collect::<Vec<_>>(),
+        [0, 1, 2, 0]
+    );
+    assert!(f[1].managed_parameters.is_empty());
+    assert!(f[2].managed_parameters.is_empty());
+    assert!(
+        matches!(&f[2].statements[..],[HirStmt::Return(Some(HirExpr{kind:HirExprKind::Binary(_,left,_),..}))] if matches!(&left.kind,HirExprKind::Call{callee:Callee::Direct(FunctionId(1)),args} if matches!(&args[..],[HirExpr{kind:HirExprKind::Local(LocalId(1)),..}])))
+    );
+    let formatted = xb_syntax::format_source(
+        "func main()\nfunc plus(x:int) -> int\nreturn x+1\nendfunc\nprint(plus(2))\nendfunc\n",
+    )
+    .unwrap();
+    assert!(formatted.contains("    func plus(x: int) -> int\n        return x + 1\n    endfunc"));
+}
