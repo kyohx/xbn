@@ -128,14 +128,17 @@ impl Clone for Handle {
     }
 }
 
+fn before_release(rc: &Rc<Allocation>) {
+    rc.changed();
+    // The trial holds one protection share, not a language-level owner.
+    if rc.tracked && Rc::strong_count(rc) > 1 + usize::from(rc.trial.get().is_some()) {
+        gc::candidate(rc);
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
-        let rc = &self.0;
-        rc.changed();
-        // The trial holds one protection share, not a language-level owner.
-        if rc.tracked && Rc::strong_count(rc) > 1 + usize::from(rc.trial.get().is_some()) {
-            gc::candidate(rc);
-        }
+        before_release(&self.0);
         // Rust drops the Rc field after this hook and releases exactly one share.
     }
 }
@@ -164,7 +167,14 @@ pub(super) unsafe fn retain(word: Word) {
 /// # Safety
 /// Same owned-word contract as from_owned_word: consumes one share, if nonzero.
 pub(super) unsafe fn release(word: Word) {
-    drop(unsafe { Handle::from_owned_word(word) });
+    if word != 0 {
+        let rc = unsafe { observe(word) };
+        before_release(&rc);
+        // Keep the hot ABI path direct. Materializing a Handle here adds a
+        // drop-glue call even when another strong owner keeps the object alive.
+        // SAFETY: the caller transferred one share and observation has ended.
+        unsafe { Rc::decrement_strong_count(word as Raw) };
+    }
 }
 
 #[cfg(feature = "track-allocations")]
