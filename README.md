@@ -90,6 +90,7 @@ endfunc
 #### 設計書
 - [処理系実装設計書 v0.1](docs/XBN-DESIGN-0-1.md)
 - [v0.2 の設計案](docs/XBN-DESIGN-0-2.md)
+- [v0.3 の設計案](docs/XBN-DESIGN-0-3.md)
 
 #### その他
 - [XBNでつまずきやすい点](docs/XBN-PITFALLS.md)
