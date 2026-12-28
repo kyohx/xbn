@@ -1,0 +1,122 @@
+struct Order
+    fee: int
+    items: int[]
+
+    func advance() -> int
+        self.fee += 1
+        return self.fee
+    endfunc
+endstruct
+
+func relay_case()
+    let fee = 100
+    func read_fee() -> int
+        return fee
+    endfunc
+    func relay(fee: int) -> int
+        print(read_fee(), fee)
+        return fee
+    endfunc
+    fee = 200
+    relay(999)
+    fee = 300
+    relay(888)
+endfunc
+
+func capture_order()
+    let order = Order(0, [0])
+    func read(first: int, second: int)
+        print(first, second, order.fee)
+        order.items[0] += 1
+        let copy = order
+        copy.fee = 99
+    endfunc
+    read(order.advance(), order.advance())
+    print(order.fee, order.items[0])
+endfunc
+
+func local_generic[T](original: T) -> T
+    func echo() -> T
+        return original
+    endfunc
+    return echo()
+endfunc
+
+func nested_chain(seed: int) -> int
+    func walk(depth: int) -> int
+        func again(remaining: int) -> int
+            if remaining == 0 then
+                return seed
+            endif
+            return walk(remaining - 1)
+        endfunc
+        return again(depth)
+    endfunc
+    return walk(4)
+endfunc
+
+func propagation()
+    let message = "nested"
+    func fail()
+        throw ValueError(message)
+    endfunc
+    func relay()
+        fail()
+    endfunc
+    try
+        relay()
+    catch e: ValueError
+        print(message)
+    finally
+        print("finally")
+    endtry
+endfunc
+
+func defaults()
+    let offset = 10
+    func add(value: int, extra: int = offset) -> int
+        return value + extra + offset
+    endfunc
+    func add(value: str) -> str
+        return value
+    endfunc
+    offset = 20
+    print(add(value=1), add(value="ok"))
+endfunc
+
+func make_stream(seed: str) -> stream[str]
+    let items = [seed]
+    func read() -> stream[str]
+        yield items[0]
+    endfunc
+    return read()
+endfunc
+
+func fail_argument(trace: int[]) -> int
+    trace[0] += 1
+    throw ValueError("argument")
+endfunc
+
+func argument_exception()
+    let trace = [0]
+    func body(a: int, b: int)
+        trace[0] = 99
+    endfunc
+    try
+        body(fail_argument(trace), fail_argument(trace))
+    catch e: ValueError
+        print(trace[0])
+    endtry
+endfunc
+
+func main()
+    relay_case()
+    capture_order()
+    print(local_generic("generic"), nested_chain(7))
+    propagation()
+    defaults()
+    for text in make_stream("owned")
+        print(text)
+    next
+    argument_exception()
+endfunc

@@ -456,6 +456,22 @@ impl walk::VisitMut for BodyResolver<'_, '_, '_> {
     type Error = Diagnostic;
 
     fn statement(&mut self, stmt: &mut Stmt) -> Result<(), Diagnostic> {
+        if let StmtKind::NestedFunction(f) = &mut stmt.kind {
+            if let Some(p) = f.type_params.first() {
+                return Err(Diagnostic::new(p.span,"関数内関数に独自の型パラメータは宣言できません。外側の関数の型パラメータは使えます".into()));
+            }
+            for p in &mut f.params {
+                self.resolver
+                    .ty(self.module, &mut p.ty, self.scope, &mut Vec::new())?;
+            }
+            if let Some(ty) = &mut f.result {
+                self.resolver
+                    .ty(self.module, ty, self.scope, &mut Vec::new())?;
+            }
+            return self
+                .resolver
+                .body(self.module, &mut f.statements, self.scope);
+        }
         if let StmtKind::Declare(decl) = &mut stmt.kind {
             self.resolver.declaration(self.module, decl, self.scope)?;
         }

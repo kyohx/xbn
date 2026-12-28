@@ -1477,3 +1477,117 @@ fn typed_json_rejects_private_fields_even_without_values_to_visit() {
         }
     }
 }
+
+#[test]
+fn nested_declarations_are_lexical_and_not_first_class() {
+    let wrap = |body: &str| format!("import test\nfunc main()\n{body}\nendfunc");
+    let f = "func helper()\nendfunc";
+    for (src, message) in [
+        (wrap(&format!("helper()\n{f}")),"helper"),
+        (format!("func holder()\n{f}\nendfunc\nfunc main()\nhelper()\nendfunc"),"helper"),
+        (wrap(&format!("{f}\nlet h = helper")), "関数値"),
+        (wrap(&format!("{f}\ntest.assert_throws[ValueError](helper)")), "関数値"),
+        (format!("func get() -> func()\n{f}\nreturn helper\nendfunc\nfunc main()\nendfunc"), "関数値"),
+        (wrap("let x = 1\nfunc f()\nx += 1\nendfunc"),"読み取り専用"),
+        ("func f(x: int)\nfunc g()\nx = 0\nendfunc\nendfunc\nfunc main()\nendfunc".into(),"読み取り専用"),
+        ("struct Box\nx: int\nendstruct\nfunc main()\nlet b = Box(1)\nfunc f()\nb.x = 0\nendfunc\nendfunc".into(),"代入できません"),
+        (wrap("func identity[T](x: T) -> T\nreturn x\nendfunc"),"独自の型パラメータ"),
+        (wrap(&format!("let helper = 1\n{f}")),"重複"),
+        (wrap(&format!("{f}\n{f}")),"重複"),
+        ("struct A\nx: int\ninit()\nself.x = 1\nfunc g() -> int\nreturn self.x\nendfunc\nendinit\nendstruct\nfunc main()\nendfunc".into(),"初期化中"),
+    ] {
+        let error=check(&src).unwrap_err();
+        assert!(error.message.contains(message),"{src}: {error:?}");
+        assert!(error.span.end>error.span.start,"{src}: {error:?}");
+    }
+    for src in [
+        wrap("if true then\nfunc helper()\nendfunc\nendif"),
+        wrap("pub func helper()\nendfunc"),
+    ] {
+        assert!(xb_syntax::parse(&src).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn nested_parameter_abi_contains_only_captures_and_forwards_by_identity() {
+    let src = "func main()\nlet fee=10\nlet untouched=[7]\nfunc read_fee() -> int\nreturn fee\nendfunc\nfunc relay(fee:int) -> int\nreturn read_fee() + fee\nendfunc\nprint(relay(999))\nendfunc";
+    let program = check(src).unwrap();
+    let f = &program.functions;
+    assert_eq!(
+        f.iter().map(|f| f.parameter_count).collect::<Vec<_>>(),
+        [0, 1, 2, 0]
+    );
+    assert!(f[1].managed_parameters.is_empty());
+    assert!(f[2].managed_parameters.is_empty());
+    assert!(
+        matches!(&f[2].statements[..],[HirStmt::Return(Some(HirExpr{kind:HirExprKind::Binary(_,left,_),..}))] if matches!(&left.kind,HirExprKind::Call{callee:Callee::Direct(FunctionId(1)),args} if matches!(&args[..],[HirExpr{kind:HirExprKind::Local(LocalId(1)),..}])))
+    );
+    let formatted = xb_syntax::format_source(
+        "func main()\nfunc plus(x:int) -> int\nreturn x+1\nendfunc\nprint(plus(2))\nendfunc\n",
+    )
+    .unwrap();
+    assert!(formatted.contains("    func plus(x: int) -> int\n        return x + 1\n    endfunc"));
+}
+
+#[test]
+fn nested_explicit_type_arguments_are_not_value_reads() {
+    let src = r#"struct Box
+n:int
+endstruct
+func ident[T](v:T)->T
+return v
+endfunc
+func mk()->Box
+return Box(7)
+endfunc
+func main()
+func Box()->int
+return 2
+endfunc
+let b=ident[Box](mk())
+print(b.n)
+endfunc"#;
+    check(src).unwrap();
+    // The same spelling in array indexing really is a value expression.
+    let indexed = src.replace("let b=ident[Box](mk())\nprint(b.n)", "let callbacks: (func()->Box)[]=[mk]\nlet b=callbacks[Box]()\nprint(b.n)");
+    assert!(check(&indexed).unwrap_err().message.contains("関数値"));
+}
+
+#[test]
+fn generic_contract_proof_uses_lexical_result_types_without_guessing_an_overload() {
+    let src = r#"struct Gate implements ContextManager[int], Closeable
+n:int
+func enter()->int
+return self.n
+endfunc
+func exit()
+endfunc
+func close()
+endfunc
+func is_closed()->bool
+return false
+endfunc
+endstruct
+func closed[T:Closeable](v:T)->bool
+return is_closed(v)
+endfunc
+func outer[T](v:T)
+func make(x:int)->Gate
+return Gate(x)
+endfunc
+func make(x:str)->Gate
+return Gate(7)
+endfunc
+with result=make(7)
+print(result)
+endwith
+print(closed(make(v)))
+endfunc
+func main()
+outer(1)
+outer("test")
+endfunc"#;
+    check(src).unwrap();
+    let invalid = src.replace("make(x:str)->Gate\nreturn Gate(7)", "make(x:str)->int\nreturn 7");
+    assert!(check(&invalid).unwrap_err().message.contains("保証できません"));
+}

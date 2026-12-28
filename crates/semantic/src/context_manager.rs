@@ -53,6 +53,9 @@ pub(super) fn contains_with(body: &[Stmt]) -> bool {
     impl<'a> walk::Visit<'a> for Find {
         type Break = ();
         fn statement(&mut self, stmt: &'a Stmt) -> ControlFlow<()> {
+            if let StmtKind::NestedFunction(f) = &stmt.kind {
+                return walk::statements(self, &f.statements);
+            }
             if matches!(stmt.kind, StmtKind::With { .. }) {
                 ControlFlow::Break(())
             } else {

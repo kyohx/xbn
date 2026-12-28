@@ -19,6 +19,8 @@ pub use xb_abi::{
     VALUE_ERROR, ZERO_DIVISION,
 };
 mod methods;
+mod nested;
+mod nested_captures;
 mod project;
 mod standard;
 mod testing;
@@ -243,6 +245,7 @@ impl Binding {
 
 struct Analyzer<'world, 'source> {
     world: &'world World<'source>,
+    nested: Option<Box<nested::Scope>>,
     module: ModuleId,
     scopes: Vec<HashMap<String, Binding>>,
     local_count: u32,
@@ -268,6 +271,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
     fn new(world: &'world World<'source>, module: ModuleId, result: Type) -> Self {
         Self {
             world,
+            nested: None,
             module,
             result,
             receiver: None,
@@ -357,6 +361,10 @@ impl<'world, 'source> Analyzer<'world, 'source> {
 
     fn statement(&mut self, stmt: &Stmt) -> Result<Option<HirStmt>, Diagnostic> {
         let statement = match &stmt.kind {
+            StmtKind::NestedFunction(f) => {
+                self.declare_nested(f)?;
+                return Ok(None);
+            }
             StmtKind::Declare(declaration) => {
                 let value = self.initializer(declaration)?;
                 if declaration.constant {
@@ -865,6 +873,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 "メソッド内で `self` を再宣言できません".into(),
             ));
         }
+        if let Some(scope) = &mut self.nested {
+            scope.bindings.insert(name.span.start, binding.clone());
+        }
         match self.scopes.last_mut().unwrap().entry(name.text.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(binding);
@@ -1322,6 +1333,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         span: Span,
         expected: Option<&Type>,
     ) -> Result<HirExpr, Diagnostic> {
+        if let Some(result) = self.nested_call(target, actual, span)? {
+            return Ok(result);
+        }
         let args = actual.values.as_slice();
         let (base, explicit) = match &target.kind {
             ExprKind::Index {

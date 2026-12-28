@@ -1,0 +1,17 @@
+' 商品の価格に、確定した送料を加える。
+func total(price: int) -> int
+    let fee = 100
+
+    ' この注文の価格と、呼び出した時点の送料を使う。
+    func with_fee() -> int
+        return price + fee
+    endfunc
+
+    fee = 200
+    return with_fee()
+endfunc
+
+' 送料込みの合計を表示する。
+func main()
+    print(total(1000))
+endfunc

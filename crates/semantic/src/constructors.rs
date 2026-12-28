@@ -38,6 +38,7 @@ pub(super) fn declaration(
     // Field names shadow module declarations, including before initialization.
     // Constructor parameters are deliberately absent from this scope.
     let mut body = Analyzer::new(world, module, Type::Void);
+    body.prepare_nested(ctor, true)?;
     body.applied = signature.applied;
     body.type_arguments = signature.type_arguments;
     body.member_owner = Some((owner.module, owner.item));
