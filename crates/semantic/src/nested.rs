@@ -360,22 +360,16 @@ impl Analyzer<'_, '_> {
         );
     }
 
-    pub(super) fn nested_proof_candidates(
-        &self,
-        target: &Expr,
+    pub(super) fn nested_proof_candidates<'b>(
+        &'b self,
+        keys: &'b [Key],
         arity: usize,
-    ) -> Option<impl Iterator<Item = (&[xb_syntax::Parameter], &Type)>> {
-        let ExprKind::Name(name) = &target.kind else {
-            return None;
-        };
-        let scope = self.nested.as_ref()?;
-        let keys = scope.plan.calls.get(&name.span.start)?;
-        Some(
-            keys.iter()
-                .filter_map(|key| scope.functions.get(key))
-                .filter(move |f| (f.required..=f.params.len()).contains(&arity))
-                .map(|f| (f.params.as_slice(), &f.result)),
-        )
+    ) -> impl Iterator<Item = (&'b [xb_syntax::Parameter], &'b Type)> {
+        let scope = self.nested.as_ref().unwrap();
+        keys.iter()
+            .filter_map(|key| scope.functions.get(key))
+            .filter(move |f| (f.required..=f.params.len()).contains(&arity))
+            .map(|f| (f.params.as_slice(), &f.result))
     }
 
     pub(super) fn declare_nested(&mut self, f: &Function) -> Result<(), Diagnostic> {
@@ -583,28 +577,12 @@ impl Analyzer<'_, '_> {
     }
     pub(super) fn nested_call(
         &self,
-        target: &Expr,
+        name: &Name,
+        keys: &[Key],
         actual: &CallArguments,
         span: Span,
-    ) -> Result<Option<HirExpr>, Diagnostic> {
-        let Some(scope) = &self.nested else {
-            return Ok(None);
-        };
-        if let ExprKind::Index { target: base, .. } = &target.kind
-            && let ExprKind::Name(n) = &base.kind
-            && scope.plan.calls.contains_key(&n.span.start)
-        {
-            return Err(Diagnostic::new(
-                target.span,
-                "関数内関数には型引数を指定できません".into(),
-            ));
-        }
-        let ExprKind::Name(name) = &target.kind else {
-            return Ok(None);
-        };
-        let Some(keys) = scope.plan.calls.get(&name.span.start) else {
-            return Ok(None);
-        };
+    ) -> Result<HirExpr, Diagnostic> {
+        let scope = self.nested.as_ref().unwrap();
         let n = actual.values.len();
         let all = keys
             .iter()
@@ -652,12 +630,12 @@ impl Analyzer<'_, '_> {
         for k in &f.captures {
             args.push(expr(&scope.bindings[k], span));
         }
-        Ok(Some(project::direct_call(
+        Ok(project::direct_call(
             f.entry(n),
             args,
             f.result.clone(),
             span,
-        )))
+        ))
     }
 }
 fn expr(b: &Binding, span: Span) -> HirExpr {

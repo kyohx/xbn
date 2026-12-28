@@ -1591,3 +1591,39 @@ endfunc"#;
     let invalid = src.replace("make(x:str)->Gate\nreturn Gate(7)", "make(x:str)->int\nreturn 7");
     assert!(check(&invalid).unwrap_err().message.contains("保証できません"));
 }
+
+#[test]
+fn indexed_callbacks_shadow_generic_declarations_without_becoming_type_applications() {
+    let src = r#"func pick[T](value:T)->T
+return value
+endfunc
+func plus(n:int)->int
+return n+1
+endfunc
+func main()
+let first=pick[int](value=7)
+let pick: (func(int)->int)[]=[plus]
+let slot=0
+print(pick[slot](first))
+endfunc"#;
+    check(src).unwrap();
+    for (valid, invalid, message, location) in [
+        (
+            "pick[int](value=7)",
+            "pick[1+2](value=7)",
+            "角括弧には型引数が必要です",
+            "pick[1+2](value=7)",
+        ),
+        (
+            "pick[slot](first)",
+            "pick[slot](n=first)",
+            "関数値を呼び出すときは引数名を指定できません",
+            "n",
+        ),
+    ] {
+        let bad = src.replace(valid, invalid);
+        let e = check(&bad).unwrap_err();
+        assert_eq!(e.message, message);
+        assert_eq!(&bad[e.span.start..e.span.end], location);
+    }
+}
