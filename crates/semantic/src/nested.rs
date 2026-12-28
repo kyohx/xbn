@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     rc::Rc,
 };
-use xb_syntax::{Function, InterpolationPart};
+use xb_syntax::Function;
 
 type Key = usize;
 #[derive(Clone)]
@@ -97,47 +97,9 @@ impl Plan {
                     self.expr(generic, owner, names, e);
                 }
             }
-            ExprKind::Index {
-                target, indices, ..
-            } => {
-                self.expr(generic, owner, names, target);
-                for e in indices {
-                    self.expr(generic, owner, names, e);
-                }
-            }
-            ExprKind::Unary(_, e) | ExprKind::Member { target: e, .. } => {
-                self.expr(generic, owner, names, e)
-            }
-            ExprKind::Binary(_, a, b) => {
-                self.expr(generic, owner, names, a);
-                self.expr(generic, owner, names, b);
-            }
-            ExprKind::Interpolated(parts) => {
-                for p in parts {
-                    if let InterpolationPart::Value { expr, .. } = p {
-                        self.expr(generic, owner, names, expr);
-                    }
-                }
-            }
-            ExprKind::Array(v) => {
-                for e in v {
-                    self.expr(generic, owner, names, e);
-                }
-            }
-            ExprKind::Braces(v) => {
-                for (a, b) in v {
-                    self.expr(generic, owner, names, a);
-                    if let Some(b) = b {
-                        self.expr(generic, owner, names, b);
-                    }
-                }
-            }
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Null
-            | ExprKind::String(_)
-            | ExprKind::Bytes(_) => (),
+            _ => e
+                .kind
+                .for_each_child(|child| self.expr(generic, owner, names, child)),
         }
     }
     fn body(

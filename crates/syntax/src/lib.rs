@@ -1,5 +1,6 @@
 pub use xb_abi::ExceptionKind;
 
+mod expr_children;
 mod formatter;
 mod lexer;
 pub mod limits;
