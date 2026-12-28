@@ -435,10 +435,7 @@ pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic
             ));
         }
         ExprKind::Call { target, args } => {
-            scan(target)?;
-            for v in &args.values {
-                scan(v)?;
-            }
+            e.kind.try_for_each_child(scan)?;
             if let Some((q, n, explicit)) = named_target(a, target)? {
                 // A bound can occur inside any explicit argument, including an
                 // unbounded slot or a stdlib call. Do not resolve unrelated
@@ -482,48 +479,15 @@ pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic
                 }
             }
         }
-        ExprKind::Index {
-            target, indices, ..
-        } => {
-            scan(target)?;
-            for v in indices {
-                scan(v)?;
-            }
-        }
-        ExprKind::Member { target, .. } | ExprKind::Unary(_, target) => scan(target)?,
-        ExprKind::Binary(op, x, y) => {
+        ExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), x, y) => {
             scan(x)?;
-            if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                let (yes, no) = a.condition_facts(x)?;
-                let old = a.facts.replace(if *op == BinaryOp::And { yes } else { no });
-                let result = scan(y);
-                a.facts.replace(old);
-                result?;
-            } else {
-                scan(y)?;
-            }
+            let (yes, no) = a.condition_facts(x)?;
+            let old = a.facts.replace(if *op == BinaryOp::And { yes } else { no });
+            let result = scan(y);
+            a.facts.replace(old);
+            result?;
         }
-        ExprKind::Array(es) => {
-            for x in es {
-                scan(x)?;
-            }
-        }
-        ExprKind::Braces(es) => {
-            for (k, v) in es {
-                scan(k)?;
-                if let Some(v) = v {
-                    scan(v)?;
-                }
-            }
-        }
-        ExprKind::Interpolated(ps) => {
-            for p in ps {
-                if let InterpolationPart::Value { expr, .. } = p {
-                    scan(expr)?;
-                }
-            }
-        }
-        _ => {}
+        _ => e.kind.try_for_each_child(scan)?,
     }
     Ok(())
 }

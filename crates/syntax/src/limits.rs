@@ -1,5 +1,5 @@
 //! Source limits shared by every syntax entry point.
-use crate::{Diagnostic, ExprKind, InterpolationPart, Span, Type};
+use crate::{Diagnostic, ExprKind, Span, Type};
 
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;
 pub const MAX_IDENTIFIER_CHARS: usize = 255;
@@ -62,55 +62,19 @@ fn check<'a>(root: Node<'a>, depth: usize, span: Span) -> Result<(), Diagnostic>
         if depth > MAX_AST_DEPTH {
             return Err(Limit::AstDepth.diagnostic(span));
         }
-        let mut expr = |value: &'a crate::Expr| pending.push((Node::Expr(&value.kind), depth + 1));
         match node {
-            Node::Expr(kind) => match kind {
-                ExprKind::Unary(_, value) | ExprKind::Member { target: value, .. } => expr(value),
-                ExprKind::Binary(_, left, right) => {
-                    expr(left);
-                    expr(right);
-                }
-                ExprKind::Array(values) => {
-                    for value in values {
-                        expr(value);
-                    }
-                }
-                ExprKind::Braces(values) => {
-                    for (key, value) in values {
-                        expr(key);
-                        if let Some(value) = value {
-                            expr(value);
-                        }
-                    }
-                }
-                ExprKind::Call { target, args } => {
-                    expr(target);
-                    for value in &args.values {
-                        expr(value);
-                    }
-                }
-                ExprKind::Index {
-                    target,
-                    indices,
-                    type_args,
-                } => {
-                    expr(target);
-                    for value in indices {
-                        expr(value);
-                    }
-                    for ty in type_args.iter().flatten() {
+            Node::Expr(kind) => {
+                kind.for_each_child(|child| pending.push((Node::Expr(&child.kind), depth + 1)));
+                if let ExprKind::Index {
+                    type_args: Some(types),
+                    ..
+                } = kind
+                {
+                    for ty in types {
                         pending.push((Node::Type(ty), depth + 1));
                     }
                 }
-                ExprKind::Interpolated(parts) => {
-                    for part in parts {
-                        if let InterpolationPart::Value { expr: value, .. } = part {
-                            expr(value);
-                        }
-                    }
-                }
-                _ => {}
-            },
+            }
             Node::Type(ty) => match ty {
                 Type::Optional(ty) | Type::Array(ty, _) | Type::Set(ty) | Type::Stream(ty) => {
                     pending.push((Node::Type(ty), depth + 1))
@@ -154,6 +118,18 @@ mod tests {
             assert!(source.is_char_boundary(error.span.start));
             assert!(source.is_char_boundary(error.span.end));
         }
+    }
+
+    #[test]
+    fn index_type_arguments_contribute_to_depth_without_index_expressions() {
+        let p = parse("let result = f[func() -> int]\n").unwrap();
+        let crate::Item::Declaration(d) = &p.items[0] else {
+            panic!()
+        };
+        // Index -> function type -> int, but the only expression child is f.
+        check_expr(&d.value.kind, MAX_AST_DEPTH - 3, d.value.span).unwrap();
+        let error = check_expr(&d.value.kind, MAX_AST_DEPTH - 2, d.value.span).unwrap_err();
+        assert_eq!(error.limit, Some(Limit::AstDepth));
     }
 
     #[test]
