@@ -2,6 +2,7 @@ pub use xb_abi::numeric::Binary as NumericBinary;
 pub use xb_abi::storage::{ElementStorage, StorageKind, StreamStorage};
 
 mod argument_names;
+mod call_target;
 mod closeable;
 mod collections;
 mod conditional;
@@ -35,6 +36,7 @@ mod types;
 mod walk;
 mod with_resource;
 
+use call_target::{CallTarget, Check, Dispatch, NamedCall};
 use project::World;
 pub use project::{
     Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project, analyze_test_project,
@@ -1239,47 +1241,6 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         })
     }
 
-    fn is_generic_target(&self, target: &Expr) -> Result<bool, Diagnostic> {
-        let (qualifier, name) = match &target.kind {
-            ExprKind::Name(name) if self.resolve(name)?.is_none() => (None, name),
-            ExprKind::Member { target, name } => match &target.kind {
-                ExprKind::Name(module)
-                    if self.resolve(module)?.is_none()
-                        && self.world.is_import(self.module, module) =>
-                {
-                    (Some(module), name)
-                }
-                _ => return Ok(false),
-            },
-            _ => return Ok(false),
-        };
-        if qualifier.is_some_and(|module| {
-            self.world.standard_module(self.module, module) == Some(xb_abi::standard::Module::Json)
-        }) && matches!(name.text.as_str(), "decode" | "encode")
-        {
-            return Ok(true);
-        }
-        if qualifier.is_some_and(|module| {
-            self.world.standard_module(self.module, module) == Some(xb_abi::standard::Module::Test)
-        }) {
-            return Ok(matches!(
-                name.text.as_str(),
-                "assert" | "assert_equal" | "assert_throws"
-            ));
-        }
-        Ok(self
-            .world
-            .type_named(self.module, qualifier, name)
-            .is_some_and(|ty| matches!(ty, Type::Struct(id) if self.world.struct_arity(&id) != 0))
-            || self
-                .world
-                .candidates(self.module, qualifier, name)
-                .ok()
-                .is_some_and(|mut group| {
-                    group.any(|function| !function.ast.type_params.is_empty())
-                }))
-    }
-
     fn function_value(
         &self,
         qualifier: Option<&Name>,
@@ -1329,49 +1290,28 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         span: Span,
         expected: Option<&Type>,
     ) -> Result<HirExpr, Diagnostic> {
-        if let Some(result) = self.nested_call(target, actual, span)? {
-            return Ok(result);
+        let head = self.call_target(target)?;
+        if let CallTarget::Nested {
+            name,
+            keys,
+            indexed,
+        } = head
+        {
+            if indexed {
+                return Err(Diagnostic::new(
+                    target.span,
+                    "関数内関数には型引数を指定できません".into(),
+                ));
+            }
+            return self.nested_call(name, keys, actual, span);
         }
         let args = actual.values.as_slice();
-        let (base, explicit) = match &target.kind {
-            ExprKind::Index {
-                target, type_args, ..
-            } if self.is_generic_target(target)? => {
-                let args = type_args
-                    .as_ref()
-                    .ok_or_else(|| Diagnostic::new(span, "角括弧には型引数が必要です".into()))?;
-                let args = args
-                    .iter()
-                    .map(|ty| {
-                        self.world
-                            .type_argument(self.module, ty, &self.type_arguments, span)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                (target.as_ref(), Some(args))
-            }
-            _ => (target, None),
-        };
-        let named = match &base.kind {
-            ExprKind::Name(name) if self.resolve(name)?.is_none() => Some((None, name)),
-            ExprKind::Member { target, name } => {
-                if let ExprKind::Name(module) = &target.kind
-                    && self.resolve(module)?.is_none()
-                    && self.world.is_import(self.module, module)
-                {
-                    Some((Some(module), name))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        let (callee, args, ty) = if let Some((module, name)) = named {
-            if let Some(module) = module
-                && let Some(standard) = self.world.standard_module(self.module, module)
-            {
-                if standard == xb_abi::standard::Module::Json
-                    && matches!(name.text.as_str(), "decode" | "encode")
-                {
+        let (callee, args, ty) = if let CallTarget::Named(named) = head {
+            let NamedCall { module, name, .. } = named;
+            let explicit = named.type_args.resolve(self, span)?;
+            let dispatch = named.dispatch(self, Check::Concrete);
+            if let Dispatch::Standard(standard) = dispatch {
+                if named.is_json_codec(standard) {
                     argument_names::check(
                         actual,
                         &[if name.text == "decode" {
@@ -1397,9 +1337,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 return self.standard_call(standard, name, actual, span);
             }
-            if module.is_none()
-                && let Some(kind) = ExceptionKind::named(&name.text)
-            {
+            if let Dispatch::Exception(kind) = dispatch {
                 let [message] = args else {
                     return Err(Diagnostic::new(
                         span,
@@ -1415,7 +1353,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     span,
                 ));
             }
-            if self.world.contract_named(self.module, module, name) {
+            if matches!(dispatch, Dispatch::Contract) {
                 return Err(Diagnostic::new(
                     name.span,
                     format!(
@@ -1424,7 +1362,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ),
                 ));
             }
-            if let Some(Type::Struct(id)) = self.world.type_named(self.module, module, name) {
+            if let Dispatch::Record(id) = dispatch {
                 let id = self.world.bind_struct_arguments(id, name, explicit)?;
                 if let Some(ctor) = self.world.explicit_constructor(&id) {
                     let params = &ctor.ast.params;
@@ -1552,7 +1490,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     span,
                 ));
             }
-            if module.is_none() && !self.world.has_function(self.module, name) {
+            if matches!(dispatch, Dispatch::BuiltinFallback) {
                 if !actual.names.is_empty()
                     && let Some((formals, rest)) = argument_names::builtin(&name.text)
                 {

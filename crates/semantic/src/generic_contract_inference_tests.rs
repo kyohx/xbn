@@ -529,3 +529,40 @@ fn typed_json_results_and_abi_overloads_keep_their_distinct_inference_rules() {
         assert!(check(expr, result, arg).is_err(), "{expr}");
     }
 }
+
+#[test]
+fn module_and_shadowing_receiver_supply_different_contract_evidence() {
+    use crate::{Module, ModuleId, analyze_project};
+    let util = xb_syntax::parse("pub func make[T](value:T)->int\nreturn 1\nendfunc").unwrap();
+    let check = |shadow: &str, term: &str, result: &str| {
+        let source = format!(
+            "import .util\ninterface Mark[T]\nendinterface\nstruct Marker implements Mark[{result}]\nendstruct\n\
+            struct Maker\nfunc make(value:int)->str\nreturn str(value)\nendfunc\nendstruct\n\
+            func prove[T,M:Mark[T]](m:M,v:T)\nendfunc\nfunc wrap[V](v:V)\n{shadow}\nprove(Marker(), {term})\nendfunc\n\
+            func main()\nwrap(3)\nendfunc"
+        );
+        let program = xb_syntax::parse(&source).unwrap();
+        analyze_project(
+            &[
+                Module {
+                    program: &program,
+                    imports: [("util".into(), ModuleId(1))].into(),
+                },
+                Module {
+                    program: &util,
+                    imports: Default::default(),
+                },
+            ],
+            &[ModuleId(1), ModuleId(0)],
+        )
+        .map_err(|e| e.diagnostic)
+    };
+    for (shadow, term, right, wrong) in [
+        ("", "util.make[V](value=v)", "int", "str"),
+        ("let util=Maker()", "util.make(value=v)", "str", "int"),
+    ] {
+        check(shadow, term, right).unwrap_or_else(|e| panic!("{term}: {e:?}"));
+        let error = check(shadow, term, wrong).unwrap_err();
+        assert!(error.message.contains("Mark["), "{term}: {error:?}");
+    }
+}

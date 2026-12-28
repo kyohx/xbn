@@ -154,10 +154,9 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
                 scan_expr(a, x)?;
                 // Only a direct call to the built-in exit terminates the flow.
                 if let ExprKind::Call { target, .. } = &x.kind
-                    && let Some((Some(module), name, _)) = named_target(a, target)?
-                    && name.text == "exit"
-                    && a.world.standard_module(a.module, module)
-                        == Some(xb_abi::standard::Module::System)
+                    && let Some(named) = a.call_target(target)?.named()
+                    && named.name.text == "exit"
+                    && named.standard(a) == Some(xb_abi::standard::Module::System)
                 {
                     flow.push(HirStmt::Return(None));
                 }
@@ -436,7 +435,13 @@ pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic
         }
         ExprKind::Call { target, args } => {
             e.kind.try_for_each_child(scan)?;
-            if let Some((q, n, explicit)) = named_target(a, target)? {
+            if let Some(named) = a.call_target(target)?.named() {
+                let NamedCall {
+                    module: q,
+                    name: n,
+                    type_args,
+                } = named;
+                let explicit = type_args.written();
                 // A bound can occur inside any explicit argument, including an
                 // unbounded slot or a stdlib call. Do not resolve unrelated
                 // legacy template types before specialization.
@@ -445,14 +450,14 @@ pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic
                         check_nested_bounds(a, ty, e.span)?;
                     }
                 }
-                if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
+                if let Some(id) = named.record(a) {
                     if a.world.contracts.bounds.contains_key(&(id.module, id.item))
                         && let Some(types) = explicit
                     {
                         a.world.bind_struct_arguments(
                             id,
                             n,
-                            Some(resolve_args(a, types, e.span)?),
+                            Some(a.resolve_call_types(types, e.span)?),
                         )?;
                     }
                 } else if let Ok(group) = a.world.candidates(a.module, q, n) {
@@ -490,44 +495,6 @@ pub(super) fn scan_expr(a: &Analyzer<'_, '_>, e: &Expr) -> Result<(), Diagnostic
         _ => e.kind.try_for_each_child(scan)?,
     }
     Ok(())
-}
-
-type NamedTarget<'s> = (Option<&'s Name>, &'s Name, Option<&'s [Type]>);
-
-fn named_target<'s>(
-    a: &Analyzer<'_, '_>,
-    e: &'s Expr,
-) -> Result<Option<NamedTarget<'s>>, Diagnostic> {
-    let (target, explicit) = match &e.kind {
-        ExprKind::Index {
-            target, type_args, ..
-        } if a.is_generic_target(target)? => (target.as_ref(), type_args.as_deref()),
-        _ => (e, None),
-    };
-    Ok(match &target.kind {
-        ExprKind::Name(n)
-            if a.nested
-                .as_ref()
-                .is_some_and(|s| s.plan.calls.contains_key(&n.span.start)) =>
-        {
-            None
-        }
-        ExprKind::Name(n) if a.resolve(n)?.is_none() => Some((None, n, explicit)),
-        ExprKind::Member { target, name } => match &target.kind {
-            ExprKind::Name(q) if a.resolve(q)?.is_none() && a.world.is_import(a.module, q) => {
-                Some((Some(q), name, explicit))
-            }
-            _ => None,
-        },
-        _ => None,
-    })
-}
-
-fn resolve_args(a: &Analyzer<'_, '_>, types: &[Type], span: Span) -> Result<Vec<Type>, Diagnostic> {
-    types
-        .iter()
-        .map(|t| a.world.type_argument(a.module, t, &a.type_arguments, span))
-        .collect()
 }
 
 fn check_nested_bounds(a: &Analyzer<'_, '_>, ty: &Type, span: Span) -> Result<(), Diagnostic> {
@@ -578,14 +545,12 @@ fn replay_known_operands(
     };
     let kind = match &e.kind {
         ExprKind::Call { target, args } => {
-            let named = named_target(a, target).ok()?;
-            let builtin_format = named.is_some_and(|(q, name, explicit)| {
-                q.is_none()
-                    && explicit.is_none()
-                    && name.text == "format"
-                    && !a.world.has_function(a.module, name)
-                    && a.world.type_named(a.module, None, name).is_none()
-                    && !a.world.contract_named(a.module, None, name)
+            let named = a.call_target(target).ok()?.named();
+            let builtin_format = named.is_some_and(|n| {
+                n.name.text == "format"
+                    && n.type_args.written().is_none()
+                    && matches!(n.dispatch(a, Check::Concrete), Dispatch::BuiltinFallback)
+                    && a.world.type_named(a.module, None, n.name).is_none()
             });
             let base = if named.is_some() {
                 target.clone()
@@ -848,30 +813,42 @@ fn call_result_evidence(
     span: Span,
     cache: &mut EvidenceCache,
 ) -> Option<Type> {
-    if let Some(candidates) = a.nested_proof_candidates(target, args.values.len()) {
+    let head = a.call_target(target).ok()?;
+    if let CallTarget::Nested {
+        keys,
+        indexed: false,
+        ..
+    } = head
+    {
+        let candidates = a.nested_proof_candidates(keys, args.values.len());
         return common_result(candidates.filter_map(|(params, result)| {
             parameter_types_may_match(a, params.iter().map(|p| p.ty.clone()), &args.values, cache)
                 .then(|| Some(result.clone()))
         }));
     }
-    if let Some((q, n, explicit)) = named_target(a, target).ok()? {
+    if let Some(named) = head.named() {
+        let NamedCall {
+            module: q,
+            name: n,
+            type_args,
+        } = named;
+        let explicit = type_args.written();
         let supplied = explicit
-            .map(|ts| resolve_args(a, ts, span))
+            .map(|ts| a.resolve_call_types(ts, span))
             .transpose()
             .ok()?;
-        if let Some(Type::Struct(id)) = a.world.type_named(a.module, q, n) {
+        let dispatch = named.dispatch(a, Check::Forward);
+        if let Dispatch::Record(id) = dispatch {
             return a
                 .world
                 .bind_struct_arguments(id, n, supplied)
                 .ok()
                 .map(Type::Struct);
         }
-        if let Some(module) = q.and_then(|q| a.world.standard_module(a.module, q)) {
+        if let Dispatch::Standard(module) = dispatch {
             // These two typed JSON functions are not ABI overloads. Their
             // result is fixed by the direction or by the explicit result type.
-            if module == xb_abi::standard::Module::Json
-                && matches!(n.text.as_str(), "decode" | "encode")
-            {
+            if named.is_json_codec(module) {
                 if args.values.len() != 1 || !deferred_operand(a, &args.values[0], cache) {
                     return None;
                 }
@@ -909,23 +886,16 @@ fn call_result_evidence(
                 possible.map(|entry| Some(standard::language_type(entry.result))),
             );
         }
-        // Follow the same dispatch order as the ordinary call checker. An
-        // exception constructor precedes ordinary names; other builtins must
-        // not shadow an ordinary function, local, or imported declaration.
-        if q.is_none()
-            && explicit.is_none()
-            && let Some(kind) = ExceptionKind::named(&n.text)
-        {
+        if let Dispatch::Exception(kind) = dispatch {
             argument_names::check(args, &["message"], None).ok()?;
             return (args.values.len() == 1 && deferred_operand(a, &args.values[0], cache))
                 .then_some(Type::Exception(kind));
         }
-        if a.world.contract_named(a.module, q, n) {
+        if matches!(dispatch, Dispatch::Contract) {
             return None;
         }
-        if q.is_none()
-            && explicit.is_none()
-            && !a.world.has_function(a.module, n)
+        if explicit.is_none()
+            && matches!(dispatch, Dispatch::BuiltinFallback)
             && let Some(result) = standard::fixed_builtin_result(&n.text, args.values.len())
             && args
                 .values
