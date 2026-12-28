@@ -19,7 +19,7 @@ fn resource_cycle(handle: Handle) -> Handle {
     let nodes = Handle::new(Object::Array(Array {
         elements: vec![],
         shape: vec![1],
-        managed_elements: 2,
+        element_storage: StorageKind::Record.element(),
     }));
     let node = Handle::new(Object::Record(vec![
         Value::Ref(handle),

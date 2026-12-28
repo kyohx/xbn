@@ -15,7 +15,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         let timeout = args.0.first().copied().unwrap_or(30.0f64.to_bits() as Word);
         let headers = match args.0.get(1) {
             // The signature supplies a live dictionary; retain it as for field assignment.
-            Some(&word) => unsafe { Value::copy_from(word, 1) },
+            Some(&word) => unsafe { Value::copy_from(word, StorageKind::Reference.element()) },
             None => managed(Object::Dict(Dict::strings(Vec::new()))),
         };
         return Ok(record(
@@ -160,7 +160,7 @@ fn into_record(response: http::Response<ureq::Body>) -> Result<Word, i32> {
                 managed(Object::Array(Array {
                     elements: values,
                     shape: vec![len],
-                    managed_elements: 1 | xb_abi::GC_LEAF_ELEMENT,
+                    element_storage: StorageKind::Reference.element().as_leaf(),
                 })),
             )
         })

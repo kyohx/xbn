@@ -16,15 +16,15 @@ struct Index {
 pub(super) struct Dict {
     entries: Vec<(Value, Value)>,
     index: Option<Box<Index>>,
-    key_ref: Word,
-    value_ref: Word,
+    key_storage: ElementStorage,
+    value_storage: ElementStorage,
 }
 
 #[derive(Clone)]
 pub(super) struct Set {
     pub(super) items: Vec<Value>,
     index: Option<Box<Index>>,
-    key_ref: Word,
+    key_storage: ElementStorage,
 }
 
 // Keys are either immediate words or immutable text. Borrow the caller's
@@ -36,25 +36,17 @@ enum Key<'a> {
 }
 
 // Only immediate words and text can be inserted as keys.
-unsafe fn own_key(word: Word, kind: Word) -> Value {
-    if kind == 0 {
+unsafe fn own_key(word: Word, kind: ElementStorage) -> Value {
+    if !kind.is_managed() {
         Value::Word(word)
     } else {
         Value::Ref(unsafe { Handle::acquire(word) }.expect("a key is nonnull"))
     }
 }
 
-fn key_element_kind(kind: Word) -> Word {
-    if kind == 0 {
-        0
-    } else {
-        kind | xb_abi::GC_LEAF_ELEMENT
-    }
-}
-
 impl<'a> Key<'a> {
-    unsafe fn from_arg(word: &'a Word, kind: Word) -> Self {
-        if kind == 0 {
+    unsafe fn from_arg(word: &'a Word, kind: ElementStorage) -> Self {
+        if !kind.is_managed() {
             Self::Word(*word)
         } else {
             Self::Text(unsafe { object_at(word) })
@@ -225,8 +217,8 @@ impl Dict {
         Self {
             entries,
             index,
-            key_ref: 1,
-            value_ref: 1 | xb_abi::GC_LEAF_ELEMENT,
+            key_storage: StorageKind::Reference.element(),
+            value_storage: StorageKind::Reference.element().as_leaf(),
         }
     }
 
@@ -249,12 +241,12 @@ impl Dict {
     }
 
     pub(super) fn has_managed_slots(&self) -> bool {
-        self.key_ref != 0 || self.value_ref != 0
+        self.key_storage.is_managed() || self.value_storage.is_managed()
     }
 
     pub(super) fn gc_candidate(&self) -> bool {
         // Managed keys are strings, so only the value can complete a cycle.
-        can_hold_cycle(self.value_ref)
+        self.value_storage.can_hold_cycle()
     }
 
     pub(super) fn gc_pop(&mut self) -> Option<Word> {
@@ -270,7 +262,7 @@ impl Dict {
     #[inline]
     unsafe fn find(&self, word: Word) -> Option<usize> {
         find(&self.entries, self.index.as_deref(), unsafe {
-            Key::from_arg(&word, self.key_ref)
+            Key::from_arg(&word, self.key_storage)
         })
     }
 
@@ -278,8 +270,8 @@ impl Dict {
         let mut dict = Self {
             entries: literal((args.len() - 2) / 2)?,
             index: None,
-            key_ref: args[0],
-            value_ref: args[1],
+            key_storage: ElementStorage::from_word(args[0]),
+            value_storage: ElementStorage::from_word(args[1]),
         };
         for pair in args[2..].chunks_exact(2) {
             unsafe { dict.set(pair[0], pair[1]) }?;
@@ -298,7 +290,7 @@ impl Dict {
             return 0;
         };
         let value = self.entries[index].1.clone();
-        if self.value_ref & !xb_abi::GC_LEAF_ELEMENT == 3 {
+        if self.value_storage.is_optional() {
             value.into_word()
         } else {
             object(Object::Optional(value))
@@ -307,12 +299,12 @@ impl Dict {
 
     #[inline]
     pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<bool, i32> {
-        let value = unsafe { Value::copy_from(value, self.value_ref) };
+        let value = unsafe { Value::copy_from(value, self.value_storage) };
         if let Some(index) = unsafe { self.find(key) } {
             self.entries[index].1 = value;
-            Ok(self.value_ref != 0)
+            Ok(self.value_storage.is_managed())
         } else {
-            let key = unsafe { own_key(key, self.key_ref) };
+            let key = unsafe { own_key(key, self.key_storage) };
             push(&mut self.entries, &mut self.index, (key, value))?;
             Ok(self.has_managed_slots())
         }
@@ -323,7 +315,7 @@ impl Dict {
     }
 
     pub(super) unsafe fn remove(&mut self, word: Word) -> bool {
-        let needle = unsafe { Key::from_arg(&word, self.key_ref) };
+        let needle = unsafe { Key::from_arg(&word, self.key_storage) };
         let Some(index) = &mut self.index else {
             if let Some(i) = find(&self.entries, None, needle) {
                 self.entries.remove(i);
@@ -366,9 +358,9 @@ impl Dict {
             selected,
             vec![self.len()],
             if keys {
-                key_element_kind(self.key_ref)
+                self.key_storage.as_leaf()
             } else {
-                self.value_ref
+                self.value_storage
             },
         )
     }
@@ -376,14 +368,14 @@ impl Dict {
 
 impl Set {
     pub(super) fn has_managed_slots(&self) -> bool {
-        self.key_ref != 0
+        self.key_storage.is_managed()
     }
 
     pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut set = Self {
             items: literal(args.len() - 1)?,
             index: None,
-            key_ref: args[0],
+            key_storage: ElementStorage::from_word(args[0]),
         };
         for &value in &args[1..] {
             unsafe { set.add(value) }?;
@@ -398,8 +390,8 @@ impl Set {
 
     #[inline]
     pub(super) unsafe fn add(&mut self, value: Word) -> Result<bool, i32> {
-        if !self.has(unsafe { Key::from_arg(&value, self.key_ref) }) {
-            let item = unsafe { own_key(value, self.key_ref) };
+        if !self.has(unsafe { Key::from_arg(&value, self.key_storage) }) {
+            let item = unsafe { own_key(value, self.key_storage) };
             push(&mut self.items, &mut self.index, item)?;
             return Ok(self.has_managed_slots());
         }
@@ -407,7 +399,7 @@ impl Set {
     }
 
     pub(super) unsafe fn contains(&self, value: Word) -> Word {
-        Word::from(self.has(unsafe { Key::from_arg(&value, self.key_ref) }))
+        Word::from(self.has(unsafe { Key::from_arg(&value, self.key_storage) }))
     }
 
     pub(super) fn combine(&self, other: &Self, union: bool) -> Result<Word, i32> {
@@ -417,7 +409,7 @@ impl Set {
             Self {
                 items: Vec::new(),
                 index: None,
-                key_ref: self.key_ref,
+                key_storage: self.key_storage,
             }
         };
         if union {
@@ -440,7 +432,7 @@ impl Set {
         Array::from_elements(
             self.items.clone(),
             vec![self.items.len()],
-            key_element_kind(self.key_ref),
+            self.key_storage.as_leaf(),
         )
     }
 }
@@ -466,8 +458,8 @@ mod tests {
         let mut dict = Dict {
             entries: Vec::new(),
             index: None,
-            key_ref: 0,
-            value_ref: 0,
+            key_storage: StorageKind::Immediate.element(),
+            value_storage: StorageKind::Immediate.element(),
         };
         let mut model = Vec::new();
         let mut seed = 42_u32;

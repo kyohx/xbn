@@ -817,7 +817,7 @@ impl<'a> World<'a> {
         let mut args = Vec::with_capacity(fields.len() * 2);
         for field in fields {
             args.push(collections::integer(
-                self.collection_storage_kind(&field.ty),
+                self.collection_storage_kind(&field.ty).word(),
                 span,
             ));
             args.push(field);
@@ -1102,12 +1102,12 @@ impl<'a> World<'a> {
             .map(|index| &self.functions[index])
     }
 
-    pub(super) fn collection_storage_kind(&self, element: &Type) -> i64 {
+    pub(super) fn collection_storage_kind(&self, element: &Type) -> ElementStorage {
         let kind = element.storage_kind();
-        if kind != 0 && self.is_gc_leaf(element) {
-            kind | xb_abi::GC_LEAF_ELEMENT
+        if kind.is_managed() && self.is_gc_leaf(element) {
+            kind.element().as_leaf()
         } else {
-            kind
+            kind.element()
         }
     }
 

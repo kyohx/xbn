@@ -1,4 +1,5 @@
 use super::{Handle, Object, Value, Word, object, object_at, ownership};
+use xb_abi::storage::{StorageKind, StreamStorage};
 use xb_abi::{Operation, STREAM_ACTIVE, STREAM_YIELDED, VALUE_ERROR};
 
 type Resume = unsafe extern "C" fn(
@@ -25,7 +26,7 @@ impl Drop for Frame {
 
 pub(super) struct Stream {
     resume: Resume,
-    element_kind: Word,
+    storage: StreamStorage,
     pub(super) frame_may_cycle: bool,
     frame: Option<Frame>,
     active: bool,
@@ -69,11 +70,12 @@ pub unsafe extern "C" fn xb_stream_new(
     for &slot in managed_slots.iter().filter(|&&slot| slot < argc) {
         unsafe { ownership::retain(words[slot + 1]) };
     }
+    let storage = StreamStorage::from_word(stream_kind);
     object(Object::Stream(Stream {
         resume,
-        element_kind: stream_kind & !xb_abi::STREAM_LEAF_FRAME,
+        storage,
         // Old factories have no leaf bit and keep the conservative behavior.
-        frame_may_cycle: stream_kind & xb_abi::STREAM_LEAF_FRAME == 0 && !managed_slots.is_empty(),
+        frame_may_cycle: storage.frame_may_cycle() && !managed_slots.is_empty(),
         frame: Some(Frame {
             words,
             managed_slots,
@@ -117,7 +119,7 @@ pub unsafe extern "C" fn xb_stream_op(
         // A safepoint in resume must see them as external roots.
         cell.changed();
         let resume = stream.resume;
-        let kind = stream.element_kind;
+        let storage = stream.storage;
         // Generated code may refer to this stream through a different owner.
         drop(object_ref);
         if !closing || frame.words[0] != 0 {
@@ -144,12 +146,17 @@ pub unsafe extern "C" fn xb_stream_op(
                 return STREAM_YIELDED;
             }
             // Older objects still expect the outer Optional from StreamNext.
-            let value = match kind {
-                0 => Value::Word(yielded),
-                1 => Value::Ref(unsafe { Handle::from_owned_word(yielded) }.unwrap()),
-                2 => Value::Record(unsafe { Handle::from_owned_word(yielded) }.unwrap()),
-                3 => Value::Nullable(unsafe { Handle::from_owned_word(yielded) }),
-                _ => unreachable!("invalid stream element storage kind"),
+            let value = match storage.yielded() {
+                StorageKind::Immediate => Value::Word(yielded),
+                StorageKind::Reference => {
+                    Value::Ref(unsafe { Handle::from_owned_word(yielded) }.unwrap())
+                }
+                StorageKind::Record => {
+                    Value::Record(unsafe { Handle::from_owned_word(yielded) }.unwrap())
+                }
+                StorageKind::Optional => {
+                    Value::Nullable(unsafe { Handle::from_owned_word(yielded) })
+                }
             };
             // The envelope distinguishes a yielded null from completion.
             unsafe { result.write(object(Object::Optional(value))) };
@@ -171,6 +178,66 @@ mod tests {
 
     unsafe extern "C" fn resume(_: *mut Word, _: Word, _: *mut Word, _: *mut Word) -> i32 {
         unreachable!()
+    }
+
+    // Exercise the historical StreamNext envelope with unflagged and leaf frames.
+    #[test]
+    fn legacy_next_keeps_a_yielded_null_distinct_from_completion() {
+        unsafe extern "C" fn yield_null(
+            frame: *mut Word,
+            _: Word,
+            out: *mut Word,
+            _: *mut Word,
+        ) -> i32 {
+            unsafe {
+                if *frame != 0 {
+                    return 0;
+                }
+                *frame = 1;
+                out.write(0);
+            }
+            STREAM_YIELDED
+        }
+
+        static SLOTS: [usize; 1] = [0];
+        for (wire, tracked) in [(3, true), (259, false)] {
+            let stream = unsafe {
+                Handle::from_owned_word(xb_stream_new(
+                    yield_null,
+                    2,
+                    SLOTS.as_ptr(),
+                    1,
+                    [0].as_ptr(),
+                    1,
+                    wire,
+                ))
+                .unwrap()
+            };
+            assert_eq!(stream.tracked, tracked);
+            let args = [stream.borrowed_word()];
+            let (mut result, mut pending) = (0, 0);
+            let mut next = || {
+                assert_eq!(
+                    unsafe {
+                        xb_stream_op(
+                            Operation::StreamNext as Word,
+                            args.as_ptr(),
+                            1,
+                            &mut result,
+                            &mut pending,
+                        )
+                    },
+                    0
+                );
+                unsafe { Handle::from_owned_word(result) }
+            };
+            let envelope = next().expect("yielded null is a value");
+            assert!(matches!(
+                *envelope.borrow(),
+                Object::Optional(Value::Nullable(None))
+            ));
+            assert!(next().is_none());
+        }
     }
 
     #[test]
@@ -208,7 +275,7 @@ mod tests {
         let array = Handle::new(Object::Array(Array {
             elements: vec![],
             shape: vec![1],
-            managed_elements: 1,
+            element_storage: StorageKind::Reference.element(),
         }));
         let array_word = array.borrowed_word();
         let observer = Rc::downgrade(&*unsafe { ownership::observe(array_word) });

@@ -225,7 +225,7 @@ pub(super) fn promote_optional(value: &mut HirExpr, inner: &Type) {
         let payload = std::mem::replace(value, integer(0, span));
         *value = builtin(
             Operation::OptionalSome,
-            vec![integer(inner.storage_kind(), span), payload],
+            vec![integer(inner.storage_kind().word(), span), payload],
             optional,
             span,
         );
