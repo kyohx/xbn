@@ -39,7 +39,7 @@ impl Plan {
         self.owners.insert(key, owner);
         names.insert(name.text.clone(), Symbol::Value(key));
     }
-    fn expr(&mut self, owner: Key, names: &Names, e: &Expr) {
+    fn expr(&mut self, generic: &dyn Fn(&Expr) -> bool, owner: Key, names: &Names, e: &Expr) {
         match &e.kind {
             ExprKind::Name(name) => match names.get(&name.text) {
                 Some(Symbol::Value(k)) if self.owners[k] != owner => {
@@ -71,44 +71,64 @@ impl Plan {
                     self.calls.insert(name.span.start, ids.clone());
                     self.edges.extend(ids.iter().map(|&callee| (owner, callee)));
                 } else {
-                    self.expr(owner, names, target);
+                    // An index on a value is evaluated. An explicit type argument on a
+                    // generic declaration is not, even when its spelling is a local name.
+                    let root = match &base.kind {
+                        ExprKind::Name(n) => Some(n),
+                        ExprKind::Member { target, .. } => match &target.kind {
+                            ExprKind::Name(n) => Some(n),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let type_application = matches!(
+                        target.kind,
+                        ExprKind::Index {
+                            type_args: Some(_),
+                            ..
+                        }
+                    ) && root.is_some_and(|n| !names.contains_key(&n.text))
+                        && generic(base);
+                    if !type_application {
+                        self.expr(generic, owner, names, target);
+                    }
                 }
                 for e in &args.values {
-                    self.expr(owner, names, e);
+                    self.expr(generic, owner, names, e);
                 }
             }
             ExprKind::Index {
                 target, indices, ..
             } => {
-                self.expr(owner, names, target);
+                self.expr(generic, owner, names, target);
                 for e in indices {
-                    self.expr(owner, names, e);
+                    self.expr(generic, owner, names, e);
                 }
             }
             ExprKind::Unary(_, e) | ExprKind::Member { target: e, .. } => {
-                self.expr(owner, names, e)
+                self.expr(generic, owner, names, e)
             }
             ExprKind::Binary(_, a, b) => {
-                self.expr(owner, names, a);
-                self.expr(owner, names, b);
+                self.expr(generic, owner, names, a);
+                self.expr(generic, owner, names, b);
             }
             ExprKind::Interpolated(parts) => {
                 for p in parts {
                     if let InterpolationPart::Value { expr, .. } = p {
-                        self.expr(owner, names, expr);
+                        self.expr(generic, owner, names, expr);
                     }
                 }
             }
             ExprKind::Array(v) => {
                 for e in v {
-                    self.expr(owner, names, e);
+                    self.expr(generic, owner, names, e);
                 }
             }
             ExprKind::Braces(v) => {
                 for (a, b) in v {
-                    self.expr(owner, names, a);
+                    self.expr(generic, owner, names, a);
                     if let Some(b) = b {
-                        self.expr(owner, names, b);
+                        self.expr(generic, owner, names, b);
                     }
                 }
             }
@@ -120,7 +140,13 @@ impl Plan {
             | ExprKind::Bytes(_) => (),
         }
     }
-    fn body(&mut self, owner: Key, mut names: Names, body: &[Stmt]) {
+    fn body(
+        &mut self,
+        generic: &dyn Fn(&Expr) -> bool,
+        owner: Key,
+        mut names: Names,
+        body: &[Stmt],
+    ) {
         // An inner declaration may shadow an enclosing declaration; overloads
         // in the same lexical scope accumulate in declaration order.
         let mut groups: HashMap<String, Vec<Key>> = HashMap::new();
@@ -145,14 +171,14 @@ impl Plan {
                     let mut inner = names.clone();
                     for p in &f.params {
                         if let Some(e) = &p.default {
-                            self.expr(id, &inner, e);
+                            self.expr(generic, id, &inner, e);
                         }
                         self.bind(id, &mut inner, &p.name);
                     }
-                    self.body(id, inner, &f.statements);
+                    self.body(generic, id, inner, &f.statements);
                 }
                 StmtKind::Declare(d) => {
-                    self.expr(owner, &names, &d.value);
+                    self.expr(generic, owner, &names, &d.value);
                     if groups.contains_key(&d.name.text) {
                         self.errors.push(Diagnostic::new(
                             d.name.span,
@@ -162,25 +188,25 @@ impl Plan {
                     self.bind(owner, &mut names, &d.name);
                 }
                 StmtKind::Call(e) | StmtKind::Yield(e) | StmtKind::Throw(e) => {
-                    self.expr(owner, &names, e)
+                    self.expr(generic, owner, &names, e)
                 }
                 StmtKind::Return(e) => {
                     if let Some(e) = e {
-                        self.expr(owner, &names, e);
+                        self.expr(generic, owner, &names, e);
                     }
                 }
                 StmtKind::Print(a) => {
                     for e in &a.values {
-                        self.expr(owner, &names, e);
+                        self.expr(generic, owner, &names, e);
                     }
                 }
                 StmtKind::Assign { target, value, .. } => {
-                    self.expr(owner, &names, target);
-                    self.expr(owner, &names, value);
+                    self.expr(generic, owner, &names, target);
+                    self.expr(generic, owner, &names, value);
                 }
                 StmtKind::While { condition, body } => {
-                    self.expr(owner, &names, condition);
-                    self.body(owner, names.clone(), body);
+                    self.expr(generic, owner, &names, condition);
+                    self.body(generic, owner, names.clone(), body);
                 }
                 StmtKind::For {
                     name,
@@ -189,14 +215,14 @@ impl Plan {
                     step,
                     body,
                 } => {
-                    self.expr(owner, &names, start);
-                    self.expr(owner, &names, end);
+                    self.expr(generic, owner, &names, start);
+                    self.expr(generic, owner, &names, end);
                     if let Some(e) = step {
-                        self.expr(owner, &names, e);
+                        self.expr(generic, owner, &names, e);
                     }
                     let mut child = names.clone();
                     self.bind(owner, &mut child, name);
-                    self.body(owner, child, body);
+                    self.body(generic, owner, child, body);
                 }
                 StmtKind::With {
                     name,
@@ -208,55 +234,55 @@ impl Plan {
                     iterable,
                     body,
                 } => {
-                    self.expr(owner, &names, iterable);
+                    self.expr(generic, owner, &names, iterable);
                     let mut child = names.clone();
                     self.bind(owner, &mut child, name);
-                    self.body(owner, child, body);
+                    self.body(generic, owner, child, body);
                 }
                 StmtKind::If {
                     branches,
                     else_body,
                 } => {
                     for b in branches {
-                        self.expr(owner, &names, &b.condition);
-                        self.body(owner, names.clone(), &b.body);
+                        self.expr(generic, owner, &names, &b.condition);
+                        self.body(generic, owner, names.clone(), &b.body);
                     }
-                    self.body(owner, names.clone(), else_body);
+                    self.body(generic, owner, names.clone(), else_body);
                 }
                 StmtKind::Switch {
                     target,
                     cases,
                     fallback,
                 } => {
-                    self.expr(owner, &names, target);
+                    self.expr(generic, owner, &names, target);
                     for c in cases {
                         for e in &c.candidates {
-                            self.expr(owner, &names, e);
+                            self.expr(generic, owner, &names, e);
                         }
-                        self.body(owner, names.clone(), &c.body);
+                        self.body(generic, owner, names.clone(), &c.body);
                     }
-                    self.body(owner, names.clone(), fallback);
+                    self.body(generic, owner, names.clone(), fallback);
                 }
                 StmtKind::Try {
                     body,
                     catches,
                     finally,
                 } => {
-                    self.body(owner, names.clone(), body);
+                    self.body(generic, owner, names.clone(), body);
                     for c in catches {
                         let mut child = names.clone();
                         self.bind(owner, &mut child, &c.name);
-                        self.body(owner, child, &c.body);
+                        self.body(generic, owner, child, &c.body);
                     }
                     if let Some(b) = finally {
-                        self.body(owner, names.clone(), b);
+                        self.body(generic, owner, names.clone(), b);
                     }
                 }
                 StmtKind::Break | StmtKind::Continue => (),
             }
         }
     }
-    fn build(f: &Function, receiver: bool) -> Self {
+    fn build(f: &Function, receiver: bool, generic: &dyn Fn(&Expr) -> bool) -> Self {
         let mut p = Self::default();
         let id = f.name.span.start;
         let mut names = Names::new();
@@ -273,7 +299,7 @@ impl Plan {
         for a in &f.params {
             p.bind(id, &mut names, &a.name);
         }
-        p.body(id, names, &f.statements);
+        p.body(generic, id, names, &f.statements);
         p.direct = p.required.clone();
         propagate(&mut p.required, &p.owners, &p.edges);
         p.visible = p.required.clone();
@@ -348,7 +374,9 @@ impl Analyzer<'_, '_> {
             .iter()
             .any(|s| matches!(s.kind, StmtKind::NestedFunction(_)))
         {
-            let mut plan = Plan::build(f, receiver);
+            let mut plan = Plan::build(f, receiver, &|target| {
+                self.is_generic_target(target).unwrap_or(false)
+            });
             if !plan.errors.is_empty() {
                 return Err(plan.errors.remove(0));
             }
@@ -356,6 +384,38 @@ impl Analyzer<'_, '_> {
         }
         Ok(())
     }
+    // The uninstantiated contract scan needs signatures, not captures or generated code.
+    pub(super) fn bind_nested_proof(&mut self, f: &Function) {
+        self.nested.as_mut().unwrap().functions.insert(
+            f.name.span.start,
+            Rc::new(Lifted {
+                id: FunctionId(0),
+                required: f.params.iter().take_while(|p| p.default.is_none()).count(),
+                params: f.params.clone(),
+                result: f.result.clone().unwrap_or(Type::Void),
+                captures: Vec::new(),
+            }),
+        );
+    }
+
+    pub(super) fn nested_proof_candidates(
+        &self,
+        target: &Expr,
+        arity: usize,
+    ) -> Option<impl Iterator<Item = (&[xb_syntax::Parameter], &Type)>> {
+        let ExprKind::Name(name) = &target.kind else {
+            return None;
+        };
+        let scope = self.nested.as_ref()?;
+        let keys = scope.plan.calls.get(&name.span.start)?;
+        Some(
+            keys.iter()
+                .filter_map(|key| scope.functions.get(key))
+                .filter(move |f| (f.required..=f.params.len()).contains(&arity))
+                .map(|f| (f.params.as_slice(), &f.result)),
+        )
+    }
+
     pub(super) fn declare_nested(&mut self, f: &Function) -> Result<(), Diagnostic> {
         let span = f.name.span;
         let plan = self.nested.as_ref().unwrap().plan.clone();
@@ -547,11 +607,14 @@ impl Analyzer<'_, '_> {
                 });
             }
             if !abstract_only {
-                self.world
-                    .instances
-                    .borrow_mut()
+                let id = d.entry(arity).0;
+                let mut instances = self.world.instances.borrow_mut();
+                if !d.captures.is_empty() {
+                    instances.nested_arities.insert(id, arity);
+                }
+                instances
                     .nested
-                    .insert(d.entry(arity).0, inner.function(statements, count));
+                    .insert(id, inner.function(statements, count));
             }
         }
         Ok(())

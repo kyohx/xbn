@@ -27,6 +27,7 @@ pub(super) struct ContractWrapper {
 pub(super) struct Instances {
     pub next: usize,
     pub nested: std::collections::BTreeMap<usize, HirFunction>,
+    pub nested_arities: HashMap<usize, usize>,
     pub items: Vec<Instance>,
     pub contract_wrappers: Vec<ContractWrapper>,
     pub codecs: Vec<super::json_codec::Codec>,

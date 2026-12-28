@@ -727,6 +727,7 @@ impl<'a> World<'a> {
         }
         let entry = FunctionId(functions.len());
         functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
+        super::nested_captures::finalize(&mut functions, &self.instances.borrow().nested_arities);
         Ok(HirProgram {
             functions,
             entry,

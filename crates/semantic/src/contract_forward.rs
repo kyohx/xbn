@@ -91,6 +91,7 @@ fn scan_body(a: &mut Analyzer<'_, '_>, body: &[Stmt]) -> Result<Vec<HirStmt>, Di
         match &stmt.kind {
             StmtKind::NestedFunction(f) => {
                 // The body has its own control flow; only its contract obligations escape.
+                a.bind_nested_proof(f);
                 let facts = a.facts.borrow().clone();
                 a.scopes.push(HashMap::new());
                 for p in &f.params {
@@ -883,6 +884,12 @@ fn call_result_evidence(
     span: Span,
     cache: &mut EvidenceCache,
 ) -> Option<Type> {
+    if let Some(candidates) = a.nested_proof_candidates(target, args.values.len()) {
+        return common_result(candidates.filter_map(|(params, result)| {
+            parameter_types_may_match(a, params.iter().map(|p| p.ty.clone()), &args.values, cache)
+                .then(|| Some(result.clone()))
+        }));
+    }
     if let Some((q, n, explicit)) = named_target(a, target).ok()? {
         let supplied = explicit
             .map(|ts| resolve_args(a, ts, span))

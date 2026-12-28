@@ -20,6 +20,7 @@ pub use xb_abi::{
 };
 mod methods;
 mod nested;
+mod nested_captures;
 mod project;
 mod standard;
 mod testing;

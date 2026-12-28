@@ -1,0 +1,46 @@
+import net
+
+func make(mode: int, port: int[], trace: int[]) -> stream[int]
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    port[0] = net.tcp_local_port(listener)
+    func pick(n: int) -> int
+        return n
+    endfunc
+    func pick(s: str) -> int
+        return net.tcp_local_port(listener)
+    endfunc
+    func default_port() -> int
+        trace[0] += 1
+        return net.tcp_local_port(listener)
+    endfunc
+    func read(n: int = default_port()) -> stream[int]
+        yield pick(n)
+    endfunc
+    func uses_listener() -> stream[int]
+        yield pick("use listener")
+    endfunc
+    if mode == 0 then
+        return read(7)
+    elseif mode == 1 then
+        return read()
+    endif
+    return uses_listener()
+endfunc
+
+func main()
+    for mode = 0 to 2
+        let port = [0]
+        let trace = [0]
+        let values = make(mode, port, trace)
+        let available = false
+        try
+            let other = net.tcp_listen("127.0.0.1", port[0])
+            available = not is_closed(other)
+        catch e: NetworkError
+            available = false
+        endtry
+        for value in values
+            print(available, trace[0], value == port[0])
+        next
+    next
+endfunc

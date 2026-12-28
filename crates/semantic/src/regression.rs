@@ -1528,3 +1528,66 @@ fn nested_parameter_abi_contains_only_captures_and_forwards_by_identity() {
     .unwrap();
     assert!(formatted.contains("    func plus(x: int) -> int\n        return x + 1\n    endfunc"));
 }
+
+#[test]
+fn nested_explicit_type_arguments_are_not_value_reads() {
+    let src = r#"struct Box
+n:int
+endstruct
+func ident[T](v:T)->T
+return v
+endfunc
+func mk()->Box
+return Box(7)
+endfunc
+func main()
+func Box()->int
+return 2
+endfunc
+let b=ident[Box](mk())
+print(b.n)
+endfunc"#;
+    check(src).unwrap();
+    // The same spelling in array indexing really is a value expression.
+    let indexed = src.replace("let b=ident[Box](mk())\nprint(b.n)", "let callbacks: (func()->Box)[]=[mk]\nlet b=callbacks[Box]()\nprint(b.n)");
+    assert!(check(&indexed).unwrap_err().message.contains("関数値"));
+}
+
+#[test]
+fn generic_contract_proof_uses_lexical_result_types_without_guessing_an_overload() {
+    let src = r#"struct Gate implements ContextManager[int], Closeable
+n:int
+func enter()->int
+return self.n
+endfunc
+func exit()
+endfunc
+func close()
+endfunc
+func is_closed()->bool
+return false
+endfunc
+endstruct
+func closed[T:Closeable](v:T)->bool
+return is_closed(v)
+endfunc
+func outer[T](v:T)
+func make(x:int)->Gate
+return Gate(x)
+endfunc
+func make(x:str)->Gate
+return Gate(7)
+endfunc
+with result=make(7)
+print(result)
+endwith
+print(closed(make(v)))
+endfunc
+func main()
+outer(1)
+outer("test")
+endfunc"#;
+    check(src).unwrap();
+    let invalid = src.replace("make(x:str)->Gate\nreturn Gate(7)", "make(x:str)->int\nreturn 7");
+    assert!(check(&invalid).unwrap_err().message.contains("保証できません"));
+}
