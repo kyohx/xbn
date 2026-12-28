@@ -2,7 +2,7 @@
 //! allocated links: a slice never resizes a graph-wide table or drops a whole list.
 use super::{
     Word,
-    ownership::{Allocation, observe},
+    ownership::{Allocation, borrowed_rc_word, observe},
 };
 use std::{
     alloc::{Layout, alloc},
@@ -361,7 +361,7 @@ impl State {
                 if let Some(rc) = pop_candidate() {
                     INVALID.set(false);
                     self.restart = Rc::downgrade(&rc);
-                    if let Err(err) = self.enroll(Rc::as_ptr(&rc) as Word) {
+                    if let Err(err) = self.enroll(borrowed_rc_word(&rc)) {
                         candidate(&rc);
                         self.restart = Weak::new();
                         return Err(err);
@@ -725,6 +725,31 @@ mod tests {
         assert!(should_survive.borrow().gc_slot(0).is_some());
         drop((b, should_survive));
         assert_eq!(finish(3), 1);
+    }
+
+    #[test]
+    fn transferring_an_enrolled_share_keeps_the_cursor_but_releasing_it_retries() {
+        start();
+        let owner = arr();
+        edge(&owner, &owner, 30);
+        let weak = weak(&owner);
+        let external = owner.clone().into_word();
+        drop(owner.clone());
+        slice(4).unwrap();
+        assert_eq!(STATE.with_borrow(|s| s.slot), 2);
+
+        let word = owner.into_word();
+        let owner = unsafe { Handle::from_owned_word(word) }.unwrap();
+        slice(1).unwrap();
+        assert_eq!(STATE.with_borrow(|s| s.slot), 3);
+
+        unsafe { super::super::xb_release(external) };
+        slice(1).unwrap();
+        assert!(STATE.with_borrow(|s| s.phase == Phase::Retry));
+        assert_eq!(finish(1), 0);
+        drop(owner);
+        assert_eq!(finish(1), 1);
+        assert_eq!(weak.strong_count(), 0);
     }
 
     #[test]

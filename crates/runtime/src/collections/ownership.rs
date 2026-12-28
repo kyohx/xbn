@@ -1,7 +1,7 @@
 use super::{Object, Word, gc};
 use std::{
     cell::{Cell, RefCell},
-    marker::PhantomData,
+    mem::{self, ManuallyDrop},
     ops::Deref,
     ptr::NonNull,
     rc::Rc,
@@ -35,17 +35,27 @@ impl Deref for Allocation {
     }
 }
 
-/// Temporarily views a known live allocation without acquiring a strong share.
-pub(super) unsafe fn observe(word: Word) -> std::mem::ManuallyDrop<Rc<Allocation>> {
-    std::mem::ManuallyDrop::new(unsafe { Rc::from_raw(word as Raw) })
+// An ABI word points to the payload, not to an Rc handle. Neither owned nor
+// borrowed words may leave the language thread.
+pub(super) fn borrowed_rc_word(rc: &Rc<Allocation>) -> Word {
+    // SAFETY: into_raw consumes the bitwise copy without running its destructor.
+    // No share is added or removed; the original Rc must outlive every use of
+    // the borrowed word. Use into_raw (rather than just as_ptr) because GC and
+    // ABI observers pass this pointer back to Rc::from_raw.
+    Rc::into_raw(unsafe { std::ptr::read(rc) }) as Word
 }
 
-/// One owned strong reference. A nonzero ABI word can carry the same ownership share.
-pub(super) struct Handle {
-    pointer: NonNull<Allocation>,
-    // The pointer comes from Rc and must stay on the language thread.
-    owner: PhantomData<Rc<Allocation>>,
+/// Views a live allocation without acquiring a share.
+///
+/// # Safety
+/// The word must originate from Rc::into_raw on this thread. An owner must
+/// keep it alive for the entire observation. Do not drop the wrapped Rc.
+pub(super) unsafe fn observe(word: Word) -> ManuallyDrop<Rc<Allocation>> {
+    ManuallyDrop::new(unsafe { Rc::from_raw(word as Raw) })
 }
+
+/// Owns one strong share on the language thread (Rc is neither Send nor Sync).
+pub(super) struct Handle(Rc<Allocation>);
 
 impl Handle {
     pub(super) fn new(value: Object) -> Self {
@@ -69,55 +79,63 @@ impl Handle {
                 trial: Cell::new(None),
                 next_drop: Cell::new(0),
             });
-        // The unique slot above was initialized exactly once.
-        let allocation = unsafe { allocation.assume_init() };
-        let pointer = NonNull::new(Rc::into_raw(allocation).cast_mut())
-            .expect("Rc allocates a nonnull pointer");
-        Self {
-            pointer,
-            owner: PhantomData,
-        }
+        // SAFETY: the unique slot above was initialized exactly once.
+        Self(unsafe { allocation.assume_init() })
     }
 
-    /// Adopts an existing share without changing the strong count. Zero is absent.
+    /// Adopts an existing share without changing its strong count. Zero is absent.
+    ///
+    /// # Safety
+    /// A nonzero word must transfer one live share from into_word or retain on
+    /// this thread. The previous owner may not release that share again.
     pub(super) unsafe fn from_owned_word(word: Word) -> Option<Self> {
-        NonNull::new(word as *mut Allocation).map(|pointer| Self {
-            pointer,
-            owner: PhantomData,
+        (word != 0).then(|| Self(unsafe { Rc::from_raw(word as Raw) }))
+    }
+
+    /// Acquires a share from a borrowed word. Zero is absent.
+    ///
+    /// # Safety
+    /// A nonzero word must identify a live allocation on this thread, as for observe.
+    pub(super) unsafe fn acquire(word: Word) -> Option<Self> {
+        (word != 0).then(|| {
+            let rc = unsafe { observe(word) };
+            Self::share(&rc)
         })
     }
 
-    /// Acquires a share from a live borrowed value, or returns None for zero.
-    pub(super) unsafe fn acquire(word: Word) -> Option<Self> {
-        unsafe { retain(word) };
-        unsafe { Self::from_owned_word(word) }
+    fn share(rc: &Rc<Allocation>) -> Self {
+        rc.changed();
+        Self(Rc::clone(rc))
     }
 
-    /// Transfers the share to the caller, which now owns the returned word.
+    /// Transfers the existing share without firing a GC change notification.
     pub(super) fn into_word(self) -> Word {
         let word = self.borrowed_word();
-        std::mem::forget(self);
+        mem::forget(self);
         word
     }
 
+    /// The word borrows this allocation; it neither owns nor releases a share.
     pub(super) fn borrowed_word(&self) -> Word {
-        self.pointer.as_ptr() as Word
+        borrowed_rc_word(&self.0)
     }
 }
 
 impl Clone for Handle {
     fn clone(&self) -> Self {
-        unsafe { retain(self.borrowed_word()) };
-        Self {
-            pointer: self.pointer,
-            owner: PhantomData,
-        }
+        Self::share(&self.0)
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        unsafe { release(self.borrowed_word()) };
+        let rc = &self.0;
+        rc.changed();
+        // The trial holds one protection share, not a language-level owner.
+        if rc.tracked && Rc::strong_count(rc) > 1 + usize::from(rc.trial.get().is_some()) {
+            gc::candidate(rc);
+        }
+        // Rust drops the Rc field after this hook and releases exactly one share.
     }
 }
 
@@ -125,37 +143,27 @@ impl Deref for Handle {
     type Target = Allocation;
 
     fn deref(&self) -> &Self::Target {
-        unsafe { self.pointer.as_ref() }
+        &self.0
     }
 }
 
-/// The caller keeps the pointee alive for the lifetime of the returned borrow.
+/// # Safety
+/// The word must be a nonzero live allocation on this thread, and its owner
+/// must keep it alive for the lifetime of the returned borrow.
 pub(super) unsafe fn object_at(word: &Word) -> &Allocation {
     unsafe { &*(*word as Raw) }
 }
 
-/// The word is null or points to a live Rc allocation.
+/// # Safety
+/// Same borrowed-word contract as acquire. The caller must release the new share.
 pub(super) unsafe fn retain(word: Word) {
-    if word != 0 {
-        let allocation = unsafe { &*(word as Raw) };
-        allocation.changed();
-        unsafe { Rc::increment_strong_count(word as Raw) };
-    }
+    mem::forget(unsafe { Handle::acquire(word) });
 }
 
-/// Consumes one owned share, with zero treated as absent.
+/// # Safety
+/// Same owned-word contract as from_owned_word: consumes one share, if nonzero.
 pub(super) unsafe fn release(word: Word) {
-    if word != 0 {
-        let allocation = unsafe { &*(word as Raw) };
-        allocation.changed();
-        if allocation.tracked {
-            let rc = unsafe { observe(word) };
-            if Rc::strong_count(&rc) > 1 + usize::from(allocation.trial.get().is_some()) {
-                gc::candidate(&rc);
-            }
-        }
-        unsafe { Rc::decrement_strong_count(word as Raw) };
-    }
+    drop(unsafe { Handle::from_owned_word(word) });
 }
 
 #[cfg(feature = "track-allocations")]
@@ -191,17 +199,18 @@ pub extern "C" fn xb_check_allocations() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::ManuallyDrop;
 
     #[test]
     fn owned_words_transfer_shares_and_borrowed_words_acquire_them() {
         let handle = Handle::new(Object::Text("owned".into()));
-        let raw = handle.borrowed_word() as Raw;
-        let observer = ManuallyDrop::new(unsafe { Rc::from_raw(raw) });
-        let weak = Rc::downgrade(&observer);
+        assert_eq!(size_of::<Handle>(), size_of::<Word>());
+        assert_eq!(size_of::<Option<Handle>>(), size_of::<Word>());
+        let weak = Rc::downgrade(&handle.0);
+        let borrowed = handle.borrowed_word();
         assert_eq!(weak.strong_count(), 1);
 
         let word = handle.into_word();
+        assert_eq!(borrowed, word);
         let owner = unsafe { Handle::from_owned_word(word) }.unwrap();
         assert_eq!(weak.strong_count(), 1);
         let copy = owner.clone();
