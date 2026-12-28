@@ -39,9 +39,10 @@ impl Deref for Allocation {
 // borrowed words may leave the language thread.
 pub(super) fn borrowed_rc_word(rc: &Rc<Allocation>) -> Word {
     // SAFETY: into_raw consumes the bitwise copy without running its destructor.
-    // No share is added or removed; the original Rc must outlive every use of
-    // the borrowed word. Use into_raw (rather than just as_ptr) because GC and
-    // ABI observers pass this pointer back to Rc::from_raw.
+    // The word adds no strong share. At least one strong share must keep the
+    // allocation alive through its last use; GC protection can take over from
+    // the original Rc. Adopting or releasing a share through this word requires
+    // a separate transfer of ownership. Use into_raw because observers use from_raw.
     Rc::into_raw(unsafe { std::ptr::read(rc) }) as Word
 }
 
