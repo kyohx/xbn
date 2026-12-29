@@ -38,3 +38,15 @@ standalone_execute run "$fixtures/gc/roots.xbn" > "$libcase/source-roots.out"
 standalone_execute run "$libcase/app/src/roots.xbn" > "$libcase/binary-roots.out"
 cmp "$libcase/source-roots.out" "$libcase/binary-roots.out"
 grep -Fx 'false' "$libcase/binary-roots.out" >/dev/null
+
+# The first managed global is owned before the following initializer fails.
+# The caller must preserve the error and release only initialized fields.
+cp tests/fixtures/library263/partial.xbn "$libcase/source/"
+standalone_execute build --emit=lib "$libcase/source/partial.xbn" -o "$libcase/app/lib/partial.xbn.lib"
+printf '%s\n' 'partial = "lib/partial.xbn.lib"' >> "$libcase/app/xbn.toml"
+printf '%s\n' 'import partial' 'func main()' '    print(partial.size())' 'endfunc' > "$libcase/app/src/partial-main.xbn"
+standalone_execute build "$libcase/app/src/partial-main.xbn" -o "$libcase/partial-program"
+if "$libcase/partial-program" >"$libcase/partial.out" 2>"$libcase/partial.err"; then exit 1; fi
+test ! -s "$libcase/partial.out"
+grep -F 'ValueError: partial library initialization' "$libcase/partial.err" >/dev/null
+if grep -F '生存オブジェクト' "$libcase/partial.err"; then exit 1; fi

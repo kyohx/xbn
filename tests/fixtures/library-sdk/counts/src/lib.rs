@@ -1,3 +1,5 @@
+#[path = "../../hooks.rs"]
+mod hooks;
 use std::sync::atomic::{AtomicI64, Ordering};
 use xb_library_sdk::Error;
 include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
@@ -5,7 +7,7 @@ include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
 static STARTS: AtomicI64 = AtomicI64::new(0);
 fn start() -> Result<(), Error> {
     STARTS.fetch_add(1, Ordering::Relaxed);
-    Ok(())
+    hooks::record("counts.init")
 }
 fn startup_count() -> Result<i64, Error> {
     Ok(STARTS.load(Ordering::Relaxed))
@@ -28,4 +30,8 @@ fn fail(panic_requested: bool) -> Result<(), Error> {
         panic!("intentional fixture panic")
     }
     Err(Error::value("intentional value error"))
+}
+
+fn finish() -> Result<(), Error> {
+    hooks::record("counts.finish")
 }

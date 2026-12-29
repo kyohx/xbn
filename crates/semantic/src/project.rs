@@ -738,7 +738,7 @@ impl<'a> World<'a> {
                 let drop = FunctionId(functions.len());
                 functions.push(library::empty(module, 0, false));
                 libraries.imports.insert(drop.0, library::hook(name, "d"));
-                libraries.finalizers.push(drop);
+                libraries.lifecycle.push((init, drop));
                 continue;
             }
             if !initializers.peek().is_some_and(|f| f.module == module) { continue; }

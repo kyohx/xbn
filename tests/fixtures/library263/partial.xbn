@@ -1,0 +1,10 @@
+let first = ["initialized"]
+let second = fail_after_first()
+
+func fail_after_first() -> int
+    throw ValueError("partial library initialization")
+endfunc
+
+pub func size() -> int
+    return len(first) + second
+endfunc

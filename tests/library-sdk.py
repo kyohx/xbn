@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -14,7 +15,12 @@ FIXTURE = ROOT / "tests/fixtures/library-sdk"
 
 
 def run(*args, **kw):
-    return subprocess.run(args, text=True, check=True, **kw)
+    try:
+        return subprocess.run(args, text=True, check=True, **kw)
+    except subprocess.CalledProcessError as err:
+        if err.stderr:
+            print(err.stderr, file=sys.stderr)
+        raise
 
 
 def main():
@@ -31,6 +37,7 @@ def main():
         libs.mkdir(parents=True)
         author = base / "author"
         author.mkdir()
+        shutil.copy(FIXTURE / "hooks.rs", author)
         meta = author / "metadata"
         sdk = ROOT / "crates/library-sdk"
         cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", base / "target")).resolve()
@@ -98,6 +105,40 @@ endfunc
         run(args.xbn, "test", "--quiet", "test_native.xbn", **consume)
         exe = app / ("app.exe" if os.name == "nt" else "app")
         run(args.xbn, "build", "main.xbn", "-o", exe, **consume)
+        # Initialization includes both native libraries even if main never uses
+        # their exports. Test the exact cleanup order, status, and primary error.
+        lifetime = app / "lifetime.xbn"
+        lifetime.write_text("""import words
+import counts
+import env
+import system
+func main()
+    let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
+    if mode == "error" then
+        throw ValueError("body failed")
+    elseif mode == "exit" then
+        system.exit(7)
+    endif
+endfunc
+""")
+        lifetime_exe = app / ("life.exe" if os.name == "nt" else "life")
+        run(args.xbn, "build", lifetime, "-o", lifetime_exe, **consume)
+        all_hooks = ["words.init", "counts.init", "counts.finish", "words.finish"]
+        for actions, body, code, error, hooks in [
+            ("", "", 0, None, all_hooks),
+            ("words.init=error,words.finish=error", "", 1, "ValueError: words.init", ["words.init", "words.finish"]),
+            ("counts.init=panic,counts.finish=error,words.finish=error", "", 1, "Error: Rust native library panicked", all_hooks),
+            ("counts.finish=error,words.finish=panic", "", 1, "ValueError: counts.finish", all_hooks),
+            ("counts.finish=error,words.finish=panic", "error", 1, "ValueError: body failed", all_hooks),
+            ("counts.finish=panic", "exit", 7, None, all_hooks),
+        ]:
+            child_env = {**consume["env"], "XBN_TEST_SDK_HOOKS": actions, "XBN_TEST_SDK_BODY": body}
+            result = subprocess.run([lifetime_exe], cwd=app, env=child_env, text=True, capture_output=True)
+            assert result.returncode == code, result
+            assert [line[5:] for line in result.stderr.splitlines() if line.startswith("hook:")] == hooks, result
+            if error:
+                assert any(line.endswith(error) for line in result.stderr.splitlines()), result
+            assert "生存オブジェクト" not in result.stderr, result
         shutil.rmtree(libs)
         assert run(exe, capture_output=True, **consume).stdout == expected
     print("SDK: two native libraries, metadata, exceptions and standalone execution passed")

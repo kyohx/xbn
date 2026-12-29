@@ -16,8 +16,8 @@ pub struct LibraryLinkage {
     pub exports: BTreeMap<usize, String>,
     /// Global cleanup is owned by this exported hook instead of the initializer.
     pub cleanup: Option<FunctionId>,
-    /// Imported cleanup hooks, in initialization order.
-    pub finalizers: Vec<FunctionId>,
+    /// Paired import hooks in the same order as the startup calls.
+    pub lifecycle: Vec<(FunctionId, FunctionId)>,
 }
 
 pub fn analyze_linked_project(

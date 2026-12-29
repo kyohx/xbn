@@ -86,13 +86,14 @@ fn emit_for_target(
         library::define_signature(&mut module, &mut builder_context, name)?;
     }
     if program.libraries.cleanup.is_none() {
-    entry::define(
-        &mut module,
-        &mut builder_context,
-        entry_symbol,
-        symbols.functions[program.entry.0],
-        &runtime_ids,
-    )?;
+        entry::define(
+            &mut module,
+            &mut builder_context,
+            entry_symbol,
+            symbols.functions[program.entry.0],
+            &runtime_ids,
+            symbols.lifecycle.as_ref(),
+        )?;
     }
 
     let mut product = module.finish();
@@ -329,11 +330,6 @@ fn define_body<'a>(
         }
         for instruction in &block.instructions {
             let (dst, value) = match *instruction {
-                Instruction::FinishLibrary(id) => {
-                    let callee=module.declare_func_in_func(functions[id.0], builder.func);
-                    builder.ins().call(callee, &[transfer]);
-                    continue;
-                }
                 Instruction::Safepoint => {
                     if let Some((has_work, safe_point)) = gc.filter(|_| busy_fallback.is_none()) {
                         // The flag is mutable (retain/release and GC calls may

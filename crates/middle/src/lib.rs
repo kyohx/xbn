@@ -90,8 +90,6 @@ pub struct Slot(pub usize);
 pub enum Instruction {
     /// A statement or loop edge where live managed values have owners.
     Safepoint,
-    /// Nonthrowing imported module cleanup; safe even after partial initialization.
-    FinishLibrary(FunctionId),
     RecordFailure {
         code: FailureCode,
         span: Span,
@@ -468,13 +466,6 @@ pub fn lower(program: &HirProgram) -> MirProgram {
             lower_function(function, globals)
         })
         .collect();
-    if !program.libraries.finalizers.is_empty() {
-        for block in &mut functions[program.entry.0].blocks {
-            if matches!(block.terminator,Some(Terminator::Return(_) | Terminator::Signal)) {
-                block.instructions.extend(program.libraries.finalizers.iter().rev().copied().map(Instruction::FinishLibrary));
-            }
-        }
-    }
     tiny_calls::expand(&mut functions);
     MirProgram {
         libraries:program.libraries.clone(),

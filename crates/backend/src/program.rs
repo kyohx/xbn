@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct ProgramSymbols {
     pub functions: Vec<FuncId>,
     pub globals: Vec<DataId>,
+    pub lifecycle: Option<library::Lifecycle>,
 }
 
 impl ProgramSymbols {
@@ -34,7 +35,10 @@ impl ProgramSymbols {
             globals.push(id);
         }
 
+        let lifecycle =
+            library::Lifecycle::declare(module, &program.libraries.lifecycle, &function_ids)?;
         Ok(Self {
+            lifecycle,
             functions: function_ids,
             globals,
         })
@@ -64,12 +68,16 @@ impl ProgramSymbols {
             .zip(self.functions.iter().copied())
             .enumerate()
         {
-            if let Some(name)=program.libraries.imports.get(&index) {
-                library::import_bridge(module,builder_context,id,function,name)?;
+            if let Some(name) = program.libraries.imports.get(&index) {
+                let attempt = self
+                    .lifecycle
+                    .as_ref()
+                    .and_then(|hooks| hooks.attempt(index));
+                library::import_bridge(module, builder_context, id, function, name, attempt)?;
                 continue;
             }
-            if let Some(name)=program.libraries.exports.get(&index) {
-                library::export_bridge(module,builder_context,id,function,name)?;
+            if let Some(name) = program.libraries.exports.get(&index) {
+                library::export_bridge(module, builder_context, id, function, name)?;
             }
             let layout = function
                 .yield_kind

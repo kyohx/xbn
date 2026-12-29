@@ -6,6 +6,7 @@ pub(super) fn define(
     symbol: &str,
     user_main: FuncId,
     runtime: &RuntimeIds,
+    lifecycle: Option<&library::Lifecycle>,
 ) -> BackendResult<()> {
     let target_config = module.target_config();
     let entry_sig = status_signature(module, 0);
@@ -40,6 +41,12 @@ pub(super) fn define(
         }
         let call = builder.ins().call(user_main_ref, &[address]);
         let status = builder.inst_results(call)[0];
+        let status = match lifecycle {
+            Some(lifecycle) => {
+                lifecycle.finish(module, &mut builder, status, address, runtime.release)
+            }
+            None => status,
+        };
         let report = builder.ins().call(report_ref, &[status, address]);
         let status = builder.inst_results(report)[0];
         // Language cleanup and diagnostic rendering are complete. Keep the
