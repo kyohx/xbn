@@ -102,6 +102,12 @@ endfunc
         original.replace(packages["words"])
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
+        # Archive ownership validation must be independent of import order.
+        reverse = app / "reverse.xbn"
+        reverse.write_text((app / "main.xbn").read_text().replace(
+            "import words\nimport counts", "import counts\nimport words", 1))
+        run(args.xbn, "check", reverse.name, **consume)
+        assert run(args.xbn, "run", reverse.name, capture_output=True, **consume).stdout == expected
         run(args.xbn, "test", "--quiet", "test_native.xbn", **consume)
         exe = app / ("app.exe" if os.name == "nt" else "app")
         run(args.xbn, "build", "main.xbn", "-o", exe, **consume)
