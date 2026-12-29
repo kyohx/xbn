@@ -16,6 +16,19 @@ grep -F '1 passed, 0 failed, 0 errors' "$libcase/test.out" >/dev/null
 printf '%s\n' 'import meter' 'func main()' '    print(meter.internal_only())' 'endfunc' > "$libcase/app/src/private.xbn"
 if standalone_execute check "$libcase/app/src/private.xbn" 2>"$libcase/private.err"; then exit 1; fi
 grep -F 'internal_only' "$libcase/private.err" >/dev/null
+# A separately compiled scalar loop must also advance its caller's pending GC.
+gc_case="$libcase/gc"
+mkdir -p "$gc_case"
+cp "$fixtures/gc/support.xbn" "$gc_case/support.xbn"
+sed 's/^import \.gc_count$/import gc_count/' "$fixtures/gc/auto.xbn" > "$gc_case/auto.xbn"
+standalone_execute build --emit=lib "$fixtures/gc/gc_count.xbn" -o "$gc_case/gc_count.xbn.lib"
+printf '%s\n' '[dependencies]' 'gc_count = "gc_count.xbn.lib"' > "$gc_case/xbn.toml"
+standalone_execute run "$fixtures/gc/auto.xbn" > "$gc_case/source.out"
+standalone_execute run "$gc_case/auto.xbn" > "$gc_case/binary.out"
+printf '%s\n' '20000 false' 'true' '20000 false' > "$gc_case/expected"
+cmp "$gc_case/expected" "$gc_case/source.out"
+cmp "$gc_case/source.out" "$gc_case/binary.out"
+
 # An explicit dot still resolves local source, even if the manifest registers
 # a binary of the same name. The unqualified import above must not select this.
 printf '%s\n' 'pub func local_value() -> int' '    return 99' 'endfunc' > "$libcase/app/src/meter.xbn"

@@ -69,10 +69,10 @@ impl RuntimeIds {
         } else {
             None
         };
-        // A pure scalar program cannot create a candidate. Do not link the
-        // collector or penalize its loops. Decide program-wide, not per function:
-        // a scalar-only callee can make progress for a cycle left by its caller.
-        let gc = if check_allocations.is_some() {
+        // Only a closed scalar program can rule out pending GC. A separately
+        // compiled library must service work left by its caller, even when its
+        // own functions never allocate. Scalar loops still use their idle path.
+        let gc = if check_allocations.is_some() || program.libraries.cleanup.is_some() {
             let sig = module.make_signature();
             Some(GcHooks {
                 has_work: module.declare_data("xb_gc_has_work", Linkage::Import, true, false)?,
