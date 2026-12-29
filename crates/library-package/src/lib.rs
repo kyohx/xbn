@@ -1,5 +1,6 @@
 //! Version 1 of the XBN external-library container. Never extract names supplied by the archive.
 mod archive;
+mod coff_identity;
 mod config;
 mod elf_identity;
 mod manifest;

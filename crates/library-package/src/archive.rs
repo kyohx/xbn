@@ -16,7 +16,8 @@ fn member_bytes(archive: &[u8], range: (u64, u64)) -> Option<&[u8]> {
 
 /// Rust staticlibs can carry identical upstream objects (e.g. libstd). Permit
 /// repeated strong definitions only for byte-identical complete members, including
-/// relocations; ELF file-name metadata may differ (see elf_identity). Compare each shared member pair just once, not once per symbol.
+/// relocations. Local ELF/COFF file-name metadata may differ; see the identity
+/// checks for each format. Compare each shared member pair just once.
 pub fn check_compatible<'a>(
     libraries: impl IntoIterator<Item = (&'a str, &'a [u8], &'a StrongDefinitions)>,
 ) -> Result<(), String> {
@@ -32,7 +33,9 @@ pub fn check_compatible<'a>(
             }
             let left = member_bytes(other, other_range).ok_or("invalid archive member range")?;
             let right = member_bytes(archive, range).ok_or("invalid archive member range")?;
-            if !super::elf_identity::equivalent(left, right) {
+            if !super::elf_identity::equivalent(left, right)
+                && !super::coff_identity::equivalent(left, right)
+            {
                 return Err(format!(
                     "conflicting strong native symbol {} in {prev} and {lib}",
                     String::from_utf8_lossy(name)
