@@ -70,12 +70,17 @@ fn read(json: &[u8]) -> Result<Api, String> {
 /// Consumers must type-check this program in its own module namespace and
 /// resolve its standard imports through exactly the same resolver as source.
 pub fn decode(module: &str, json: &[u8]) -> Result<Program, String> {
-    read(json)?.declarations(module).map(|(p, _)| p)
+    decode_with_symbols(module, json).map(|(p, _)| p)
+}
+
+/// The compiler uses both outputs; parse the common metadata just once.
+pub fn decode_with_symbols(module: &str, json: &[u8]) -> Result<(Program, Vec<String>), String> {
+    read(json)?.declarations(module)
 }
 
 /// Use the same validation for all payloads when packaging a native library.
 pub fn symbols(module: &str, json: &[u8]) -> Result<Vec<String>, String> {
-    read(json)?.declarations(module).map(|(_, s)| s)
+    decode_with_symbols(module, json).map(|(_, s)| s)
 }
 
 fn ctor_arities(record: &Record) -> Option<RangeInclusive<usize>> {
