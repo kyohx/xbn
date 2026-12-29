@@ -72,5 +72,6 @@ XBN
     printf '200\nuntrusted\n' > "$workdir/expected"
     cmp "$workdir/expected" "$workdir/result"
 )
+sh tests/macos-library-system.sh "$compiler"
 . ./tests/standalone-execution.sh
 printf 'Standalone macOS build tests passed\n'

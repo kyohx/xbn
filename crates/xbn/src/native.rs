@@ -472,3 +472,40 @@ fn linux_external_link_discards_unused_runtime_sections() {
     .unwrap();
     assert!(command.get_args().any(|arg| arg == "-Wl,--gc-sections"));
 }
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    fn input(module: &str, owner: &str) -> LibraryInput {
+        LibraryInput {
+            module: module.into(),
+            target: "aarch64-apple-darwin".into(),
+            archive: vec![],
+            system_imports: vec![xb_library_package::SystemImport {
+                install_name: owner.into(),
+                symbols: vec!["_clock_probe".into()],
+            }],
+        }
+    }
+
+    #[test]
+    fn system_import_binding_is_independent_of_module_order() {
+        let make = |different| {
+            let one = "/usr/lib/libSystem.B.dylib";
+            let two = if different {
+                "/usr/lib/libiconv.2.dylib"
+            } else {
+                one
+            };
+            vec![input("first", one), input("second", two)]
+        };
+        assert!(validate_library_inputs(&make(false)).is_ok());
+        let mut conflicts = make(true);
+        for _ in 0..2 {
+            let error = validate_library_inputs(&conflicts).unwrap_err();
+            assert!(error.contains("_clock_probe"));
+            conflicts.reverse();
+        }
+    }
+}

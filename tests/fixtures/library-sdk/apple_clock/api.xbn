@@ -1,0 +1,2 @@
+pub func available() -> bool
+endfunc
