@@ -13,4 +13,4 @@ crate-type = ["staticlib"]
 xb-library-sdk = { path = "../../../../crates/library-sdk" }
 
 [build-dependencies]
-xb-library-sdk = { path = "../../../../crates/library-sdk", features = ["publisher"] }
+xb-library-sdk-publisher = { path = "../../../../crates/library-sdk/publisher" }

@@ -1,5 +1,5 @@
 fn main() {
-    xb_library_sdk::publisher::Bindings::new("words")
+    xb_library_sdk_publisher::Bindings::new("words")
         .thread_safe("decorate")
         .initialize("start")
         .finalize("finish")

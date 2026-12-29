@@ -2,8 +2,6 @@
 //!
 //! Native callbacks operate on Rust-owned values and return `Result<T, Error>`.
 //! Do not link the XBN runtime into a library: the executable supplies its services.
-#[cfg(feature = "publisher")]
-pub mod publisher;
 
 #[derive(Debug, Clone)]
 pub struct Error {

@@ -22,7 +22,7 @@ fn decorate(value: String) -> Result<String, Error> {
 }
 ```
 
-`Cargo.toml` は [サンプル](../../tests/fixtures/library-sdk/words/Cargo.toml)を参照してください。`crate-type` は `staticlib` です。通常の依存では SDK の既定機能を使い、ビルド時の依存だけに `publisher` を指定します。配布先の XBN と同じ版の SDK と、XBN の [固定 Rust ツールチェーン](../../rust-toolchain.toml)を使います。
+`Cargo.toml` は [サンプル](../../tests/fixtures/library-sdk/words/Cargo.toml)を参照してください。`crate-type` は `staticlib` です。通常の依存には `xb-library-sdk`、ビルド時の依存には `xb-library-sdk-publisher` を指定します。配布先の XBN と同じ版の SDK と、XBN の [固定 Rust ツールチェーン](../../rust-toolchain.toml)を使います。
 
 ## 配布ファイルを作る
 
@@ -33,7 +33,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 export XBN_SDK_METADATA_DIR="$PWD/target/words-api"
 target=aarch64-apple-darwin
 cargo build --release --target "$target" --manifest-path tests/fixtures/library-sdk/words/Cargo.toml
-cargo run --locked -p xb-library-sdk --features publisher --bin xbn-sdk-pack -- \
+cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
   words 0.1.0 "$XBN_SDK_METADATA_DIR/words.api.json" target/words.xbn.lib \
   "$target=$CARGO_TARGET_DIR/$target/release/libfixture_words.a"
 ```

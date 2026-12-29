@@ -27,7 +27,7 @@ python3 "$repo/scripts/macos-library-imports.py" "$tmp/probe" _CFAbsoluteTimeGet
 if python3 "$repo/scripts/macos-library-imports.py" "$tmp/probe" _XbnMissingClock > /dev/null 2>&1; then
     echo 'publisher accepted an unresolved OS import' >&2; exit 1
 fi
-cargo build --locked --manifest-path "$repo/Cargo.toml" -p xb-library-sdk --features publisher --bin xbn-sdk-pack --target-dir "$tmp/tools"
+cargo build --locked --manifest-path "$repo/Cargo.toml" -p xb-library-sdk-publisher --bin xbn-sdk-pack --target-dir "$tmp/tools"
 pack=$tmp/tools/debug/xbn-sdk-pack
 api=$tmp/metadata/apple_clock.api.json
 # A legacy iOS deployment command must not be mistaken for macOS simply

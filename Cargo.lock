@@ -1618,6 +1618,10 @@ dependencies = [
 [[package]]
 name = "xb-library-sdk"
 version = "0.2.2"
+
+[[package]]
+name = "xb-library-sdk-publisher"
+version = "0.2.2"
 dependencies = [
  "same-file",
  "serde_json",

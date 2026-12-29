@@ -1,5 +1,5 @@
 fn main() {
-    xb_library_sdk::publisher::Bindings::new("counts")
+    xb_library_sdk_publisher::Bindings::new("counts")
         .initialize("start")
         .finalize("finish")
         .generate("api.xbn")

@@ -78,7 +78,11 @@ def main():
             shutil.copytree(FIXTURE / module, crate, ignore=shutil.ignore_patterns("target", "Cargo.lock"))
             manifest = crate / "Cargo.toml"
             # Serialize paths as TOML basic strings (including Windows backslashes).
-            manifest.write_text(manifest.read_text().replace('"../../../../crates/library-sdk"', json.dumps(str(sdk))))
+            manifest.write_text(
+                manifest.read_text()
+                .replace('"../../../../crates/library-sdk"', json.dumps(str(sdk)))
+                .replace('"../../../../crates/library-sdk/publisher"', json.dumps(str(sdk / "publisher")))
+            )
             shutil.copy(ROOT / "Cargo.lock", crate / "Cargo.lock")
             run("cargo", "build", "--release", "--target", args.target, "--manifest-path", manifest, env=author_env)
             # The Windows GNU staticlib uses .a; MSVC names archives .lib.

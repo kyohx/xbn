@@ -3,21 +3,3 @@ name = "xb-library-sdk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-
-# Native code uses the default, dependency-free interface. Publisher tools run
-# on the build host, never in the delivered library.
-[features]
-publisher = ["dep:same-file", "dep:xb-abi", "dep:xb-syntax", "dep:xb-library-api", "dep:xb-library-package", "dep:serde_json"]
-
-[dependencies]
-same-file = { version = "1", optional = true }
-xb-abi = { path = "../abi", optional = true }
-xb-syntax = { path = "../syntax", optional = true }
-xb-library-api = { path = "../library-api", optional = true }
-xb-library-package = { path = "../library-package", optional = true }
-serde_json = { version = "1", optional = true }
-
-[[bin]]
-name = "xbn-sdk-pack"
-path = "src/bin/pack.rs"
-required-features = ["publisher"]
