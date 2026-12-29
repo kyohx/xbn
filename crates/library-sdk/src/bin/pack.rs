@@ -1,9 +1,25 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 use xb_library_package::{Manifest, write_package_checked};
+
+fn read_bounded(path: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err(format!("{path}: expected a regular file"));
+    }
+    let mut buf = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{path}: {e}"))?;
+    if buf.len() as u64 > limit {
+        return Err(format!("{path}: exceeds {limit} bytes"));
+    }
+    Ok(buf)
+}
 
 fn pack(args: &[String]) -> Result<(), String> {
     let [module, version, api_path, out, targets @ ..] = args else {
@@ -11,7 +27,7 @@ fn pack(args: &[String]) -> Result<(), String> {
     };
     let (system_imports, targets) = match targets {
         [flag, file, rest @ ..] if flag == "--system-imports" => {
-            let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            let bytes = read_bounded(file, 64 << 10)?;
             (
                 serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?,
                 rest,
@@ -22,7 +38,7 @@ fn pack(args: &[String]) -> Result<(), String> {
     if targets.is_empty() {
         return Err(usage());
     }
-    let api = fs::read(api_path).map_err(|e| format!("{api_path}: {e}"))?;
+    let api = read_bounded(api_path, xb_library_package::MAX_API_BYTES)?;
     let mut required: BTreeSet<_> = xb_library_api::symbols(module, &api)?.into_iter().collect();
     required.insert(xb_library_sdk::publisher::signature_marker(module, &api));
     let mut archives = BTreeMap::new();

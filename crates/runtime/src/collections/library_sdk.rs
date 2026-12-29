@@ -31,32 +31,39 @@ pub unsafe extern "C" fn xbn_sdk_v1_read_bytes(
 }
 
 /// # Safety
-/// `ptr` is readable for `len` bytes. Kind 0 supplies valid UTF-8 (a Rust
-/// String); kind 1 arbitrary bytes. The returned word owns one runtime share.
+/// Nonempty input is readable for `len` bytes. Returns one owned reference
+/// or zero for an unknown kind or malformed UTF-8. A null, empty view is valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xbn_sdk_v1_new_bytes(ptr: *const u8, len: usize, kind: u32) -> Word {
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    };
     match kind {
-        0 => object(Object::Text(
-            unsafe { std::str::from_utf8_unchecked(bytes) }.into(),
-        )),
+        0 => std::str::from_utf8(bytes).map_or(0, |s| object(Object::Text(s.into()))),
         1 => object(Object::Bytes(bytes.to_vec())),
-        _ => std::process::abort(), // Impossible with a conforming SDK.
+        _ => 0,
     }
 }
 
 /// # Safety
 /// `env` points to a live initialized pending slot. The message is borrowed
-/// UTF-8 for this call only. Replacing pending consumes its previous owner.
+/// bytes for this call only. Replacing pending consumes its previous owner.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xbn_sdk_v1_fail(env: Word, kind: u32, msg: *const u8, len: usize) -> i32 {
-    let message = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(msg, len)) };
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(msg, len) }
+    };
+    let message = String::from_utf8_lossy(bytes).into_owned();
     let kind = if kind == 1 {
         ExceptionKind::ValueError
     } else {
         ExceptionKind::Error
     };
-    let error = exceptions::exception_value(kind, message.to_owned());
+    let error = exceptions::exception_value(kind, message);
     let previous = unsafe { (env as *mut Word).replace(error) };
     drop(unsafe { Handle::from_owned_word(previous) });
     EXCEPTION_SIGNAL
@@ -92,6 +99,15 @@ mod tests {
             assert!(!h.tracked); // a string/bytes leaf never holds a GC edge
             drop(h);
         }
+    }
+
+    #[test]
+    fn accepts_null_empty_view_but_not_invalid_text_or_kind() {
+        let empty = unsafe { xbn_sdk_v1_new_bytes(ptr::null(), 0, 0) };
+        assert_ne!(empty, 0);
+        drop(unsafe { Handle::from_owned_word(empty) });
+        assert_eq!(unsafe { xbn_sdk_v1_new_bytes([0xff].as_ptr(), 1, 0) }, 0);
+        assert_eq!(unsafe { xbn_sdk_v1_new_bytes(ptr::null(), 0, 2) }, 0);
     }
 
     #[test]
