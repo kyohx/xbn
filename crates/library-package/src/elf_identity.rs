@@ -81,6 +81,13 @@ fn compare(left: &[u8], right: &[u8]) -> Option<bool> {
             elf::SHT_STRTAB if id == section_names || id == strings => continue,
             elf::SHT_SYMTAB if id == symtab && x.sh_flags(e) == 0 => continue,
             elf::SHT_NULL | elf::SHT_PROGBITS | elf::SHT_NOBITS | elf::SHT_NOTE => {}
+            // x86-64 uses its architecture-specific section type for the
+            // unwind information. Like PROGBITS, compare its entire payload;
+            // the following RELA check also retains its relocation records.
+            elf::SHT_X86_64_UNWIND
+                if h.e_machine.get(e) == elf::EM_X86_64
+                    && ta.section_name(e, x).ok()? == b".eh_frame"
+                    && x.sh_flags(e) == u64::from(elf::SHF_ALLOC) => {}
             elf::SHT_RELA => {
                 let (entries, table) = x.rela(e, left).ok()??;
                 if table != symtab
@@ -203,5 +210,69 @@ mod tests {
             SymbolScope::Dynamic,
         );
         assert!(!equivalent(&a, &b));
+    }
+
+    #[test]
+    fn x86_64_unwind_data_is_compared_without_ignoring_other_machine_sections() {
+        let make = |arch, file: &str, name: &str, value, addend| {
+            let mut obj = Writer::new(BinaryFormat::Elf, arch, Endianness::Little);
+            obj.add_file_symbol(file.as_bytes().to_vec());
+            let section = obj.add_section(
+                vec![],
+                name.as_bytes().to_vec(),
+                object::SectionKind::Elf(elf::SHT_X86_64_UNWIND),
+            );
+            obj.section_mut(section).flags = object::SectionFlags::Elf {
+                sh_flags: u64::from(elf::SHF_ALLOC),
+            };
+            obj.append_section_data(section, &[value; 8], 8);
+            let target = obj.add_symbol(Symbol {
+                name: b"target".to_vec(),
+                value: 0,
+                size: 0,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Unknown,
+                weak: false,
+                section: SymbolSection::Undefined,
+                flags: SymbolFlags::None,
+            });
+            obj.add_relocation(
+                section,
+                Relocation {
+                    offset: 0,
+                    symbol: target,
+                    addend,
+                    flags: RelocationFlags::Elf {
+                        r_type: if arch == Architecture::X86_64 {
+                            elf::R_X86_64_PC32
+                        } else {
+                            elf::R_AARCH64_PREL32
+                        },
+                    },
+                },
+            )
+            .unwrap();
+            obj.write().unwrap()
+        };
+        let a = make(Architecture::X86_64, "file1", ".eh_frame", 1, 0);
+        let b = make(Architecture::X86_64, "file2", ".eh_frame", 1, 0);
+        assert_ne!(a, b);
+        assert!(equivalent(&a, &b));
+        assert!(!equivalent(
+            &a,
+            &make(Architecture::X86_64, "file2", ".eh_frame", 2, 0)
+        ));
+        assert!(!equivalent(
+            &a,
+            &make(Architecture::X86_64, "file2", ".eh_frame", 1, 4)
+        ));
+        for (arch, name) in [
+            (Architecture::Aarch64, ".eh_frame"),
+            (Architecture::X86_64, ".extension"),
+        ] {
+            let first = make(arch, "file1", name, 1, 0);
+            let second = make(arch, "file2", name, 1, 0);
+            assert!(!equivalent(&first, &second));
+        }
     }
 }
