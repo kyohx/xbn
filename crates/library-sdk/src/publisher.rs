@@ -161,16 +161,7 @@ fn rust_name(name: &str) -> Result<String, String> {
     Ok(format!("r#{name}"))
 }
 
-/// Detect accidentally switching API files or target archives with equal C
-/// arities but different value types. This is not a publisher signature.
-pub fn signature_marker(module: &str, api: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, api);
-    let mut name = format!("xbn_sdk_signature_{module}_");
-    for b in digest.as_ref() {
-        write!(name, "{b:02x}").unwrap();
-    }
-    name
-}
+pub use xb_library_api::signature_marker;
 
 #[cfg(test)]
 mod tests {

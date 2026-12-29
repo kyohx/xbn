@@ -7,7 +7,7 @@ rust-version.workspace = true
 # Native code uses the default, dependency-free interface. Publisher tools run
 # on the build host, never in the delivered library.
 [features]
-publisher = ["dep:xb-abi", "dep:xb-syntax", "dep:xb-library-api", "dep:xb-library-package", "dep:ring", "dep:serde_json"]
+publisher = ["dep:xb-abi", "dep:xb-syntax", "dep:xb-library-api", "dep:xb-library-package", "dep:serde_json"]
 
 [dependencies]
 xb-abi = { path = "../abi", optional = true }
@@ -15,7 +15,6 @@ xb-syntax = { path = "../syntax", optional = true }
 xb-library-api = { path = "../library-api", optional = true }
 xb-library-package = { path = "../library-package", optional = true }
 serde_json = { version = "1", optional = true }
-ring = { version = "0.17.14", optional = true }
 
 [[bin]]
 name = "xbn-sdk-pack"

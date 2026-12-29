@@ -3,6 +3,8 @@
 //! and omitted-arity calls execute **only** in the linked native archive.
 mod decode;
 mod encode;
+mod fingerprint;
+pub use fingerprint::{signature_marker, verify_signature};
 #[cfg(test)]
 mod tests;
 mod ty;

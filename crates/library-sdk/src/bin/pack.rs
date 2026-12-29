@@ -39,8 +39,7 @@ fn pack(args: &[String]) -> Result<(), String> {
         return Err(usage());
     }
     let api = read_bounded(api_path, xb_library_package::MAX_API_BYTES)?;
-    let mut required: BTreeSet<_> = xb_library_api::symbols(module, &api)?.into_iter().collect();
-    required.insert(xb_library_sdk::publisher::signature_marker(module, &api));
+    let required: BTreeSet<_> = xb_library_api::symbols(module, &api)?.into_iter().collect();
     let mut archives = BTreeMap::new();
     let mut entries = BTreeMap::new();
     for target in targets {
@@ -67,6 +66,14 @@ fn pack(args: &[String]) -> Result<(), String> {
         &api,
         &archives,
         |target, symbols| {
+            xb_library_api::verify_signature(module, &api, symbols)
+                .map_err(|e| format!("{target}: {e}"))?;
+            if let Some(extra) = symbols
+                .iter()
+                .find(|s| s.starts_with("xbn1_") && !required.contains(*s))
+            {
+                return Err(format!("{target}: undeclared native entry: {extra}"));
+            }
             if let Some(missing) = required.difference(symbols).next() {
                 Err(format!(
                     "{target}: archive does not implement this API (missing {missing})"

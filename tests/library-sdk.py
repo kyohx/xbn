@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/library-sdk"
@@ -75,6 +76,23 @@ endfunc
             empty = base / "empty-path"
             empty.mkdir()
             consume["env"]["PATH"] = str(empty)
+        # Late mix-up (after packing): use a valid ZIP and an unchanged native
+        # archive. Names/arity and target still match, but the return type does
+        # not. The consumer must reject it at check time, before any call.
+        original = base / "original-words.lib"
+        packages["words"].rename(original)
+        with zipfile.ZipFile(original) as src, zipfile.ZipFile(packages["words"], "w") as dest:
+            for member in src.namelist():
+                data = src.read(member)
+                if member == "api.json":
+                    api = json.loads(data)
+                    fn = next(f for f in api["functions"] if f["name"] == "decorate")
+                    fn["result"] = "int"
+                    data = json.dumps(api).encode()
+                dest.writestr(member, data)
+        rejected = subprocess.run([args.xbn, "check", "main.xbn"], text=True, capture_output=True, **consume)
+        assert rejected.returncode and "signature" in rejected.stderr.lower(), rejected
+        original.replace(packages["words"])
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
         run(args.xbn, "test", "--quiet", "test_native.xbn", **consume)
