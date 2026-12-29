@@ -97,12 +97,9 @@ impl BundledLinker {
                 "-ignore_auto_link",
                 "-no_implicit_dylibs",
             ]);
-        // The runtime and Rust libraries can contain the same Rust standard
-        // library objects. Resolve from the runtime first; omit unreachable
-        // members and OS calls from independently compiled staticlibs.
-        if !external.is_empty() {
-            command.arg("-dead_strip");
-        }
+        // The runtime also publishes Rust APIs for external libraries. Only
+        // machine code reachable from this program belongs in its executable.
+        command.arg("-dead_strip");
         let (runtime, system) = self.libraries.split_at(1);
         link_bundled_object(command, object, runtime, external, system, output)
     }

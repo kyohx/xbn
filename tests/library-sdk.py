@@ -145,6 +145,16 @@ endfunc
             if error:
                 assert any(line.endswith(error) for line in result.stderr.splitlines()), result
             assert "生存オブジェクト" not in result.stderr, result
+        # Source-backed and independently built Rust modules share one XBN runtime.
+        source = app / "numbers.xbn"
+        source.write_text("pub func twice(value: int) -> int\n    return value * 2\nendfunc\n")
+        run(args.xbn, "build", "--emit=lib", source.name, "-o", libs / "numbers.xbn.lib", **consume)
+        with (app / "xbn.toml").open("a") as manifest:
+            manifest.write('\nnumbers = "lib/numbers.xbn.lib"\n')
+        mixed = app / "mixed.xbn"
+        mixed.write_text("import numbers\nimport words\nimport counts\nfunc main()\n"
+                         '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\nendfunc\n')
+        assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == "[ok] 20\n"
         shutil.rmtree(libs)
         assert run(exe, capture_output=True, **consume).stdout == expected
     print("SDK: two native libraries, metadata, exceptions and standalone execution passed")

@@ -65,3 +65,5 @@ mv "$lib" "$tmp/removed-package"
 test "$("$tmp/app/program")" = true
 otool -L "$tmp/app/program" | grep '/System/Library/Frameworks/CoreFoundation.framework/' >/dev/null
 echo 'macOS external library system API passed (without SDK or package at run time)'
+# Two publishers may use std entry points that the compiler runtime does not call.
+python3 "$repo/tests/library-sdk.py" "$compiler" "$pack" "$target" --no-tools

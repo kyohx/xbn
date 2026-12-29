@@ -27,8 +27,20 @@ output_dir="$target_dir/standalone"
 mkdir -p "$output_dir"
 bundle=$(mktemp -d "$output_dir/.macos-bundle.XXXXXXXX")
 trap 'rm -rf "$bundle"' EXIT
-runtime="$target_dir/$host/distribution-runtime/libxb_runtime.a"
-runtime_build=$(xbn_time 'Standalone runtime Cargo build' cargo rustc --locked --target-dir "$target_dir" --target "$host" \
+runtime_archive="$target_dir/$host/distribution-runtime/libxb_runtime.a"
+runtime="$bundle/libxb_runtime.a"
+runtime_build=$(
+    # Use the Rust toolchain for Rust LTO; keep Apple Clang dependencies as Mach-O.
+    if [ "${CARGO_ENCODED_RUSTFLAGS+x}" ]; then
+        separator=$(printf '\037')
+        export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$separator}-Clinker-plugin-lto"
+    else
+        export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clinker-plugin-lto"
+    fi
+    export CFLAGS_aarch64_apple_darwin="${CFLAGS_aarch64_apple_darwin:+$CFLAGS_aarch64_apple_darwin }-fno-lto"
+    export CXXFLAGS_aarch64_apple_darwin="${CXXFLAGS_aarch64_apple_darwin:+$CXXFLAGS_aarch64_apple_darwin }-fno-lto"
+    export CARGO_PROFILE_DISTRIBUTION_RUNTIME_LTO=off
+    xbn_time 'Standalone runtime Cargo build' cargo rustc --locked --target-dir "$target_dir" --target "$host" \
     --profile distribution-runtime -p xb-runtime -- --print native-static-libs 2>&1) || {
     printf '%s\n' "$runtime_build" >&2
     exit 1
@@ -40,6 +52,9 @@ printf '%s\n' "$runtime_build" >&2
 # The compiler driver supplies libSystem itself.
 native_libs=$(printf '%s\n' "$runtime_build" | sed -n 's/^note: native-static-libs: //p' |
     sed -E 's/(^| )-lSystem( |$)/ /')
+xbn_time 'Standalone open-world ThinLTO' python3 scripts/package-macos-runtime.py \
+    "$runtime_archive" "$runtime" "$linker" "$MACOSX_DEPLOYMENT_TARGET" "$sdk_version" \
+    "$(xcrun --sdk macosx --show-sdk-path)" "$native_libs"
 printf 'int main(void) { return 0; }\n' > "$bundle/probe.c"
 xbn_time 'Standalone SDK link probe' xcrun --sdk macosx cc "$bundle/probe.c" -Wl,-no_implicit_dylibs \
     -Xlinker -force_load -Xlinker "$runtime" $native_libs -o "$bundle/probe"
