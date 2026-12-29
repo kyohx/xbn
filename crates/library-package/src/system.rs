@@ -60,6 +60,9 @@ pub(crate) fn validate(
                     return Err(format!("invalid native symbol {s:?}"));
                 };
                 if suffix.is_empty()
+                    || ["xb_", "xbn1_", "xbn_sdk_"]
+                        .iter()
+                        .any(|prefix| suffix.starts_with(prefix))
                     || s.len() > 255
                     || suffix.starts_with('.')
                     || !suffix

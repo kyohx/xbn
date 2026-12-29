@@ -309,6 +309,12 @@ fn macos_system_imports_are_structured_deduplicated_and_target_bound() {
         m.system_imports.insert(MAC.into(), vec![bad]);
         assert!(check(&m, &mut e).is_err());
     }
+    for reserved in ["_xb_release", "_xbn1_foo", "_xbn_sdk_v1_retain"] {
+        let mut bad = lib.clone();
+        bad.symbols = vec![reserved.into()];
+        m.system_imports.insert(MAC.into(), vec![bad]);
+        assert!(check(&m, &mut e).is_err());
+    }
     m.system_imports.insert(MAC.into(), vec![lib.clone(), lib]);
     assert!(check(&m, &mut e).is_err());
 }
