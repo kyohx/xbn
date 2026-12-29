@@ -83,6 +83,8 @@ endfunc
             empty = base / "empty-path"
             empty.mkdir()
             consume["env"]["PATH"] = str(empty)
+            for key in ("XBN_RUNTIME", "LIB", "LIBPATH"):
+                consume["env"].pop(key, None)
         # Late mix-up (after packing): use a valid ZIP and an unchanged native
         # archive. Names/arity and target still match, but the return type does
         # not. The consumer must reject it at check time, before any call.
@@ -149,13 +151,17 @@ endfunc
         source = app / "numbers.xbn"
         source.write_text("pub func twice(value: int) -> int\n    return value * 2\nendfunc\n")
         run(args.xbn, "build", "--emit=lib", source.name, "-o", libs / "numbers.xbn.lib", **consume)
+        source.unlink()
         with (app / "xbn.toml").open("a") as manifest:
             manifest.write('\nnumbers = "lib/numbers.xbn.lib"\n')
         mixed = app / "mixed.xbn"
         mixed.write_text("import numbers\nimport words\nimport counts\nfunc main()\n"
                          '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\nendfunc\n')
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == "[ok] 20\n"
+        mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
+        run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)
         shutil.rmtree(libs)
+        assert run(mixed_exe, capture_output=True, **consume).stdout == "[ok] 20\n"
         assert run(exe, capture_output=True, **consume).stdout == expected
     print("SDK: two native libraries, metadata, exceptions and standalone execution passed")
 

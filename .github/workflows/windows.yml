@@ -112,7 +112,7 @@ jobs:
       - name: Run workspace tests
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Rust workspace tests' -- cargo test --workspace --locked --target x86_64-pc-windows-msvc
       - name: Build the compiler and runtime
-        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke compiler and runtime build' -- cargo build --locked --release --target-dir "$env:XBN_SMOKE_TARGET_DIR" --target x86_64-pc-windows-msvc -p xbn -p xb-runtime --features xb-runtime/track-allocations
+        run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke compiler and runtime build' -- cargo build --locked --release --target-dir "$env:XBN_SMOKE_TARGET_DIR" --target x86_64-pc-windows-msvc -p xbn -p xb-runtime -p xb-library-sdk --features xb-runtime/track-allocations,xb-library-sdk/publisher
       - name: Run native smoke tests
         timeout-minutes: 6
         run: python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Smoke execution tests' -- pwsh -NoProfile -File tests/windows-smoke.ps1 -Xbn "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe"
@@ -141,6 +141,23 @@ jobs:
         timeout-minutes: 6
         run: |
           python scripts/ci-cache.py run --metrics "$env:RUNNER_TEMP/xbn-ci-metrics" --phase 'Local standalone verification' -- pwsh -NoProfile -Command '$env:Path = "$env:SystemRoot\System32;$env:SystemRoot"; Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue; ./tests/windows-smoke.ps1 -Xbn "$env:XBN_STANDALONE_TARGET_DIR/standalone/xbn.exe" -Python $env:XBN_SMOKE_PYTHON'
+      - name: Verify mixed external libraries with standalone Windows GNU
+        id: standalone-libraries
+        env:
+          MSYS_ROOT: ${{ steps.mingw.outputs.msys2-location }}
+          CARGO_TARGET_DIR: ${{ env.XBN_SMOKE_TARGET_DIR }}
+          PYTHONUTF8: '1'
+        run: |
+          # MinGW is available to the Rust library publishers only.
+          $env:Path = "$env:MSYS_ROOT/ucrt64/bin;$env:Path"
+          & $env:XBN_SMOKE_PYTHON tests/library-sdk.py "$env:XBN_STANDALONE_TARGET_DIR/standalone/xbn.exe" "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn-sdk-pack.exe" x86_64-pc-windows-gnu --no-tools
+      - name: Verify mixed external libraries with the MSVC development compiler
+        if: "!cancelled() && (steps.standalone-libraries.outcome == 'success' || steps.standalone-libraries.outcome == 'failure')"
+        env:
+          CARGO_TARGET_DIR: ${{ env.XBN_SMOKE_TARGET_DIR }}
+          PYTHONUTF8: '1'
+        run: |
+          & $env:XBN_SMOKE_PYTHON tests/library-sdk.py "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe" "$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn-sdk-pack.exe" x86_64-pc-windows-msvc
       - name: Measure caches and stop sccache
         if: always()
         continue-on-error: true
