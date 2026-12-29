@@ -76,6 +76,7 @@ sample.xbn:2:22: エラー: 変数 `value` の初期値: 型が一致しませ�
 `meter.xbn` の公開関数や構造体を、ソースなしで使えるファイルにまとめます。出力先のディレクトリは先に作成してください。モジュール名は入力ファイル名から拡張子を除いた名前です。`main()` は不要です。
 
 ```sh
+mkdir -p lib
 xbn build --emit=lib meter.xbn -o lib/meter.xbn.lib --lib-version 1.0.0
 ```
 

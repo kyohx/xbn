@@ -639,6 +639,7 @@ XBN 製と Rust 製のライブラリを、同じ `.xbn.lib` 形式で配布す�
 `xbn build --emit=lib` でライブラリを生成する。ライブラリのソースには `main()` を要求しない。利用側では `xbn.toml` の `[dependencies]` にモジュール名とファイルのパスを指定する。相対パスは `xbn.toml` のあるディレクトリを基準に解決する。
 
 ```sh
+mkdir -p lib
 xbn build --emit=lib math_utils.xbn -o lib/math_utils.xbn.lib
 ```
 

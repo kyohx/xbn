@@ -25,3 +25,16 @@ standalone_execute build "$libcase/app/src/main.xbn" -o "$libcase/program"
 mv "$libcase/app/lib/meter.xbn.lib" "$libcase/removed-package"
 "$libcase/program" > "$libcase/build.out"
 cmp "$libcase/build.out" "$libcase/expected"
+
+# The same shared cycles must survive or be collected just as in source form.
+# Exercise globals, a suspended stream, a returned reference, a property
+# receiver and exceptional control flow across a compiled module boundary.
+cp "$fixtures/gc/support.xbn" "$libcase/source/support.xbn"
+standalone_execute build --emit=lib "$libcase/source/support.xbn" -o "$libcase/app/lib/support.xbn.lib"
+printf '%s\n' 'support = "lib/support.xbn.lib"' >> "$libcase/app/xbn.toml"
+rm "$libcase/source/support.xbn"
+sed 's/^import \.support$/import support/' "$fixtures/gc/roots.xbn" > "$libcase/app/src/roots.xbn"
+standalone_execute run "$fixtures/gc/roots.xbn" > "$libcase/source-roots.out"
+standalone_execute run "$libcase/app/src/roots.xbn" > "$libcase/binary-roots.out"
+cmp "$libcase/source-roots.out" "$libcase/binary-roots.out"
+grep -Fx 'false' "$libcase/binary-roots.out" >/dev/null
