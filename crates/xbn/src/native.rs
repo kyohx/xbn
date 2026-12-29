@@ -1,5 +1,6 @@
 #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -11,7 +12,7 @@ use std::process::{Command, ExitCode, ExitStatus};
 
 use crate::{
     EXECUTABLE_EXTENSION, OBJECT_EXTENSION, check_source_extension, compile,
-    project::{CheckedProject, Project},
+    project::{CheckedProject, LibraryInput, Project},
 };
 
 #[cfg(target_os = "linux")]
@@ -35,12 +36,13 @@ pub fn build_executable(project: CheckedProject, output: &Path) -> Result<(), St
     target_env = "msvc",
     not(xbn_windows_bundle)
 ))]
-pub fn build_executable(project: CheckedProject, output: &Path) -> Result<(), String> {
+pub fn build_executable(mut project: CheckedProject, output: &Path) -> Result<(), String> {
+    let libraries = project.take_library_inputs();
     let object = compile(project)?;
     stage_executable(output, |staged, executable| {
         let input = staged.join("program").with_extension(OBJECT_EXTENSION);
         write_object(&input, &object)?;
-        link_external(&input, executable)
+        link_external(&input, &libraries, executable)
     })
 }
 
@@ -56,29 +58,39 @@ pub fn build_executable(_project: CheckedProject, _output: &Path) -> Result<(), 
 #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
 fn build_bundled(
     linker: &BundledLinker,
-    project: CheckedProject,
+    mut project: CheckedProject,
     output: &Path,
 ) -> Result<(), String> {
+    let libraries = project.take_library_inputs();
     #[cfg(target_os = "linux")]
     let object = crate::compile_with(project, xb_backend::emit_standalone_object)?;
     #[cfg(any(target_os = "macos", windows))]
     let object = compile(project)?;
-    linker.link(&object, output)
+    linker.link(&object, &libraries, output)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn link_bundled_object(
     mut command: Command,
     object: &[u8],
+    before_external: &[impl AsRef<std::ffi::OsStr>],
+    external: &[LibraryInput],
     libraries: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     output: &Path,
 ) -> Result<(), String> {
     stage_executable(output, |staged, executable| {
         let input = staged.join("program").with_extension(OBJECT_EXTENSION);
         write_object(&input, object)?;
-        let result = command
+        command
             .arg(&input)
-            .args(libraries)
+            .args(before_external)
+            .args(stage_libraries(staged, external)?)
+            .args(libraries);
+        #[cfg(target_os = "macos")]
+        command.args(crate::standalone_macos::stage_system_stubs(
+            staged, external,
+        )?);
+        let result = command
             .arg("-o")
             .arg(executable)
             .output()
@@ -115,6 +127,87 @@ pub(super) fn stage_executable(
     })
 }
 
+/// Select the output ABI, not simply the compiler's host triple. Linux and
+/// Windows distributions embed a linker for a different libc/toolchain.
+pub fn library_target(external_runtime: bool) -> Result<&'static str, String> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let _ = external_runtime;
+        Ok("aarch64-apple-darwin")
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let musl =
+            cfg!(target_env = "musl") || (!external_runtime && crate::standalone::has_bundle()?);
+        match (cfg!(target_arch = "aarch64"), musl) {
+            (true, true) => Ok("aarch64-unknown-linux-musl"),
+            (true, false) => Ok("aarch64-unknown-linux-gnu"),
+            (false, true) => Ok("x86_64-unknown-linux-musl"),
+            (false, false) => Ok("x86_64-unknown-linux-gnu"),
+        }
+    }
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    {
+        Ok(if cfg!(xbn_windows_bundle) && !external_runtime {
+            "x86_64-pc-windows-gnu"
+        } else {
+            "x86_64-pc-windows-msvc"
+        })
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(
+            target_os = "linux",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(windows, target_arch = "x86_64", target_env = "msvc"),
+    )))]
+    {
+        let _ = external_runtime;
+        Err("外部ライブラリの出力ターゲットに対応していません".into())
+    }
+}
+
+/// The same OS symbol may be referenced by several packages, but its owner
+/// must agree. Never let link order silently resolve a disagreement.
+pub fn validate_library_inputs(inputs: &[LibraryInput]) -> Result<(), String> {
+    let mut owners = BTreeMap::new();
+    for input in inputs {
+        for import in &input.system_imports {
+            for symbol in &import.symbols {
+                if let Some(previous) = owners.insert(symbol.as_str(), import.install_name.as_str())
+                {
+                    if previous != import.install_name {
+                        return Err(format!(
+                            "{}: OS シンボル {symbol} のライブラリが一致しません ({previous}, {})",
+                            input.module, import.install_name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// All scratch names are ours, never filesystem names from package metadata.
+pub(super) fn stage_libraries(
+    staged: &Path,
+    libraries: &[LibraryInput],
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::with_capacity(libraries.len());
+    for (index, library) in libraries.iter().enumerate() {
+        let path = staged.join(format!("library-{index}.a"));
+        fs::write(&path, &library.archive)
+            .map_err(|error| format!("{}: ライブラリを書き込めません: {error}", library.module))?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 pub(super) fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes)
         .map_err(|error| format!("{}: オブジェクトを書き込めません: {error}", path.display()))
@@ -122,7 +215,7 @@ pub(super) fn write_object(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn run(input: &Path, args: &[OsString]) -> Result<ExitCode, String> {
     check_source_extension(input)?;
-    let project = Project::load(input)?;
+    let project = Project::load_for_execution(input)?;
     let checked = project.analyze()?;
     let executable = NativeProgram::new()?;
     executable.build(checked)?;
@@ -161,7 +254,7 @@ impl NativeProgram {
         })
     }
 
-    pub fn build(&self, project: CheckedProject) -> Result<(), String> {
+    pub fn build(&self, mut project: CheckedProject) -> Result<(), String> {
         // An explicit runtime path selects the external linker.
         #[cfg(any(target_os = "linux", target_os = "macos", xbn_windows_bundle))]
         if env::var_os("XBN_RUNTIME").is_none() {
@@ -176,8 +269,9 @@ impl NativeProgram {
             .path()
             .join("program")
             .with_extension(OBJECT_EXTENSION);
+        let libraries = project.take_library_inputs();
         write_object(&object, &compile(project)?)?;
-        link_external(&object, &self.executable())
+        link_external(&object, &libraries, &self.executable())
     }
 
     pub fn command(&self) -> Command {
@@ -229,7 +323,11 @@ impl Drop for TemporaryDirectory {
     }
 }
 
-fn link_external(object: &Path, executable: &Path) -> Result<(), String> {
+fn link_external(
+    object: &Path,
+    libraries: &[LibraryInput],
+    executable: &Path,
+) -> Result<(), String> {
     let default_runtime = if cfg!(windows) {
         "xb_runtime.lib"
     } else {
@@ -248,7 +346,17 @@ fn link_external(object: &Path, executable: &Path) -> Result<(), String> {
         ));
     }
 
-    let (program, mut command) = external_linker(object, &runtime, executable)?;
+    let staged = object.parent().ok_or("作業領域が見つかりません")?;
+    let (program, mut command) = external_linker(
+        object,
+        &stage_libraries(staged, libraries)?,
+        &runtime,
+        executable,
+    )?;
+    #[cfg(target_os = "macos")]
+    command.args(crate::standalone_macos::stage_system_stubs(
+        staged, libraries,
+    )?);
     let output = command
         .output()
         .map_err(|error| format!("{program} を起動できません: {error}"))?;
@@ -258,6 +366,7 @@ fn link_external(object: &Path, executable: &Path) -> Result<(), String> {
 #[cfg(not(all(windows, target_arch = "x86_64", target_env = "msvc")))]
 fn external_linker(
     object: &Path,
+    libraries: &[PathBuf],
     runtime: &Path,
     executable: &Path,
 ) -> Result<(&'static str, Command), String> {
@@ -284,18 +393,27 @@ fn external_linker(
         os => return Err(format!("実行ファイルのリンクに未対応の OS です: {os}")),
     };
     let mut command = Command::new("cc");
-    command
-        .arg(object)
-        .arg(runtime)
-        .args(native_libraries)
-        .arg("-o")
-        .arg(executable);
+    command.arg(object);
+    if !libraries.is_empty() && cfg!(target_os = "linux") {
+        command
+            .arg("-Wl,--start-group")
+            .arg(runtime)
+            .args(libraries)
+            .arg("-Wl,--end-group");
+    } else {
+        if !libraries.is_empty() && cfg!(target_os = "macos") {
+            command.args(["-Wl,-dead_strip", "-Wl,-ignore_auto_link"]);
+        }
+        command.arg(runtime).args(libraries);
+    }
+    command.args(native_libraries).arg("-o").arg(executable);
     Ok(("cc", command))
 }
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 fn external_linker(
     object: &Path,
+    libraries: &[PathBuf],
     runtime: &Path,
     executable: &Path,
 ) -> Result<(&'static str, Command), String> {
@@ -313,6 +431,7 @@ fn external_linker(
         .arg(output)
         .arg(object)
         .arg(runtime)
+        .args(libraries)
         // Native dependencies of the MSVC Rust staticlib and the TLS trust store.
         .args([
             "kernel32.lib",
@@ -346,6 +465,7 @@ pub(super) fn check_link_result(output: std::process::Output) -> Result<(), Stri
 fn linux_external_link_discards_unused_runtime_sections() {
     let (_, command) = external_linker(
         Path::new("program.o"),
+        &[],
         Path::new("libxb_runtime.a"),
         Path::new("program"),
     )

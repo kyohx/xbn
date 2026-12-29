@@ -1,10 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_char;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::native::{TemporaryDirectory, link_bundled_object};
+
+use crate::project::LibraryInput;
 
 const MAGIC: &[u8] = b"XBN-MACOS-BUNDLE-v1";
 const INVALID_BUNDLE: &str = "不正な内蔵リンカデータ";
@@ -64,7 +67,12 @@ impl BundledLinker {
         }))
     }
 
-    pub fn link(&self, object: &[u8], output: &Path) -> Result<(), String> {
+    pub fn link(
+        &self,
+        object: &[u8],
+        external: &[LibraryInput],
+        output: &Path,
+    ) -> Result<(), String> {
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
@@ -89,7 +97,14 @@ impl BundledLinker {
                 "-ignore_auto_link",
                 "-no_implicit_dylibs",
             ]);
-        link_bundled_object(command, object, &self.libraries, output)
+        // The runtime and Rust libraries can contain the same Rust standard
+        // library objects. Resolve from the runtime first; omit unreachable
+        // members and OS calls from independently compiled staticlibs.
+        if !external.is_empty() {
+            command.arg("-dead_strip");
+        }
+        let (runtime, system) = self.libraries.split_at(1);
+        link_bundled_object(command, object, runtime, external, system, output)
     }
 }
 
@@ -142,4 +157,37 @@ fn write(path: &Path, data: &[u8]) -> Result<(), String> {
             path.display()
         )
     })
+}
+
+/// Use only canonical install names and symbols validated by the package
+/// reader. The publisher, not the consumer, needs the Apple SDK.
+pub(super) fn stage_system_stubs(
+    directory: &Path,
+    inputs: &[LibraryInput],
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    let mut imports: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for input in inputs {
+        for dependency in &input.system_imports {
+            imports
+                .entry(&dependency.install_name)
+                .or_default()
+                .extend(dependency.symbols.iter().map(String::as_str));
+        }
+    }
+    for (index, (install_name, symbols)) in imports.into_iter().enumerate() {
+        let file = directory.join(format!("external-system-{index}.tbd"));
+        let symbols = symbols
+            .into_iter()
+            .map(|symbol| format!("\"{symbol}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let stub = format!(
+            "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: \"{install_name}\"\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [{symbols}]\n...\n"
+        );
+        fs::write(&file, stub)
+            .map_err(|error| format!("OS ライブラリのリンク情報を書き込めません: {error}"))?;
+        paths.push(file);
+    }
+    Ok(paths)
 }
