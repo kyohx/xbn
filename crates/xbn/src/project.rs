@@ -1,12 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use xb_semantic::{HirProgram, Module, ModuleId};
+use xb_semantic::{HirProgram, LibraryPlan, Module, ModuleId};
 use xb_syntax::{Diagnostic, ImportKind, Item, Name, Program};
 
 use crate::{SOURCE_EXTENSION, render};
 
+pub struct LibraryInput {
+    pub module: String,
+    pub archive: Vec<u8>,
+    pub strong_symbols: xb_library_package::StrongDefinitions,
+    pub system_imports: Vec<xb_library_package::SystemImport>,
+}
+
 pub struct Project {
+    config: Option<PathBuf>,
+    dependencies: BTreeMap<String, PathBuf>,
+    libraries: Vec<LibraryInput>,
+    plan: LibraryPlan,
+    symbols: BTreeMap<String, BTreeSet<String>>,
+    external_runtime: bool,
     files: Vec<SourceFile>,
     by_path: HashMap<PathBuf, ModuleId>,
     initialization_order: Vec<ModuleId>,
@@ -15,6 +28,7 @@ pub struct Project {
 struct SourceFile {
     path: PathBuf,
     source: String,
+    external: bool,
     ast: Program,
     imports: HashMap<String, ModuleId>,
     complete: bool,
@@ -22,7 +36,30 @@ struct SourceFile {
 
 impl Project {
     pub fn load(entry: &Path) -> Result<Self, String> {
+        Self::load_mode(entry, false)
+    }
+
+    pub fn load_for_execution(entry: &Path) -> Result<Self, String> {
+        Self::load_mode(entry, std::env::var_os("XBN_RUNTIME").is_some())
+    }
+
+    fn load_mode(entry: &Path, external_runtime: bool) -> Result<Self, String> {
+        let config = xb_library_package::discover(entry)?;
+        let dependencies = config.dependencies;
+        for name in dependencies.keys() {
+            if xb_abi::standard::Module::named(name).is_some() {
+                return Err(format!(
+                    "外部ライブラリ名 `{name}` は標準モジュール名と重複しています"
+                ));
+            }
+        }
         let mut project = Self {
+            config: config.path,
+            dependencies,
+            libraries: vec![],
+            plan: LibraryPlan::default(),
+            symbols: BTreeMap::new(),
+            external_runtime,
             files: Vec::new(),
             by_path: HashMap::new(),
             initialization_order: Vec::new(),
@@ -31,30 +68,54 @@ impl Project {
         Ok(project)
     }
 
-    pub fn check(mut self) -> Result<(), String> {
-        let modules = Self::modules(&mut self.files);
-        xb_semantic::check_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))
+    pub fn check(self) -> Result<(), String> {
+        self.analyze().map(|_| ())
     }
 
-    pub fn analyze(mut self) -> Result<CheckedProject, String> {
-        let modules = Self::modules(&mut self.files);
-        let hir = xb_semantic::analyze_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
-        Ok(CheckedProject {
-            hir,
-            files: self.files,
-        })
+    pub fn analyze(self) -> Result<CheckedProject, String> {
+        self.analyze_mode(false).map(|v| v.0)
     }
 
-    pub fn analyze_tests(mut self) -> Result<(CheckedProject, Vec<String>), String> {
+    pub fn analyze_tests(self) -> Result<(CheckedProject, Vec<String>), String> {
+        self.analyze_mode(true)
+    }
+
+    pub fn analyze_library(mut self, name: &str) -> Result<(CheckedProject, Vec<u8>), String> {
+        if !self.libraries.is_empty() {
+            return Err("外部ライブラリ同士の依存には対応していません".into());
+        }
+        let api = xb_library_api::encode(name, &self.files[0].ast)?;
+        self.plan.export = Some(name.into());
+        let mut project = self.analyze()?;
+        project.hir.libraries.signature = Some(xb_library_api::signature_marker(name, &api));
+        Ok((project, api))
+    }
+
+    fn analyze_mode(mut self, testing: bool) -> Result<(CheckedProject, Vec<String>), String> {
+        crate::native::validate_library_inputs(&self.libraries)?;
         let modules = Self::modules(&mut self.files);
-        let (hir, tests) = xb_semantic::analyze_test_project(&modules, &self.initialization_order)
-            .map_err(|error| self.files[error.module.0].render(&error.diagnostic))?;
+        let (hir, tests) = xb_semantic::analyze_linked_project(
+            &modules,
+            &self.initialization_order,
+            testing,
+            &self.plan,
+        )
+        .map_err(|e| self.files[e.module.0].render(&e.diagnostic))?;
+        for (&id, name) in &hir.libraries.imports {
+            let file = &self.files[hir.functions[id].module.0];
+            let lib = &self.plan.imports[&hir.functions[id].module.0];
+            if !self.symbols[lib].contains(name) {
+                return Err(format!(
+                    "{}: 公開シンボル `{name}` がありません",
+                    file.path.display()
+                ));
+            }
+        }
         Ok((
             CheckedProject {
                 hir,
                 files: self.files,
+                libraries: self.libraries,
             },
             tests,
         ))
@@ -71,7 +132,76 @@ impl Project {
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.files.iter().map(|file| file.path.as_path())
+        self.files
+            .iter()
+            .map(|file| file.path.as_path())
+            .chain(self.config.as_deref())
+    }
+
+    fn visit_library(&mut self, name: &str) -> Result<ModuleId, String> {
+        if let Some((&id, _)) = self.plan.imports.iter().find(|(_, n)| n.as_str() == name) {
+            return Ok(ModuleId(id));
+        }
+        let path = self.dependencies[name].clone();
+        let target = crate::native::library_target(self.external_runtime)?;
+        let package = xb_library_package::load(&path, name, target)?;
+        xb_library_api::verify_signature(name, &package.api, &package.symbols)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let (ast, api_symbols) = xb_library_api::decode_with_symbols(name, &package.api)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let expected = api_symbols.into_iter().collect::<BTreeSet<_>>();
+        let actual = package
+            .symbols
+            .iter()
+            .filter(|s| s.starts_with("xbn1_"))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if let Some(missing) = expected.difference(&actual).next() {
+            return Err(format!(
+                "{}: 宣言したシンボル `{missing}` が見つかりません",
+                path.display()
+            ));
+        }
+        if let Some(extra) = actual.difference(&expected).next() {
+            return Err(format!(
+                "{}: 他のモジュールまたは未宣言のシンボル `{extra}` を公開しています",
+                path.display()
+            ));
+        }
+        let mut imports = HashMap::new();
+        for item in &ast.items {
+            if let Item::Import(import) = item {
+                let module = xb_abi::standard::Module::named(&import.name.text)
+                    .filter(|_| matches!(import.kind, ImportKind::Standard))
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: ライブラリから他の外部モジュールには依存できません",
+                            path.display()
+                        )
+                    })?;
+                imports.insert(import.name.text.clone(), ModuleId::for_standard(module));
+            }
+        }
+        let id = ModuleId(self.files.len());
+        self.files.push(SourceFile {
+            path,
+            source: String::new(),
+            external: true,
+            ast,
+            imports,
+            complete: true,
+        });
+        self.symbols.insert(name.into(), package.symbols);
+        let mut imports = package.manifest.system_imports;
+        self.libraries.push(LibraryInput {
+            module: name.into(),
+            archive: package.archive,
+            strong_symbols: package.strong_symbols,
+            system_imports: imports.remove(target).unwrap_or_default(),
+        });
+        self.plan.imports.insert(id.0, name.into());
+        self.initialization_order.push(id);
+        Ok(id)
     }
 
     fn visit(
@@ -118,6 +248,7 @@ impl Project {
         self.files.push(SourceFile {
             path,
             source,
+            external: false,
             ast,
             imports: HashMap::new(),
             complete: false,
@@ -137,6 +268,9 @@ impl Project {
                 ));
             }
             let imported = match import.kind {
+                ImportKind::Standard if self.dependencies.contains_key(&name.text) => {
+                    self.visit_library(&name.text)?
+                }
                 ImportKind::Standard => {
                     let standard = xb_abi::standard::Module::named(&name.text).ok_or_else(|| {
                         self.files[id.0].render(&Diagnostic::new(
@@ -163,16 +297,23 @@ impl Project {
 
 impl SourceFile {
     fn render(&self, diagnostic: &Diagnostic) -> String {
+        if self.external {
+            return format!("{}: {}", self.path.display(), diagnostic.message);
+        }
         render(&self.path, &self.source, diagnostic)
     }
 }
 
 pub struct CheckedProject {
+    libraries: Vec<LibraryInput>,
     hir: HirProgram,
     files: Vec<SourceFile>,
 }
 
 impl CheckedProject {
+    pub fn take_library_inputs(&mut self) -> Vec<LibraryInput> {
+        std::mem::take(&mut self.libraries)
+    }
     pub fn lower(self) -> xb_middle::MirProgram {
         let mut mir = xb_middle::lower(&self.hir);
         mir.sources = self

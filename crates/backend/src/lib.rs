@@ -1,4 +1,6 @@
 mod entry;
+mod library;
+#[cfg(test)] mod library_tests;
 mod program;
 mod runtime;
 mod stream_layout;
@@ -80,13 +82,19 @@ fn emit_for_target(
     let runtime_ids = RuntimeIds::declare(&mut module, program)?;
     let symbols = program::ProgramSymbols::declare(&mut module, program)?;
     symbols.define(&mut module, &mut builder_context, program, &runtime_ids)?;
-    entry::define(
-        &mut module,
-        &mut builder_context,
-        entry_symbol,
-        symbols.functions[program.entry.0],
-        &runtime_ids,
-    )?;
+    if let Some(name) = &program.libraries.signature {
+        library::define_signature(&mut module, &mut builder_context, name)?;
+    }
+    if program.libraries.cleanup.is_none() {
+        entry::define(
+            &mut module,
+            &mut builder_context,
+            entry_symbol,
+            symbols.functions[program.entry.0],
+            &runtime_ids,
+            symbols.lifecycle.as_ref(),
+        )?;
+    }
 
     let mut product = module.finish();
     if let Some((major, minor)) = macos_minimum {

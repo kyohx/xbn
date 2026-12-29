@@ -13,7 +13,7 @@ use xb_semantic::{
     Type, UnaryOp,
 };
 pub use xb_semantic::{
-    Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
+    LibraryLinkage, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
     STREAM_YIELDED, Span,
 };
 use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
@@ -332,6 +332,7 @@ pub struct BasicBlock {
 
 #[derive(Debug)]
 pub struct MirProgram {
+    pub libraries: LibraryLinkage,
     pub functions: Vec<MirFunction>,
     pub entry: FunctionId,
     pub global_count: usize,
@@ -457,7 +458,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
         .iter()
         .enumerate()
         .map(|(id, function)| {
-            let globals = if id == program.entry.0 {
+            let globals = if id == program.libraries.cleanup.unwrap_or(program.entry).0 {
                 &program.managed_globals[..]
             } else {
                 &[]
@@ -467,6 +468,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
         .collect();
     tiny_calls::expand(&mut functions);
     MirProgram {
+        libraries:program.libraries.clone(),
         functions,
         entry: program.entry,
         global_count: program.global_count,

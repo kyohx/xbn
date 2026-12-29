@@ -41,3 +41,5 @@ awk '
 ' "$workdir/stdout"
 test ! -s "$workdir/stderr"
 test -z "$(ls -A "$standalone_tmp")"
+
+. ./tests/library-smoke.sh

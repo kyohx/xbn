@@ -1,0 +1,16 @@
+[package]
+name = "fixture-apple-clock"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+xb-library-sdk = { path = "../../../../crates/library-sdk" }
+
+[build-dependencies]
+xb-library-sdk-publisher = { path = "../../../../crates/library-sdk/publisher" }

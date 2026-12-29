@@ -1,6 +1,7 @@
 mod associative;
 mod exceptions;
 mod gc;
+mod library_sdk;
 mod ownership;
 mod standard;
 mod streams;

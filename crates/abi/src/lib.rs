@@ -1,6 +1,7 @@
 //! Private interface between the code generator and the generated program's runtime.
 
 pub mod format;
+pub mod library;
 pub mod numeric;
 pub mod standard;
 pub mod storage;

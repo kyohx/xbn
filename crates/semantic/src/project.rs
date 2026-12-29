@@ -1,4 +1,6 @@
 mod interfaces;
+pub(crate) mod library;
+use library::LibraryPlan;
 
 use std::{
     borrow::Cow,
@@ -58,6 +60,7 @@ pub fn analyze_test_project(
 }
 
 enum EntryPoint {
+    Library,
     Main(FunctionId),
     Tests(Vec<TestCase>),
 }
@@ -74,11 +77,17 @@ fn analyze_modules(
     initialization_order: &[ModuleId],
     testing: bool,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
+    library::analyze_linked_project(modules, initialization_order, testing, &LibraryPlan::default())
+}
+
+fn analyze_with_libraries(
+    modules: &[Module<'_>], initialization_order: &[ModuleId], testing: bool, libraries: &LibraryPlan,
+) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
     let (programs, contracts) = types::resolve(modules)?;
-    let (world, entry) = World::new(modules, &programs, contracts, testing)?;
-    let program = world.lower(initialization_order, &entry)?;
+    let (world, entry) = World::new(modules, &programs, contracts, testing, libraries.export.is_some())?;
+    let program = world.lower(initialization_order, &entry, libraries)?;
     let tests = match entry {
-        EntryPoint::Main(_) => Vec::new(),
+        EntryPoint::Main(_) | EntryPoint::Library => Vec::new(),
         EntryPoint::Tests(tests) => tests.into_iter().map(|test| test.name).collect(),
     };
     Ok((program, tests))
@@ -257,6 +266,7 @@ impl<'a> World<'a> {
         programs: &'a [Program],
         contracts: types::InterfaceContracts,
         testing: bool,
+        exporting: bool,
     ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
             modules: Vec::new(),
@@ -490,7 +500,7 @@ impl<'a> World<'a> {
                             )));
                         }
                         let id = next_id(&ast.type_params, &mut concrete_count);
-                        if index == 0 && !testing && ast.name.text == "main" {
+                        if index == 0 && !testing && !exporting && ast.name.text == "main" {
                             if main.is_some()
                                 || !ast.params.is_empty()
                                 || ast.result.is_some()
@@ -544,7 +554,9 @@ impl<'a> World<'a> {
             }
             world.modules.push(namespace);
         }
-        let entry = if testing {
+        let entry = if exporting {
+            EntryPoint::Library
+        } else if testing {
             EntryPoint::Tests(tests)
         } else {
             EntryPoint::Main(main.ok_or_else(|| ProjectDiagnostic {
@@ -572,6 +584,7 @@ impl<'a> World<'a> {
         &self,
         initialization_order: &[ModuleId],
         entry_point: &EntryPoint,
+        plan: &LibraryPlan,
     ) -> Result<HirProgram, ProjectDiagnostic> {
         for (index, module) in self.modules.iter().enumerate() {
             let module_id = ModuleId(index);
@@ -591,12 +604,17 @@ impl<'a> World<'a> {
 
         self.validate_contracts()?;
 
+        let mut libraries = self.library_symbols(plan)?;
         let mut functions = Vec::new();
         for function in self
             .functions
             .iter()
             .filter(|f| f.ast.type_params.is_empty())
         {
+            if plan.imports.contains_key(&function.module.0) {
+                functions.push(library::stub(function, function.ast.params.len()));
+                continue;
+            }
             functions.push(
                 self.function(function)
                     .map_err(|diagnostic| ProjectDiagnostic {
@@ -611,6 +629,10 @@ impl<'a> World<'a> {
             .filter(|f| f.ast.type_params.is_empty())
         {
             for arity in function.wrapper_arities() {
+                if plan.imports.contains_key(&function.module.0) {
+                    functions.push(library::stub(function, arity));
+                    continue;
+                }
                 functions.push(self.with_defaults(function, arity).map_err(|diagnostic| {
                     ProjectDiagnostic {
                         module: function.module,
@@ -706,7 +728,21 @@ impl<'a> World<'a> {
         self.instances.borrow_mut().active.clear();
 
         let mut startup = Vec::new();
-        for initializer in initializers {
+        let mut initializers = initializers.into_iter().peekable();
+        for &module in initialization_order {
+            if let Some(name) = plan.imports.get(&module.0) {
+                let init = FunctionId(functions.len());
+                functions.push(library::empty(module, 0, false));
+                libraries.imports.insert(init.0, library::hook(name, "i"));
+                startup.push(call_statement(init, Type::Void, modules_span()));
+                let drop = FunctionId(functions.len());
+                functions.push(library::empty(module, 0, false));
+                libraries.imports.insert(drop.0, library::hook(name, "d"));
+                libraries.lifecycle.push((init, drop));
+                continue;
+            }
+            if !initializers.peek().is_some_and(|f| f.module == module) { continue; }
+            let initializer = initializers.next().unwrap();
             startup.push(HirStmt::Call(direct_call(
                 FunctionId(functions.len()),
                 Vec::new(),
@@ -715,7 +751,14 @@ impl<'a> World<'a> {
             )));
             functions.push(initializer);
         }
+        if let Some(name) = &plan.export {
+            let cleanup = FunctionId(functions.len());
+            functions.push(library::empty(ModuleId(0), 0, false));
+            libraries.cleanup = Some(cleanup);
+            libraries.exports.insert(cleanup.0, library::hook(name, "d"));
+        }
         match entry_point {
+            EntryPoint::Library => {}
             EntryPoint::Main(main) => {
                 startup.push(call_statement(*main, Type::Void, modules_span()))
             }
@@ -727,8 +770,12 @@ impl<'a> World<'a> {
         }
         let entry = FunctionId(functions.len());
         functions.push(Analyzer::new(&self, ModuleId(0), Type::Void).function(startup, 0));
+        if let Some(name) = &plan.export {
+            libraries.exports.insert(entry.0, library::hook(name, "i"));
+        }
         super::nested_captures::finalize(&mut functions, &self.instances.borrow().nested_arities);
         Ok(HirProgram {
+            libraries,
             functions,
             entry,
             global_count: self.globals.len(),

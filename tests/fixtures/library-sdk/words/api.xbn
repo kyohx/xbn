@@ -1,0 +1,5 @@
+pub func decorate(value: str) -> str
+endfunc
+
+pub func reverse_bytes(value: bytes) -> bytes
+endfunc

@@ -2,6 +2,11 @@
 resolver = "3"
 members = [
     "crates/abi",
+    "crates/library-package",
+    "crates/library-api",
+    "crates/library-sdk",
+    "crates/library-sdk/publisher",
+
     "crates/xbn",
     "crates/syntax",
     "crates/semantic",

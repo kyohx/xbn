@@ -60,7 +60,7 @@ impl RuntimeIds {
             module.declare_function("xb_report_runtime_error", Linkage::Import, &report_sig)?;
 
         let entry_sig = status_signature(module, 0);
-        let check_allocations = if program
+        let check_allocations = if !program.libraries.imports.is_empty() || program
             .functions
             .iter()
             .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
@@ -69,10 +69,10 @@ impl RuntimeIds {
         } else {
             None
         };
-        // A pure scalar program cannot create a candidate. Do not link the
-        // collector or penalize its loops. Decide program-wide, not per function:
-        // a scalar-only callee can make progress for a cycle left by its caller.
-        let gc = if check_allocations.is_some() {
+        // Only a closed scalar program can rule out pending GC. A separately
+        // compiled library must service work left by its caller, even when its
+        // own functions never allocate. Scalar loops still use their idle path.
+        let gc = if check_allocations.is_some() || program.libraries.cleanup.is_some() {
             let sig = module.make_signature();
             Some(GcHooks {
                 has_work: module.declare_data("xb_gc_has_work", Linkage::Import, true, false)?,
@@ -95,7 +95,7 @@ impl RuntimeIds {
                     })
                 )
             });
-        let start_clock = if uses_clock {
+        let start_clock = if uses_clock || !program.libraries.imports.is_empty() {
             Some(module.declare_function(
                 "xb_start_clock",
                 Linkage::Import,

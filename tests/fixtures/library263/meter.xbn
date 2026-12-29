@@ -1,0 +1,31 @@
+let bias = initialize()
+
+func initialize() -> int
+    print("init:meter")
+    return 7
+endfunc
+
+pub struct Meter
+    values: int[]
+    private offset: int = 1
+
+    init(start: int)
+        self.values = [start]
+    endinit
+
+    func total(extra: int = bias) -> int
+        return self.values[0] + self.offset + extra
+    endfunc
+endstruct
+
+pub func make(start: int) -> Meter
+    return Meter(start)
+endfunc
+
+pub func fail() -> int
+    throw KeyError("external")
+endfunc
+
+func internal_only() -> int
+    return 999
+endfunc

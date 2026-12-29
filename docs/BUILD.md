@@ -111,7 +111,7 @@ python3 scripts/build-local.py
 ./target/standalone/xbn run examples/hello.xbn
 ```
 
-生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。
+生成したプログラムは XBN ランタイムを静的にリンクし、macOS 標準の共有ライブラリを使います。 配布版の製造時に Rust の外部公開定義を保ったまま ThinLTO を行い、単一のランタイムを内蔵します。外部 Rust ライブラリを使う場合も、利用者のビルド時には SDK や LTO 処理は不要です。
 
 ### Windows x86-64 のローカルビルド
 

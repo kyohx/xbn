@@ -6,12 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ar_archive_writer = "=0.5.5"
+xb-library-package = { path = "../library-package" }
+xb-library-api = { path = "../library-api" }
 unicode-width = "=0.2.2"
 xb-abi = { path = "../abi" }
 xb-syntax = { path = "../syntax" }
 xb-semantic = { path = "../semantic" }
 xb-middle = { path = "../middle" }
 xb-backend = { path = "../backend" }
+
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
 find-msvc-tools = "0.1.15"

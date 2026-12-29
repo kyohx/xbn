@@ -1,0 +1,5 @@
+import meter
+
+pub func read() -> int
+    return meter.Meter(start=5).total(3)
+endfunc

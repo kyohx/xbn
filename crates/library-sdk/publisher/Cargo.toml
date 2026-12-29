@@ -1,0 +1,20 @@
+[package]
+name = "xb-library-sdk-publisher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Host tools must not link any XBN runtime ABI adapters. In particular, a COFF
+# archive member with both publisher code and ABI references cannot be linked
+# into a Cargo build script just by discarding unused functions.
+[dependencies]
+same-file = "1"
+xb-abi = { path = "../../abi" }
+xb-syntax = { path = "../../syntax" }
+xb-library-api = { path = "../../library-api" }
+xb-library-package = { path = "../../library-package" }
+serde_json = "1"
+
+[[bin]]
+name = "xbn-sdk-pack"
+path = "src/bin/pack.rs"

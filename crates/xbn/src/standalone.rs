@@ -6,6 +6,8 @@ use std::process::Command;
 
 use crate::native::{TemporaryDirectory, link_bundled_object};
 
+use crate::project::LibraryInput;
+
 const BUNDLE_MAGIC: &[u8] = b"XBN-LINUX-BUNDLE-v2";
 const NUMBER_WIDTH: usize = 20;
 const LINK_INPUTS: &[&str] = &[
@@ -40,7 +42,12 @@ impl BundledLinker {
         Ok(Some(Self { scratch }))
     }
 
-    pub fn link(&self, object: &[u8], output: &Path) -> Result<(), String> {
+    pub fn link(
+        &self,
+        object: &[u8],
+        external: &[LibraryInput],
+        output: &Path,
+    ) -> Result<(), String> {
         let scratch = self.scratch.path();
         let mut command = Command::new(scratch.join("rust-lld"));
         command
@@ -60,6 +67,8 @@ impl BundledLinker {
         link_bundled_object(
             command,
             object,
+            &[] as &[&str],
+            external,
             &[
                 "--start-group",
                 "libunwind.a",
@@ -76,6 +85,12 @@ impl BundledLinker {
 // After the ELF file, each payload field is a 20-digit byte count followed by
 // its contents. The footer holds the payload's absolute offset and the magic.
 struct Bundle(Take<File>);
+
+pub(super) fn has_bundle() -> Result<bool, String> {
+    Bundle::open()
+        .map(|bundle| bundle.is_some())
+        .map_err(|error| format!("内蔵リンカを読み込めません: {error}"))
+}
 
 impl Bundle {
     fn open() -> io::Result<Option<Self>> {

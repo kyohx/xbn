@@ -17,7 +17,7 @@ struct Suite {
 
 impl Suite {
     fn load(path: &Path) -> Result<Self, String> {
-        let (project, tests) = Project::load(path)?.analyze_tests()?;
+        let (project, tests) = Project::load_for_execution(path)?.analyze_tests()?;
         Ok(Self { project, tests })
     }
 }

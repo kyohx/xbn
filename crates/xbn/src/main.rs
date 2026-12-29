@@ -1,5 +1,6 @@
 mod diagnostic;
 mod format;
+mod library;
 mod native;
 mod project;
 mod source;
@@ -22,7 +23,7 @@ const SOURCE_EXTENSION: &str = "xbn";
 const OBJECT_EXTENSION: &str = if cfg!(windows) { "obj" } else { "o" };
 const EXECUTABLE_EXTENSION: &str = if cfg!(windows) { "exe" } else { "" };
 const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>]\n        xbn build --emit=obj <入力.xbn> [-o <オブジェクトファイル>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
+const USAGE: &str = "使い方: xbn build <入力.xbn> [-o <実行ファイル>]\n        xbn build --emit=lib <入力.xbn> [-o <配布ファイル>] [--lib-version <版>]\n        xbn build --emit=obj <入力.xbn> [-o <オブジェクトファイル>]\n        xbn check <入力.xbn>\n        xbn fmt <入力.xbn>\n        xbn run <入力.xbn> [--] [引数...]\n        xbn test [--quiet] [テストファイル.xbn | ディレクトリ]\n        xbn --version";
 
 fn main() -> ExitCode {
     // Accepted ASTs are also visited recursively by semantic analysis and code
@@ -94,6 +95,7 @@ fn test(args: &[OsString]) -> Result<(), String> {
 }
 
 fn build(args: &[OsString]) -> Result<(), String> {
+    if matches!(args,[cmd,flag,..] if cmd=="build" && flag=="--emit=lib") { return library::build(&args[2..]); }
     let (input, output, emit_object) = match args {
         [command, emit, input] if command == "build" && emit == "--emit=obj" => {
             let input = Path::new(input);
@@ -170,7 +172,12 @@ fn same_file(input: &Path, output: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn same_file(input: &Path, output: &Path) -> bool {
+    same_file::is_same_file(input, output).unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn same_file(input: &Path, output: &Path) -> bool {
     match (input.canonicalize(), output.canonicalize()) {
         (Ok(input), Ok(output)) => input == output,
