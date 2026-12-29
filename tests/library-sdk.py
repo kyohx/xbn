@@ -23,6 +23,36 @@ def run(*args, **kw):
         raise
 
 
+def check_pack_destinations(packer, api, archive, target, tmp):
+    """A republish may replace a package, never one of its source files."""
+    tmp.mkdir()
+    api = Path(shutil.copy(api, tmp))
+    archive = Path(shutil.copy(archive, tmp))
+    imports = tmp / "imports.json"
+    imports.write_text("{}")
+    args = ["--system-imports", imports, f"{target}={archive}"]
+    # Use both absolute and relative names, including filesystem aliases.
+    outputs = [api.name, archive, imports]
+    alias = tmp / "hard-link"
+    os.link(api, alias)
+    outputs.append(alias)
+    if os.name == "posix":
+        alias = tmp / "symbolic-link"
+        alias.symlink_to(imports)
+        outputs.append(alias)
+    for output in outputs:
+        dest = tmp / output
+        before = dest.read_bytes()
+        result = subprocess.run([packer, "words", "0.1.0", api, output, *args],
+                                cwd=tmp, capture_output=True, text=True)
+        assert result.returncode and "output would replace input" in result.stderr, result
+        assert dest.read_bytes() == before
+    out = tmp / "words.xbn.lib"
+    out.write_bytes(b"old package")
+    run(packer, "words", "0.1.0", api, out, *args, cwd=tmp)
+    assert zipfile.is_zipfile(out)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("xbn", type=lambda p: Path(p).resolve())
@@ -58,6 +88,8 @@ def main():
             packages[module] = libs / f"{module}.xbn.lib"
             run(args.packer, module, "0.1.0", meta / f"{module}.api.json", packages[module], target_arg)
             if module == "words":
+                check_pack_destinations(args.packer, meta / "words.api.json", archive,
+                                        args.target, base / "publish-inputs")
                 # Same names/arity, different concurrency contract. Symbol checks
                 # alone must not let inconsistent public metadata through.
                 bad = json.loads((meta / "words.api.json").read_bytes())

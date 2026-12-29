@@ -1619,6 +1619,7 @@ dependencies = [
 name = "xb-library-sdk"
 version = "0.2.2"
 dependencies = [
+ "same-file",
  "serde_json",
  "xb-abi",
  "xb-library-api",

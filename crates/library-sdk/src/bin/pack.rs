@@ -25,8 +25,21 @@ fn pack(args: &[String]) -> Result<(), String> {
     let [module, version, api_path, out, targets @ ..] = args else {
         return Err(usage());
     };
+    // Refuse to replace a publisher input, including another name for the same
+    // file. An unrelated existing package remains a valid republish target.
+    let exists = Path::new(out)
+        .try_exists()
+        .map_err(|e| format!("{out}: {e}"))?;
+    let protect = |input: &str| -> Result<(), String> {
+        if exists && same_file::is_same_file(input, out).map_err(|e| format!("{input}: {e}"))? {
+            return Err(format!("{out}: output would replace input: {input}"));
+        }
+        Ok(())
+    };
+    protect(api_path)?;
     let (system_imports, targets) = match targets {
         [flag, file, rest @ ..] if flag == "--system-imports" => {
+            protect(file)?;
             let bytes = read_bounded(file, 64 << 10)?;
             (
                 serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?,
@@ -44,6 +57,7 @@ fn pack(args: &[String]) -> Result<(), String> {
     let mut entries = BTreeMap::new();
     for target in targets {
         let (target, path) = target.split_once('=').ok_or_else(usage)?;
+        protect(path)?;
         if archives
             .insert(target.to_string(), PathBuf::from(path))
             .is_some()
