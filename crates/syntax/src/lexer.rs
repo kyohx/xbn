@@ -371,6 +371,17 @@ fn scan_string(
     ).with_hint(if triple { "複数行文字列の開始記号に対応する三重の二重引用符を追加してください" } else { "通常の文字列は同じ行の二重引用符で閉じてください。複数行には三重の二重引用符を使ってください" }))
 }
 
+/// An identifier in a declaration or package API, excluding reserved keywords.
+pub fn is_identifier(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    word.len() <= MAX_IDENTIFIER_CHARS
+        && bytes
+            .next()
+            .is_some_and(|c| c == b'_' || c.is_ascii_alphabetic())
+        && bytes.all(|c| c == b'_' || c.is_ascii_alphanumeric())
+        && keyword(word) == Kind::Ident
+}
+
 fn keyword(word: &str) -> Kind {
     match word {
         "func" => Kind::Func,

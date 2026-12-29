@@ -1,0 +1,90 @@
+//! Data only. A package can describe declarations, never a function body, a
+//! default expression, an arbitrary linker option or a numeric compiler type ID.
+use super::ty::Ty;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Api {
+    pub module: String,
+    pub init: String,
+    pub cleanup: String,
+    #[serde(default)]
+    pub functions: Vec<Func>,
+    #[serde(default)]
+    pub structs: Vec<Record>,
+    #[serde(default)]
+    pub enums: Vec<Enum>,
+    #[serde(default)]
+    pub aliases: Vec<Alias>,
+    #[serde(default)]
+    pub interfaces: Vec<Interface>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Func {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub result: Option<Ty>,
+    pub symbols: Vec<String>,
+    #[serde(default)]
+    pub property: bool,
+    #[serde(default)]
+    pub thread_safe: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Param {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: Ty,
+    #[serde(default)]
+    pub has_default: bool,
+    #[serde(default)]
+    pub private: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    pub name: String,
+    pub fields: Vec<Param>,
+    #[serde(default)]
+    pub methods: Vec<Func>,
+    #[serde(default)]
+    pub implements: Vec<Contract>,
+    /// Absent for direct-field generation. Never include a constructor body.
+    pub constructor: Option<Vec<Param>>,
+    pub constructor_symbols: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Alias {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: Ty,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Enum {
+    pub name: String,
+    pub members: Vec<(String, i64)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Interface {
+    pub name: String,
+    pub methods: Vec<Func>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Contract {
+    pub name: String,
+    pub arguments: Vec<Ty>,
+}

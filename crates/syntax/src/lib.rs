@@ -1,6 +1,7 @@
 pub use xb_abi::ExceptionKind;
 use xb_abi::storage::StorageKind;
 
+mod enum_members;
 mod expr_children;
 mod formatter;
 mod lexer;
@@ -9,7 +10,9 @@ mod parser;
 #[cfg(test)]
 mod properties;
 
+pub use enum_members::enum_members;
 pub use formatter::format_source;
+pub use lexer::is_identifier;
 pub use parser::parse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
