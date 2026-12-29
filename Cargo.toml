@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/abi",
+    "crates/library-package",
+
     "crates/xbn",
     "crates/syntax",
     "crates/semantic",

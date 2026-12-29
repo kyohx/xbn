@@ -1,0 +1,156 @@
+use super::MAX_ARCHIVE;
+use object::{
+    Architecture, BinaryFormat, Object, ObjectComdat, ObjectKind, ObjectSymbol,
+    read::archive::ArchiveFile,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Inspect the actual relocatable members. A target triple also describes properties such as libc
+/// that cannot in general be recovered from an individual object file.
+pub fn archive_symbols(data: &[u8], target: &str) -> Result<BTreeSet<String>, String> {
+    Ok(inspect(data, target)?.all)
+}
+
+pub(crate) struct Symbols {
+    pub all: BTreeSet<String>,
+    pub strong: BTreeSet<String>,
+}
+
+pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
+    if data.len() as u64 > MAX_ARCHIVE || !data.starts_with(b"!<arch>\n") {
+        return Err("expected a bounded, self-contained ar archive".into());
+    }
+    let machine = match target {
+        "aarch64-apple-darwin" => (Architecture::Aarch64, BinaryFormat::MachO),
+        "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" => {
+            (Architecture::Aarch64, BinaryFormat::Elf)
+        }
+        "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" => {
+            (Architecture::X86_64, BinaryFormat::Elf)
+        }
+        "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc" => {
+            (Architecture::X86_64, BinaryFormat::Coff)
+        }
+        _ => return Err(format!("unsupported output target {target:?}")),
+    };
+    let archive = ArchiveFile::parse(data).map_err(|e| e.to_string())?;
+    let mut symbols = BTreeSet::new();
+    let mut entries = BTreeMap::new();
+    let mut strong = BTreeSet::new();
+    let normalize = |raw: &[u8]| {
+        let name = if machine.1 == BinaryFormat::MachO {
+            raw.strip_prefix(b"_").unwrap_or(raw)
+        } else {
+            raw
+        };
+        std::str::from_utf8(name).ok().map(str::to_owned)
+    };
+    let abi_entry = |s: &str| s.starts_with("xbn1_") || s.starts_with("xbn_sdk_signature_");
+    let mut count = 0;
+    let mut symbol_bytes = 0usize;
+    for m in archive.members() {
+        let m = m.map_err(|e| e.to_string())?;
+        count += 1;
+        if count > 65536 {
+            return Err("ar member count exceeds limit".into());
+        }
+        let bytes = m.data(data).map_err(|e| e.to_string())?;
+        if object::FileKind::parse(bytes) == Ok(object::FileKind::CoffImport) {
+            let imp = object::read::coff::ImportFile::parse(bytes).map_err(|e| e.to_string())?;
+            if machine.1 != BinaryFormat::Coff || imp.architecture() != machine.0 {
+                return Err(format!("wrong COFF import architecture for {target}"));
+            }
+            // A short import object is not an implementation of an exported XBN entry point.
+            continue;
+        }
+        let obj = object::File::parse(bytes).map_err(|e| format!("invalid ar member: {e}"))?;
+        if (obj.architecture(), obj.format()) != machine
+            || obj.kind() != ObjectKind::Relocatable
+            || !obj.is_little_endian()
+            || (obj.format() != BinaryFormat::Coff && !obj.is_64())
+        {
+            return Err(format!(
+                "archive object does not match {target} (found {:?} {:?} {:?})",
+                obj.format(),
+                obj.architecture(),
+                obj.kind()
+            ));
+        }
+        if let object::File::MachO64(ref mac) = obj
+            && let Some(build) = mac.build_version().map_err(|e| e.to_string())?
+            && build.platform.get(mac.endian()) != object::macho::PLATFORM_MACOS
+        {
+            return Err(format!("wrong Mach-O platform for {target}"));
+        }
+        let comdat = obj
+            .comdats()
+            .flat_map(|g| g.sections().map(|i| i.0))
+            .collect::<BTreeSet<_>>();
+        for symbol in obj
+            .symbols()
+            .filter(|s| s.is_global() && (s.is_definition() || s.is_common()))
+        {
+            let bytes = symbol.name_bytes().map_err(|e| e.to_string())?;
+            symbol_bytes = symbol_bytes.saturating_add(bytes.len());
+            if symbol_bytes > 32 << 20 || symbols.len() >= 262144 {
+                return Err("ar symbol table exceeds limit".into());
+            }
+            let Some(name) = normalize(bytes) else {
+                continue;
+            };
+            if name.starts_with("xb_") || name.starts_with("xbn_sdk_v1_") {
+                return Err(format!("archive defines reserved runtime symbol {name}"));
+            }
+            if !symbol.is_weak()
+                && !symbol.is_common()
+                && !symbol
+                    .section_index()
+                    .is_some_and(|s| comdat.contains(&s.0))
+            {
+                strong.insert(name.clone());
+            }
+            if abi_entry(&name) && entries.insert(name.clone(), m.file_range()).is_some() {
+                return Err(format!("duplicate ABI definition {name}"));
+            }
+            symbols.insert(name);
+        }
+    }
+    if count == 0 {
+        return Err("empty static library".into());
+    }
+    // These are the entries the linker actually looks up. Checking only the object symbols
+    // would accept a missing or stale index that points the linker to a different member.
+    let index = archive
+        .symbols()
+        .map_err(|e| e.to_string())?
+        .ok_or("missing static archive symbol index")?;
+    let mut index_bytes = 0usize;
+    for (i, entry) in index.enumerate() {
+        let entry = entry.map_err(|e| e.to_string())?;
+        index_bytes = index_bytes.saturating_add(entry.name().len());
+        if i >= 262144 || index_bytes > 32 << 20 {
+            return Err("ar symbol index exceeds limit".into());
+        }
+        let raw = entry.name();
+        let bare = if machine.1 == BinaryFormat::MachO {
+            raw.strip_prefix(b"_").unwrap_or(raw)
+        } else {
+            raw
+        };
+        if let Ok(name) = std::str::from_utf8(bare)
+            && abi_entry(name)
+        {
+            let member = archive.member(entry.offset()).map_err(|e| e.to_string())?;
+            if entries.remove(name) != Some(member.file_range()) {
+                return Err(format!("invalid ar index for {name}"));
+            }
+        }
+    }
+    if let Some(name) = entries.keys().next() {
+        return Err(format!("ar index missing ABI entry {name}"));
+    }
+    Ok(Symbols {
+        all: symbols,
+        strong,
+    })
+}
