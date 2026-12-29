@@ -1,0 +1,8 @@
+pub func sum_values(value: str) -> int
+endfunc
+
+pub func startup_count() -> int
+endfunc
+
+pub func fail(panic_requested: bool)
+endfunc

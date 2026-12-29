@@ -1,0 +1,15 @@
+[package]
+name = "fixture-words"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+xb-library-sdk = { path = "../../../../crates/library-sdk" }
+
+[build-dependencies]
+xb-library-sdk = { path = "../../../../crates/library-sdk", features = ["publisher"] }

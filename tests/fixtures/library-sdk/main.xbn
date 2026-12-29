@@ -1,0 +1,22 @@
+import words
+import counts
+
+func main()
+    print(words.decorate("猫"))
+    let data = b"ABC"
+    print(decode(words.reverse_bytes(data)))
+    print(decode(data))
+    print(counts.sum_values("3,7"))
+    print(counts.startup_count())
+    try
+        counts.fail(false)
+    catch err: ValueError
+        print("value error caught")
+    endtry
+    try
+        counts.fail(true)
+    catch err: Error
+        print("panic caught")
+    endtry
+    print(counts.startup_count())
+endfunc
