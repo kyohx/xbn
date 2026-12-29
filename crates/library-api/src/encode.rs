@@ -1,6 +1,6 @@
 //! Export declaration order and presence of defaults, not bodies or default code.
 use super::{ctor_arities, ty::Ty, wire::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use xb_abi::library::symbol;
 use xb_syntax::{Function, Item, Parameter, Program};
 
@@ -20,6 +20,20 @@ impl Api {
             enums: vec![],
             interfaces: vec![],
         };
+        // A declaration in this module shadows a built-in contract of the same name.
+        // Private contracts are not part of the exported nominal API.
+        let private_contracts: HashSet<_> = root
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Interface {
+                    public: false,
+                    name,
+                    ..
+                } => Some(name.text.as_str()),
+                _ => None,
+            })
+            .collect();
         let mut groups = HashMap::new();
         for item in &root.items {
             match item {
@@ -67,6 +81,7 @@ impl Api {
                         fields: params(fields)?,
                         implements: implements
                             .iter()
+                            .filter(|c| !private_contracts.contains(c.name.text.as_str()))
                             .map(|c| {
                                 Ok::<_, String>(Contract {
                                     name: c.name.text.clone(),

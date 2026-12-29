@@ -262,14 +262,17 @@ fn nearest_project_relative_paths_and_errors() {
         "[dependencies]\nfoo = 'lib/foo.xbn.lib'",
     )
     .unwrap();
-    assert_eq!(discover(&src).unwrap()["foo"], root.join("lib/foo.xbn.lib"));
+    assert_eq!(
+        discover(&src).unwrap().dependencies["foo"],
+        root.join("lib/foo.xbn.lib")
+    );
     fs::write(
         parent.join("xbn.toml"),
         "[dependencies]\nbar = 'lib/bar.xbn.lib'",
     )
     .unwrap();
     assert_eq!(
-        discover(&src).unwrap(),
+        discover(&src).unwrap().dependencies,
         BTreeMap::from([("bar".into(), root.join("deep/lib/bar.xbn.lib"))])
     );
     for s in [
@@ -362,4 +365,37 @@ fn abi_entries_must_be_callable_native_symbols() {
         .unwrap_err()
         .contains("underscore")
     );
+}
+
+#[test]
+fn different_strong_definitions_rejected_in_either_order() {
+    let read_one = |code| {
+        let mut e = entries();
+        let (n, mut obj) = object(Format::Elf, Arch::X86_64, "amount");
+        use object::{Object as _, ObjectSection as _};
+        let offset = object::File::parse(&*obj)
+            .unwrap()
+            .section_by_name(".text")
+            .unwrap()
+            .file_range()
+            .unwrap()
+            .0;
+        obj[offset as usize] = code;
+        e[3].1 = indexed_ar((n, obj));
+        read(&zip(&e, Method::Stored), LINUX).unwrap()
+    };
+    let a = read_one(11);
+    let b = read_one(22);
+    // Two packages containing identical upstream objects are legitimate, including
+    // the standard library in an ordinary pair of Rust SDK staticlibs.
+    let ra = ("alpha", a.archive.as_slice(), &a.strong_symbols);
+    let rb = ("beta", b.archive.as_slice(), &b.strong_symbols);
+    xb_library_package::check_compatible([ra, ("same", ra.1, ra.2)]).unwrap();
+    for libs in [[ra, rb], [rb, ra]] {
+        let err = xb_library_package::check_compatible(libs).unwrap_err();
+        assert!(
+            err.contains("amount") && err.contains("alpha") && err.contains("beta"),
+            "{err}"
+        );
+    }
 }

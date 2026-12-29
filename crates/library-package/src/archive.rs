@@ -3,7 +3,44 @@ use object::{
     Architecture, BinaryFormat, Object, ObjectComdat, ObjectKind, ObjectSection, ObjectSymbol,
     read::archive::ArchiveFile,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Exact span of a validated object in an ar, indexed by its native linker symbol.
+#[derive(Debug, Default)]
+pub struct StrongDefinitions(BTreeMap<Vec<u8>, (u64, u64)>);
+
+fn member_bytes(archive: &[u8], range: (u64, u64)) -> Option<&[u8]> {
+    let (offset, size) = range;
+    archive.get(usize::try_from(offset).ok()?..usize::try_from(offset.checked_add(size)?).ok()?)
+}
+
+/// Rust staticlibs can carry identical upstream objects (e.g. libstd). Permit
+/// repeated strong definitions only for byte-identical complete members, including
+/// relocations. Compare each shared member pair just once, not once per symbol.
+pub fn check_compatible<'a>(
+    libraries: impl IntoIterator<Item = (&'a str, &'a [u8], &'a StrongDefinitions)>,
+) -> Result<(), String> {
+    let mut owners = HashMap::new();
+    for (lib, archive, indexes) in libraries {
+        let mut checked = HashSet::new();
+        for (name, &range) in &indexes.0 {
+            let (prev, other, other_range) = *owners
+                .entry(name.as_slice())
+                .or_insert((lib, archive, range));
+            if prev == lib || !checked.insert((prev, other_range, range)) {
+                continue;
+            }
+            let left = member_bytes(other, other_range).ok_or("invalid archive member range")?;
+            if Some(left) != member_bytes(archive, range) {
+                return Err(format!(
+                    "conflicting strong native symbol {} in {prev} and {lib}",
+                    String::from_utf8_lossy(name)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Inspect the actual relocatable members. A target triple also describes properties such as libc
 /// that cannot in general be recovered from an individual object file.
@@ -13,7 +50,7 @@ pub fn archive_symbols(data: &[u8], target: &str) -> Result<BTreeSet<String>, St
 
 pub(crate) struct Symbols {
     pub all: BTreeSet<String>,
-    pub strong: BTreeSet<String>,
+    pub strong: StrongDefinitions,
 }
 
 pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
@@ -36,7 +73,8 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
     let archive = ArchiveFile::parse(data).map_err(|e| e.to_string())?;
     let mut symbols = BTreeSet::new();
     let mut entries = BTreeMap::new();
-    let mut strong = BTreeSet::new();
+    let mut strong = StrongDefinitions::default();
+    let mut seen_pairs = HashSet::new();
     let normalize = |raw: &[u8]| {
         let name = if machine.1 == BinaryFormat::MachO {
             raw.strip_prefix(b"_").unwrap_or(raw)
@@ -76,11 +114,22 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
                 obj.kind()
             ));
         }
-        if let object::File::MachO64(ref mac) = obj
-            && let Some(build) = mac.build_version().map_err(|e| e.to_string())?
-            && build.platform.get(mac.endian()) != object::macho::PLATFORM_MACOS
-        {
-            return Err(format!("wrong Mach-O platform for {target}"));
+        if let object::File::MachO64(ref mac) = obj {
+            use object::macho::*;
+            let mut commands = mac.macho_load_commands().map_err(|e| e.to_string())?;
+            while let Some(command) = commands.next().map_err(|e| e.to_string())? {
+                let incompatible = match command.cmd() {
+                    LC_VERSION_MIN_IPHONEOS | LC_VERSION_MIN_TVOS | LC_VERSION_MIN_WATCHOS => true,
+                    LC_BUILD_VERSION => command
+                        .build_version()
+                        .map_err(|e| e.to_string())?
+                        .is_some_and(|b| b.platform.get(mac.endian()) != PLATFORM_MACOS),
+                    _ => false,
+                };
+                if incompatible {
+                    return Err(format!("wrong Mach-O platform for {target}"));
+                }
+            }
         }
         let comdat = obj
             .comdats()
@@ -89,8 +138,24 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
         for symbol in obj.symbols().filter(|s| s.is_global() && !s.is_undefined()) {
             let bytes = symbol.name_bytes().map_err(|e| e.to_string())?;
             symbol_bytes = symbol_bytes.saturating_add(bytes.len());
-            if symbol_bytes > 32 << 20 || symbols.len() >= 262144 {
+            if symbol_bytes > 32 << 20 || symbols.len().max(strong.0.len()) >= 262144 {
                 return Err("ar symbol table exceeds limit".into());
+            }
+            // Use the raw (possibly non-UTF-8) linker name, without display normalization.
+            if !symbol.is_weak()
+                && !symbol.is_common()
+                && !symbol
+                    .section_index()
+                    .is_some_and(|s| comdat.contains(&s.0))
+                && let Some(prior) = strong.0.insert(bytes.to_vec(), m.file_range())
+                && prior != m.file_range()
+                && seen_pairs.insert((prior, m.file_range()))
+                && member_bytes(data, prior) != member_bytes(data, m.file_range())
+            {
+                return Err(format!(
+                    "conflicting strong native symbol {} within archive",
+                    String::from_utf8_lossy(bytes)
+                ));
             }
             let Some(name) = normalize(bytes) else {
                 continue;
@@ -112,14 +177,6 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
             }
             if name.starts_with("xb_") || name.starts_with("xbn_sdk_v1_") {
                 return Err(format!("archive defines reserved runtime symbol {name}"));
-            }
-            if !symbol.is_weak()
-                && !symbol.is_common()
-                && !symbol
-                    .section_index()
-                    .is_some_and(|s| comdat.contains(&s.0))
-            {
-                strong.insert(name.clone());
             }
             if abi_entry(&name) && entries.insert(name.clone(), m.file_range()).is_some() {
                 return Err(format!("duplicate ABI definition {name}"));

@@ -1668,6 +1668,7 @@ version = "0.2.2"
 dependencies = [
  "ar_archive_writer",
  "find-msvc-tools",
+ "same-file",
  "unicode-width",
  "xb-abi",
  "xb-backend",

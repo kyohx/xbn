@@ -1,6 +1,50 @@
 # The caller supplies an actual distribution compiler and a fresh work directory.
 libcase="$workdir/external-library"
 mkdir -p "$libcase/source" "$libcase/app/lib" "$libcase/app/src"
+# The nearest xbn.toml and files actually read are inputs. A registered but
+# unused output is not: publishers must be able to rebuild in the same project.
+guard="$libcase/guard"
+mkdir -p "$guard/src" "$guard/lib"
+printf '%s\n' '[dependencies]' 'example="lib/example.xbn.lib"' > "$guard/xbn.toml"
+printf '%s\n' 'pub func value() -> int' '    return 1' 'endfunc' > "$guard/src/example.xbn"
+cp "$guard/xbn.toml" "$guard/expected-config"
+ln "$guard/xbn.toml" "$guard/hard"
+ln -s xbn.toml "$guard/soft"
+for mode in exe obj lib; do
+    for output in xbn.toml hard soft; do
+        if (
+            case "$mode" in exe) set -- ;; *) set -- "--emit=$mode" ;; esac
+            standalone_execute build "$@" "$guard/src/example.xbn" -o "$guard/$output"
+        ) 2>"$guard/err"; then exit 1; fi
+        grep -F '入力と出力' "$guard/err" >/dev/null
+        cmp "$guard/expected-config" "$guard/xbn.toml"
+    done
+done
+standalone_execute build --emit=lib "$guard/src/example.xbn" -o "$guard/lib/example.xbn.lib"
+standalone_execute build --emit=lib "$guard/src/example.xbn" -o "$guard/lib/example.xbn.lib"
+cp "$guard/lib/example.xbn.lib" "$guard/expected-lib"
+printf '%s\n' 'invalid XBN source' > "$guard/src/example.xbn"
+if standalone_execute build --emit=lib "$guard/src/example.xbn" -o "$guard/lib/example.xbn.lib" 2>"$guard/err"; then exit 1; fi
+cmp "$guard/expected-lib" "$guard/lib/example.xbn.lib"
+# Packaging a private same-spelled contract must never grant a built-in capability.
+contract="$libcase/contracts"
+mkdir -p "$contract"
+cp tests/fixtures/library263/masks.xbn "$contract/masks.xbn"
+sed -n '/^pub struct/,$p' "$contract/masks.xbn" > "$contract/genuine.xbn"
+printf '%s\n' '[dependencies]' 'masks="masks.xbn.lib"' 'genuine="genuine.xbn.lib"' > "$contract/xbn.toml"
+for name in masks genuine; do standalone_execute build --emit=lib "$contract/$name.xbn"; done
+for expression in 'print(is_closed(value))' 'with n = value'; do
+    body=$expression
+    if [ "$expression" = 'with n = value' ]; then body=$(printf '%s\n' "$expression" '    print(n)' 'endwith'); fi
+    for module in .masks masks .genuine genuine; do
+        printf '%s\n' "import $module" 'func main()' "let value = ${module#.}.Marker(true)" "$body" 'endfunc' > "$contract/caller.xbn"
+        case "$module" in
+            *masks) if standalone_execute check "$contract/caller.xbn" 2>"$contract/err"; then exit 1; fi
+                grep -E 'Closeable|ContextManager' "$contract/err" >/dev/null ;;
+            *genuine) standalone_execute check "$contract/caller.xbn" ;;
+        esac
+    done
+done
 cp tests/fixtures/library263/meter.xbn "$libcase/source/meter.xbn"
 cp tests/fixtures/library263/app/*.xbn "$libcase/app/src/"
 standalone_execute build --emit=lib "$libcase/source/meter.xbn" --lib-version 1.2.3 -o "$libcase/app/lib/meter.xbn.lib"

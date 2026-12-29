@@ -6,6 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, Default)]
+pub struct ProjectConfig {
+    pub path: Option<PathBuf>,
+    pub dependencies: BTreeMap<String, PathBuf>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Project {
@@ -14,7 +20,7 @@ struct Project {
 }
 
 /// Start from the canonical entry source, not the working directory or an imported source.
-pub fn discover(entry: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+pub fn discover(entry: &Path) -> Result<ProjectConfig, String> {
     let entry = entry
         .canonicalize()
         .map_err(|e| format!("{}: 入力を読み込めません: {e}", entry.display()))?;
@@ -34,7 +40,7 @@ pub fn discover(entry: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
         let s = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", config.display()))?;
         let settings: Project =
             toml::from_str(s).map_err(|e| format!("{}: {e}", config.display()))?;
-        return settings
+        let dependencies = settings
             .dependencies
             .into_iter()
             .map(|(name, path)| {
@@ -47,7 +53,11 @@ pub fn discover(entry: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
                     Ok((name, dir.join(path)))
                 }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
+        return Ok(ProjectConfig {
+            path: Some(config),
+            dependencies,
+        });
     }
-    Ok(BTreeMap::new())
+    Ok(ProjectConfig::default())
 }

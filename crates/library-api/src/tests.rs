@@ -129,6 +129,27 @@ endfunc
     );
 }
 #[test]
+fn exported_conformance_keeps_nominal_identity() {
+    let contracts = "interface Closeable\n    func close()\n    func is_closed() -> bool\nendinterface\ninterface ContextManager[T]\n    func enter() -> T\n    func exit()\nendinterface\n";
+    let record =
+        "pub struct Marker implements Closeable, ContextManager[int]\n    flag: bool\nendstruct\n";
+    let builtin = metadata(record);
+    assert_eq!(
+        builtin["structs"][0]["implements"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let private = metadata(&format!("{contracts}{record}"));
+    assert_eq!(private["structs"][0]["implements"], json!([]));
+    let public = metadata(
+        "pub interface Closeable\n    func read() -> int\nendinterface\npub struct Marker implements Closeable\n    n: int\nendstruct\n",
+    );
+    assert_eq!(public["interfaces"][0]["name"], "Closeable");
+    assert_eq!(public["structs"][0]["implements"][0]["name"], "Closeable");
+}
+#[test]
 fn direct_constructor_only_exports_callable_arities() {
     let v = metadata(
         "pub struct Plain\nx: int\nendstruct\npub struct Locked\nprivate y: int\nendstruct\npub struct Open\nx: int\nprivate y: int = 2\nz: int = 3\nendstruct\n",

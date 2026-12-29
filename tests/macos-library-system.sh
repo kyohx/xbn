@@ -30,6 +30,15 @@ fi
 cargo build --locked --manifest-path "$repo/Cargo.toml" -p xb-library-sdk --features publisher --bin xbn-sdk-pack --target-dir "$tmp/tools"
 pack=$tmp/tools/debug/xbn-sdk-pack
 api=$tmp/metadata/apple_clock.api.json
+# A legacy iOS deployment command must not be mistaken for macOS simply
+# because both objects have the same ARM64 CPU. Keep a modern iOS control.
+printf '%s\n' 'int platform_probe(void) {return 1;}' > "$tmp/platform.c"
+for apple in arm64-apple-ios10.0 arm64-apple-ios13.0; do
+    xcrun --sdk macosx clang -target "$apple" -c "$tmp/platform.c" -o "$tmp/platform.o"
+    /usr/bin/ar rcs "$tmp/platform.a" "$tmp/platform.o"
+    if "$pack" apple_clock 0.1.0 "$api" "$tmp/wrong-platform.xbn.lib" "$target=$tmp/platform.a" 2>"$tmp/diagnostic"; then exit 1; fi
+    grep -F 'wrong Mach-O platform' "$tmp/diagnostic" >/dev/null
+done
 lib=$tmp/app/apple_clock.xbn.lib
 cat > "$tmp/app/xbn.toml" <<'TOML'
 [dependencies]

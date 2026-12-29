@@ -174,6 +174,11 @@ pub fn library_target(external_runtime: bool) -> Result<&'static str, String> {
 /// The same OS symbol may be referenced by several packages, but its owner
 /// must agree. Never let link order silently resolve a disagreement.
 pub fn validate_library_inputs(inputs: &[LibraryInput]) -> Result<(), String> {
+    if inputs.len() > 1 {
+        xb_library_package::check_compatible(
+            inputs.iter().map(|i| (i.module.as_str(), i.archive.as_slice(), &i.strong_symbols)),
+        )?;
+    }
     let mut owners = BTreeMap::new();
     for input in inputs {
         for import in &input.system_imports {
@@ -479,6 +484,7 @@ mod library_tests {
 
     fn input(module: &str, owner: &str) -> LibraryInput {
         LibraryInput {
+            strong_symbols: Default::default(),
             module: module.into(),
             archive: vec![],
             system_imports: vec![xb_library_package::SystemImport {

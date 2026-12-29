@@ -1,0 +1,21 @@
+interface Closeable
+    func close()
+    func is_closed() -> bool
+endinterface
+interface ContextManager[T]
+    func enter() -> T
+    func exit()
+endinterface
+pub struct Marker implements Closeable, ContextManager[int]
+    flag: bool
+    func close()
+    endfunc
+    func is_closed() -> bool
+        return self.flag
+    endfunc
+    func enter() -> int
+        return 7
+    endfunc
+    func exit()
+    endfunc
+endstruct

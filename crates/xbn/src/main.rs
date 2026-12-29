@@ -172,7 +172,12 @@ fn same_file(input: &Path, output: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn same_file(input: &Path, output: &Path) -> bool {
+    same_file::is_same_file(input, output).unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn same_file(input: &Path, output: &Path) -> bool {
     match (input.canonicalize(), output.canonicalize()) {
         (Ok(input), Ok(output)) => input == output,

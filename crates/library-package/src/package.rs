@@ -20,7 +20,7 @@ pub struct Package {
     pub api: Vec<u8>,
     pub archive: Vec<u8>,
     pub symbols: BTreeSet<String>,
-    pub strong_symbols: BTreeSet<String>,
+    pub strong_symbols: super::StrongDefinitions,
 }
 
 /// Bound the central directory *before* the ZIP reader allocates its index. Format v1 uses the

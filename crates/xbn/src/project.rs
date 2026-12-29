@@ -9,10 +9,12 @@ use crate::{SOURCE_EXTENSION, render};
 pub struct LibraryInput {
     pub module: String,
     pub archive: Vec<u8>,
+    pub strong_symbols: xb_library_package::StrongDefinitions,
     pub system_imports: Vec<xb_library_package::SystemImport>,
 }
 
 pub struct Project {
+    config: Option<PathBuf>,
     dependencies: BTreeMap<String, PathBuf>,
     libraries: Vec<LibraryInput>,
     plan: LibraryPlan,
@@ -42,7 +44,8 @@ impl Project {
     }
 
     fn load_mode(entry: &Path, external_runtime: bool) -> Result<Self, String> {
-        let dependencies = xb_library_package::discover(entry)?;
+        let config = xb_library_package::discover(entry)?;
+        let dependencies = config.dependencies;
         for name in dependencies.keys() {
             if xb_abi::standard::Module::named(name).is_some() {
                 return Err(format!(
@@ -51,6 +54,7 @@ impl Project {
             }
         }
         let mut project = Self {
+            config: config.path,
             dependencies,
             libraries: vec![],
             plan: LibraryPlan::default(),
@@ -131,7 +135,7 @@ impl Project {
         self.files
             .iter()
             .map(|file| file.path.as_path())
-            .chain(self.dependencies.values().map(|p| p.as_path()))
+            .chain(self.config.as_deref())
     }
 
     fn visit_library(&mut self, name: &str) -> Result<ModuleId, String> {
@@ -192,6 +196,7 @@ impl Project {
         self.libraries.push(LibraryInput {
             module: name.into(),
             archive: package.archive,
+            strong_symbols: package.strong_symbols,
             system_imports: imports.remove(target).unwrap_or_default(),
         });
         self.plan.imports.insert(id.0, name.into());
