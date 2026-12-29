@@ -17,7 +17,7 @@ XBN_SDK_METADATA_DIR=$tmp/metadata cargo build --manifest-path "$fixture/Cargo.t
 archive=$tmp/author/$target/release/libfixture_apple_clock.a
 # Resolve the new OS symbol against the native SDK, using the exact direct
 # API reference in the publisher archive as a control (the compiler has no SDK).
-nm -u "$archive" 2>/dev/null | grep ' _CFAbsoluteTimeGetCurrent$' >/dev/null
+nm -u "$archive" 2>/dev/null | grep -Fx '_CFAbsoluteTimeGetCurrent' >/dev/null
 cat > "$tmp/probe.c" <<'C'
 extern double CFAbsoluteTimeGetCurrent(void);
 int main(void) { return CFAbsoluteTimeGetCurrent() > 0.0 ? 0 : 1; }
