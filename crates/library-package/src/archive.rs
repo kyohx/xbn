@@ -1,6 +1,6 @@
 use super::MAX_ARCHIVE;
 use object::{
-    Architecture, BinaryFormat, Object, ObjectComdat, ObjectKind, ObjectSymbol,
+    Architecture, BinaryFormat, Object, ObjectComdat, ObjectKind, ObjectSection, ObjectSymbol,
     read::archive::ArchiveFile,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,10 +86,7 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
             .comdats()
             .flat_map(|g| g.sections().map(|i| i.0))
             .collect::<BTreeSet<_>>();
-        for symbol in obj
-            .symbols()
-            .filter(|s| s.is_global() && (s.is_definition() || s.is_common()))
-        {
+        for symbol in obj.symbols().filter(|s| s.is_global() && !s.is_undefined()) {
             let bytes = symbol.name_bytes().map_err(|e| e.to_string())?;
             symbol_bytes = symbol_bytes.saturating_add(bytes.len());
             if symbol_bytes > 32 << 20 || symbols.len() >= 262144 {
@@ -98,6 +95,21 @@ pub(crate) fn inspect(data: &[u8], target: &str) -> Result<Symbols, String> {
             let Some(name) = normalize(bytes) else {
                 continue;
             };
+            if abi_entry(&name) && machine.1 == BinaryFormat::MachO && !bytes.starts_with(b"_") {
+                return Err(format!("Mach-O ABI symbol lacks native underscore: {name}"));
+            }
+            // A data symbol with a matching name is not a callable entry point.
+            if name.starts_with("xbn1_") {
+                let section = symbol
+                    .section_index()
+                    .and_then(|idx| obj.section_by_index(idx).ok());
+                if !section.is_some_and(|s| s.kind() == object::SectionKind::Text)
+                    || (obj.format() != BinaryFormat::Coff
+                        && symbol.kind() == object::SymbolKind::Data)
+                {
+                    return Err(format!("ABI entry {name} is not executable code"));
+                }
+            }
             if name.starts_with("xb_") || name.starts_with("xbn_sdk_v1_") {
                 return Err(format!("archive defines reserved runtime symbol {name}"));
             }

@@ -17,14 +17,34 @@ const WINDOWS: &str = "x86_64-pc-windows-gnu";
 const SYMBOL: &str = "xbn1_3_foo_f_0__4_test_0_0";
 
 fn object(fmt: Format, arch: Arch, name: &str) -> (Vec<u8>, Vec<u8>) {
+    native_object(fmt, arch, name, true, None)
+}
+fn native_object(
+    fmt: Format,
+    arch: Arch,
+    name: &str,
+    code: bool,
+    mangling: Option<object::write::Mangling>,
+) -> (Vec<u8>, Vec<u8>) {
     let mut obj = Object::new(fmt, arch, Endianness::Little);
-    let section = obj.section_id(StandardSection::Text);
+    if let Some(m) = mangling {
+        obj.mangling = m;
+    }
+    let section = obj.section_id(if code {
+        StandardSection::Text
+    } else {
+        StandardSection::Data
+    });
     obj.append_section_data(section, &[1; 4], 4);
     let id = obj.add_symbol(Symbol {
         name: name.as_bytes().to_vec(),
         value: 0,
         size: 4,
-        kind: SymbolKind::Text,
+        kind: if code {
+            SymbolKind::Text
+        } else {
+            SymbolKind::Data
+        },
         scope: SymbolScope::Dynamic,
         weak: false,
         section: SymbolSection::Section(section),
@@ -49,7 +69,9 @@ fn member(out: &mut Vec<u8>, name: &str, bytes: &[u8]) {
     }
 }
 fn ar(fmt: Format, arch: Arch, symbol: &str) -> Vec<u8> {
-    let (name, data) = object(fmt, arch, symbol);
+    indexed_ar(object(fmt, arch, symbol))
+}
+fn indexed_ar((name, data): (Vec<u8>, Vec<u8>)) -> Vec<u8> {
     let mut b = b"!<arch>\n".to_vec();
     let idx_len = 9 + name.len();
     let o = 8 + 60 + idx_len.next_multiple_of(2);
@@ -310,4 +332,28 @@ fn checks_reserved_definitions_and_ar_index() {
     let mut thin = absent;
     thin[..8].copy_from_slice(b"!<thin>\n");
     assert!(archive_symbols(&thin, LINUX).is_err());
+}
+
+#[test]
+fn abi_entries_must_be_callable_native_symbols() {
+    let bad =
+        |fmt, arch, code, mangling| indexed_ar(native_object(fmt, arch, SYMBOL, code, mangling));
+    assert!(
+        archive_symbols(&bad(Format::Elf, Arch::X86_64, false, None), LINUX)
+            .unwrap_err()
+            .contains("not executable")
+    );
+    assert!(
+        archive_symbols(
+            &bad(
+                Format::MachO,
+                Arch::Aarch64,
+                true,
+                Some(object::write::Mangling::None)
+            ),
+            MAC
+        )
+        .unwrap_err()
+        .contains("underscore")
+    );
 }
