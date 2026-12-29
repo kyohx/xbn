@@ -1,4 +1,6 @@
 mod entry;
+mod library;
+#[cfg(test)] mod library_tests;
 mod program;
 mod runtime;
 mod stream_layout;
@@ -80,6 +82,10 @@ fn emit_for_target(
     let runtime_ids = RuntimeIds::declare(&mut module, program)?;
     let symbols = program::ProgramSymbols::declare(&mut module, program)?;
     symbols.define(&mut module, &mut builder_context, program, &runtime_ids)?;
+    if let Some(name) = &program.libraries.signature {
+        library::define_signature(&mut module, &mut builder_context, name)?;
+    }
+    if program.libraries.cleanup.is_none() {
     entry::define(
         &mut module,
         &mut builder_context,
@@ -87,6 +93,7 @@ fn emit_for_target(
         symbols.functions[program.entry.0],
         &runtime_ids,
     )?;
+    }
 
     let mut product = module.finish();
     if let Some((major, minor)) = macos_minimum {
@@ -322,6 +329,11 @@ fn define_body<'a>(
         }
         for instruction in &block.instructions {
             let (dst, value) = match *instruction {
+                Instruction::FinishLibrary(id) => {
+                    let callee=module.declare_func_in_func(functions[id.0], builder.func);
+                    builder.ins().call(callee, &[transfer]);
+                    continue;
+                }
                 Instruction::Safepoint => {
                     if let Some((has_work, safe_point)) = gc.filter(|_| busy_fallback.is_none()) {
                         // The flag is mutable (retain/release and GC calls may

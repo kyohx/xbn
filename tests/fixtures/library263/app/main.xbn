@@ -1,0 +1,16 @@
+import meter
+import .reader
+
+func main()
+    let value = meter.make(3)
+    print(value.total(), reader.read())
+    let other = value
+    other.values[0] = 11
+    print(value.total(extra=0))
+    try
+        let f = meter.fail
+        print(f())
+    catch ex: KeyError
+        print("caught")
+    endtry
+endfunc

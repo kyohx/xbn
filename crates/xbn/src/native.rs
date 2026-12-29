@@ -480,7 +480,6 @@ mod library_tests {
     fn input(module: &str, owner: &str) -> LibraryInput {
         LibraryInput {
             module: module.into(),
-            target: "aarch64-apple-darwin".into(),
             archive: vec![],
             system_imports: vec![xb_library_package::SystemImport {
                 install_name: owner.into(),

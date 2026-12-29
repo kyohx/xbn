@@ -55,3 +55,7 @@ else
     xbn_time 'Distribution build' sh scripts/build-linux-standalone.sh
 fi
 xbn_time 'Distribution verification' sh tests/linux-standalone.sh "${XBN_STANDALONE_TARGET_DIR:-target}/standalone/xbn"
+host=$(rustc -vV | sed -n 's/^host: //p')
+xbn_time 'Build SDK publisher' cargo build --locked -p xb-library-sdk --features publisher --bin xbn-sdk-pack
+xbn_time 'Native SDK distribution verification' python3 tests/library-sdk.py \
+  "${XBN_STANDALONE_TARGET_DIR:-target}/standalone/xbn" "${CARGO_TARGET_DIR:-target}/debug/xbn-sdk-pack" "${host%-gnu}-musl" --no-tools

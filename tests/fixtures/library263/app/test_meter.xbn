@@ -1,0 +1,6 @@
+import meter
+import test
+
+func test_external()
+    test.assert_equal(meter.Meter(start=5).total(), 13)
+endfunc

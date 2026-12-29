@@ -60,7 +60,7 @@ impl RuntimeIds {
             module.declare_function("xb_report_runtime_error", Linkage::Import, &report_sig)?;
 
         let entry_sig = status_signature(module, 0);
-        let check_allocations = if program
+        let check_allocations = if !program.libraries.imports.is_empty() || program
             .functions
             .iter()
             .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
@@ -95,7 +95,7 @@ impl RuntimeIds {
                     })
                 )
             });
-        let start_clock = if uses_clock {
+        let start_clock = if uses_clock || !program.libraries.imports.is_empty() {
             Some(module.declare_function(
                 "xb_start_clock",
                 Linkage::Import,

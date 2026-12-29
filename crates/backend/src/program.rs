@@ -64,6 +64,13 @@ impl ProgramSymbols {
             .zip(self.functions.iter().copied())
             .enumerate()
         {
+            if let Some(name)=program.libraries.imports.get(&index) {
+                library::import_bridge(module,builder_context,id,function,name)?;
+                continue;
+            }
+            if let Some(name)=program.libraries.exports.get(&index) {
+                library::export_bridge(module,builder_context,id,function,name)?;
+            }
             let layout = function
                 .yield_kind
                 .map(|kind| (kind, StreamLayout::new(function)));

@@ -125,7 +125,7 @@ impl StreamLayout {
                     | ConstInt { dst, .. }
                     | FunctionAddress { dst, .. }
                     | LoadGlobal { dst, .. } => values[dst.0].write(b),
-                    Safepoint
+                    Safepoint | FinishLibrary(_)
                     | ClearSlot { .. }
                     | ReleaseGlobal { .. }
                     | RecordFailure {

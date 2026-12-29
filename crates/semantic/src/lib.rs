@@ -38,6 +38,7 @@ mod with_resource;
 
 use call_target::{CallTarget, Check, Dispatch, NamedCall};
 use project::World;
+pub use project::library::{LibraryPlan, LibraryLinkage, analyze_linked_project};
 pub use project::{
     Module, ModuleId, ProjectDiagnostic, TEST_FUNCTION_ENV, analyze_project, analyze_test_project,
     check_project,
@@ -53,6 +54,7 @@ pub struct LocalId(pub u32);
 
 #[derive(Debug)]
 pub struct HirProgram {
+    pub libraries: LibraryLinkage,
     pub functions: Vec<HirFunction>,
     pub entry: FunctionId,
     pub global_count: usize,

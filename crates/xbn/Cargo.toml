@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ar_archive_writer = "=0.5.5"
+xb-library-package = { path = "../library-package" }
+xb-library-api = { path = "../library-api" }
 unicode-width = "=0.2.2"
 xb-abi = { path = "../abi" }
 xb-syntax = { path = "../syntax" }

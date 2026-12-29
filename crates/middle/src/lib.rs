@@ -13,7 +13,7 @@ use xb_semantic::{
     Type, UnaryOp,
 };
 pub use xb_semantic::{
-    Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
+    LibraryLinkage, Comparison, EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind, FunctionId, Operation,
     STREAM_YIELDED, Span,
 };
 use xb_semantic::{INTEGER_OVERFLOW, NumericBinary, VALUE_ERROR, ZERO_DIVISION, numeric_binary};
@@ -90,6 +90,8 @@ pub struct Slot(pub usize);
 pub enum Instruction {
     /// A statement or loop edge where live managed values have owners.
     Safepoint,
+    /// Nonthrowing imported module cleanup; safe even after partial initialization.
+    FinishLibrary(FunctionId),
     RecordFailure {
         code: FailureCode,
         span: Span,
@@ -332,6 +334,7 @@ pub struct BasicBlock {
 
 #[derive(Debug)]
 pub struct MirProgram {
+    pub libraries: LibraryLinkage,
     pub functions: Vec<MirFunction>,
     pub entry: FunctionId,
     pub global_count: usize,
@@ -457,7 +460,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
         .iter()
         .enumerate()
         .map(|(id, function)| {
-            let globals = if id == program.entry.0 {
+            let globals = if id == program.libraries.cleanup.unwrap_or(program.entry).0 {
                 &program.managed_globals[..]
             } else {
                 &[]
@@ -465,8 +468,16 @@ pub fn lower(program: &HirProgram) -> MirProgram {
             lower_function(function, globals)
         })
         .collect();
+    if !program.libraries.finalizers.is_empty() {
+        for block in &mut functions[program.entry.0].blocks {
+            if matches!(block.terminator,Some(Terminator::Return(_) | Terminator::Signal)) {
+                block.instructions.extend(program.libraries.finalizers.iter().rev().copied().map(Instruction::FinishLibrary));
+            }
+        }
+    }
     tiny_calls::expand(&mut functions);
     MirProgram {
+        libraries:program.libraries.clone(),
         functions,
         entry: program.entry,
         global_count: program.global_count,

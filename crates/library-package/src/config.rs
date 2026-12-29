@@ -17,7 +17,7 @@ struct Project {
 pub fn discover(entry: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let entry = entry
         .canonicalize()
-        .map_err(|e| format!("{}: {e}", entry.display()))?;
+        .map_err(|e| format!("{}: 入力を読み込めません: {e}", entry.display()))?;
     let start = if entry.is_dir() {
         entry.as_path()
     } else {
