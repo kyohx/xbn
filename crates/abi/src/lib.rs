@@ -337,7 +337,8 @@ impl Operation {
         match self {
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
-            SystemOs | SystemMonotonic | SystemRun | SystemSleep => "xb_system_op",
+            SystemOs | SystemMonotonic | SystemRun => "xb_system_op",
+            SystemSleep => "xb_system_sleep",
             PathJoin | PathBasename | PathDirname | PathExtension | PathIsAbsolute => "xb_path_op",
             FilesOpen | FilesClose | FilesRead | FilesWrite | FilesReadText | FilesWriteText
             | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir

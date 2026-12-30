@@ -29,19 +29,24 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         Operation::SystemMonotonic => START
             .with(|start| Word::try_from(start.elapsed().as_nanos()).map_err(|_| SIZE_OVERFLOW)),
         Operation::SystemRun => run(args),
-        Operation::SystemSleep => {
-            let mut remaining = sleep_duration(f64::from_bits(args.word(0) as u64))?;
-            // OS timers need not represent the full range of Rust's Duration.
-            const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
-            while !remaining.is_zero() {
-                let wait = remaining.min(MAX_WAIT);
-                std::thread::sleep(wait);
-                remaining -= wait;
-            }
-            Ok(0)
-        }
         _ => Err(VALUE_ERROR),
     }
+}
+
+// A separate entry keeps blocking and duration conversion off existing system calls.
+pub(super) fn sleep(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    if op != Operation::SystemSleep {
+        return Err(VALUE_ERROR);
+    }
+    let mut remaining = sleep_duration(f64::from_bits(args.word(0) as u64))?;
+    // OS timers need not represent the full range of Rust's Duration.
+    const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+    while !remaining.is_zero() {
+        let wait = remaining.min(MAX_WAIT);
+        std::thread::sleep(wait);
+        remaining -= wait;
+    }
+    Ok(0)
 }
 
 /// Round a positive wait up to a whole nanosecond, never down to zero.
