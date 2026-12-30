@@ -205,10 +205,12 @@ def files_lines(xbn, work):
 
 def standard_library(xbn, work, http, tls, wrong_host):
     run([xbn, "test", FIXTURES / "m7/test_array_order.xbn"], stdout=None)
+    run([xbn, "test", STDLIB / "test_string_operations.xbn"], stdout=None)
     run([xbn, "test", STDLIB / "test_math.xbn"], stdout=None)
     run([xbn, "test", STDLIB / "test_regex_matches.xbn"], stdout=None)
     run([xbn, "test", STDLIB / "test_system_sleep.xbn"], stdout=None)
     run([xbn, "test", STDLIB / "test_base64.xbn"], stdout=None)
+    run([xbn, "test", STDLIB / "test_url.xbn"], stdout=None)
     files_lines(xbn, work)
     system_exit(xbn)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())

@@ -8,6 +8,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.parse
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -35,6 +36,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.redirect("/headers")
         elif self.path == "/cross":
             self.redirect(f"http://127.0.0.1:{second.server_port}/headers")
+        elif self.path.startswith("/query?"):
+            pairs = urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query,
+                                           strict_parsing=True, errors="strict")
+            if len(pairs) == 1 and pairs[0][0] == "q":
+                self.reply(200, pairs[0][1].encode("utf-8"))
+            else:
+                self.reply(400)
         elif self.path == "/headers":
             body = self.headers.get("X-Test", "absent").encode()
             self.reply(200, body, [("Set-Cookie", "one"), ("Set-Cookie", "two")])

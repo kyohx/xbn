@@ -1,0 +1,68 @@
+import gc
+import test
+import url
+
+func test_parts()
+    let page: url.Url = url.parse(text="HTTPS://Example.COM:443/a%2Fb?q=%252F&x=+#tab")
+    test.assert_equal(page.scheme, "https")
+    test.assert_equal(page.host, "example.com")
+    test.assert_equal(page.port ?? -1, 443)
+    test.assert_equal(page.path, "/a%2Fb")
+    test.assert_equal(page.query ?? "absent", "q=%252F&x=+")
+    test.assert_equal(page.fragment ?? "absent", "tab")
+    let empty = url.parse("http://[2001:db8::1]:8123?#")
+    test.assert_equal(empty.host, "[2001:db8::1]")
+    test.assert_equal(empty.port ?? -1, 8123)
+    test.assert_equal(empty.path, "/")
+    test.assert_equal(empty.query ?? "absent", "")
+    test.assert_equal(empty.fragment ?? "absent", "")
+    let bare = url.parse("http://[::1]")
+    test.assert(bare.port == null)
+    test.assert(bare.query == null)
+    test.assert(bare.fragment == null)
+    test.assert_equal(url.parse("http://127.1:0").host, "127.0.0.1")
+    test.assert_equal(url.parse("http://127.1:0").port ?? -1, 0)
+    test.assert_equal(url.parse("https://例え.jp/a/../b").host, "xn--r8jz45g.jp")
+    test.assert_equal(url.parse("https://example.org/a/%2e%2e/京").path, "/%E4%BA%AC")
+endfunc
+
+func test_components()
+    let source = "日本 +%&=/#?"
+    let encoded = "%E6%97%A5%E6%9C%AC%20%2B%25%26%3D%2F%23%3F"
+    test.assert_equal(url.escape(text=source), encoded)
+    test.assert_equal(url.unescape(text=encoded), source)
+    test.assert_equal(url.unescape("+%2b%20"), "++ ")
+    test.assert_equal(url.unescape("%252F"), "%2F")
+    test.assert_equal(url.unescape("%00"), decode(b"\x00"))
+    test.assert_equal(url.escape("AZaz09-._~"), "AZaz09-._~")
+    test.assert_equal(url.escape(""), "")
+    test.assert_equal(url.unescape(""), "")
+endfunc
+
+func test_invalid()
+    for input in ["/relative", "mailto:user@example.org", "http:example.org", "http:///host", "https://", "https://[::1", "http://h:", "http://h:65536", "http://u:p@host", "http://@host", "http://h/a b", "http://h/a\\b", "http://h/a\tb", "http://h/%", "http://h/?q=%fx", "http://h/#%C0%AF", "http://h/%ff/../b"]
+        try
+            let value = url.parse(input)
+            test.assert(false, "不正な URL を受け付けた: " + input)
+        catch err: ValueError
+        endtry
+    next
+    for input in ["%", "%A", "%xz", "%ff", "%e3%81", "%ED%A0%80", "ok%ef%"]
+        try
+            let value = url.unescape(input)
+            test.assert(false, "不正な符号化を受け付けた: " + input)
+        catch err: ValueError
+        endtry
+    next
+endfunc
+
+func test_ownership()
+    let original = url.parse("https://example.org:443/日?q=%26#part")
+    let copy = original
+    original = url.parse("http://example.net")
+    gc.collect()
+    test.assert_equal(copy.port ?? -1, 443)
+    test.assert_equal(copy.path, "/%E6%97%A5")
+    test.assert_equal(copy.query ?? "", "q=%26")
+    test.assert_equal(copy.fragment ?? "", "part")
+endfunc
