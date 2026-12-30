@@ -564,7 +564,7 @@ TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じ�
 
 ### 2.13 `string` — 文字列操作
 
-`import string` で文字列の長さを調べたり、指定範囲を取り出したりできる。
+`import string` で文字列を操作する。各関数は元の文字列を変更しない。検索・置換は文字列をそのまま比較し、Unicode 正規化は行わない。
 
 | 関数 | 結果 |
 | --- | --- |
@@ -572,6 +572,15 @@ TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じ�
 | `string.bytelen(text: str) -> int` | UTF-8 のバイト数 |
 | `string.charat(text: str, index: int) -> str` | 指定位置の1コードポイント |
 | `string.substr(text: str, start: int, count: int) -> str` | 指定範囲の部分文字列 |
+| `string.split(text: str, separator: str) -> str[]` | 分割後の配列（空要素を保持） |
+| `string.join(parts: str[], separator: str) -> str` | 区切りを挟んだ文字列 |
+| `string.trim(text: str) -> str` | 前後の Unicode 空白を除いた文字列 |
+| `string.replace(text: str, old: str, new: str) -> str` | 重ならない一致をすべて置換した文字列 |
+| `string.find(text: str, part: str) -> int?` | 最初に一致した位置。なければ `null` |
+| `string.starts_with(text: str, prefix: str) -> bool` | 先頭が一致するか |
+| `string.ends_with(text: str, suffix: str) -> bool` | 末尾が一致するか |
+| `string.upper(text: str) -> str` | Unicode の大文字に変換した文字列 |
+| `string.lower(text: str) -> str` | Unicode の小文字に変換した文字列 |
 
 `string.charat()` と `string.substr()` の位置は、先頭の Unicode コードポイントを `0` として数える。コードポイント数は、見た目の1文字に当たる書記素クラスタの数と異なることがある。
 
@@ -579,6 +588,10 @@ TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じ�
 - `string.substr()` の開始位置は `0 <= start <= string.len(text)` の範囲で指定する。個数は `0 <= count <= string.len(text) - start` の範囲で指定する。`count` が `0` なら空文字列を返す。
 
 位置や個数が範囲を外れると `IndexError` を送出する。
+
+`find` の位置もコードポイントで数える。空文字列を探すと0を返す。`split` の区切りと `replace` の置換対象には空文字列を指定できない。指定すると `ValueError` を送出する。
+
+`upper` と `lower` の変換は言語や地域に依存しない。変換後のコードポイント数は元と異なる場合がある。
 
 | 式 | 結果 |
 | --- | --- |

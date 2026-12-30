@@ -1163,6 +1163,338 @@ endfunc
 😀B
 ```
 
+### `string.split`
+
+**関数名**　`string.split`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.split(text: str, separator: str) -> str[]
+```
+
+**引数**
+
+- `text` — 分割する文字列。
+- `separator` — 区切りとする文字列。
+
+**戻り値**　区切り文字列で分割した配列。
+
+**機能説明**　先頭、末尾、連続する区切りが作る空要素も残す。空の区切り文字列は `ValueError` を送出する。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    let parts = string.split("赤,,青", ",")
+    print(len(parts), parts[2])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3 青
+```
+
+### `string.join`
+
+**関数名**　`string.join`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.join(parts: str[], separator: str) -> str
+```
+
+**引数**
+
+- `parts` — 結合する文字列の配列。
+- `separator` — 要素の間に挟む文字列。
+
+**戻り値**　配列の要素を順に結んだ文字列。
+
+**機能説明**　要素の間にだけ区切りを挟む。空の配列なら空文字列を返す。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.join(["千葉", "八千代"], " / "))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+千葉 / 八千代
+```
+
+### `string.trim`
+
+**関数名**　`string.trim`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.trim(text: str) -> str
+```
+
+**引数**
+
+- `text` — 整形する文字列。
+
+**戻り値**　両端の Unicode 空白を除いた文字列。
+
+**機能説明**　半角・全角の空白やタブ、改行を両端から取り除く。文字列の途中にある空白は残す。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.trim("　青 りんご　"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+青 りんご
+```
+
+### `string.replace`
+
+**関数名**　`string.replace`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.replace(text: str, old: str, new: str) -> str
+```
+
+**引数**
+
+- `text` — 対象の文字列。
+- `old` — 探す文字列。
+- `new` — 置き換え後の文字列。
+
+**戻り値**　一致した部分をすべて置き換えた文字列。
+
+**機能説明**　先頭から順に探し、一致した範囲は再検索しない。`old` が空なら `ValueError` を送出する。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.replace("aaaaa", "aa", "X"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+XXa
+```
+
+### `string.find`
+
+**関数名**　`string.find`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.find(text: str, part: str) -> int?
+```
+
+**引数**
+
+- `text` — 検索対象の文字列。
+- `part` — 探す文字列。
+
+**戻り値**　最初に一致した位置。一致しなければ `null`。
+
+**機能説明**　先頭を0として Unicode コードポイントで数える。空の文字列を探すと0を返す。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.find("東京😀駅", "駅") ?? -1)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3
+```
+
+### `string.starts_with`
+
+**関数名**　`string.starts_with`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.starts_with(text: str, prefix: str) -> bool
+```
+
+**引数**
+
+- `text` — 調べる文字列。
+- `prefix` — 先頭で照合する文字列。
+
+**戻り値**　先頭が一致すれば `true`。
+
+**機能説明**　空の接頭辞はすべての文字列に一致する。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.starts_with("千葉県", "千葉"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `string.ends_with`
+
+**関数名**　`string.ends_with`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.ends_with(text: str, suffix: str) -> bool
+```
+
+**引数**
+
+- `text` — 調べる文字列。
+- `suffix` — 末尾で照合する文字列。
+
+**戻り値**　末尾が一致すれば `true`。
+
+**機能説明**　空の接尾辞はすべての文字列に一致する。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.ends_with("記録.txt", ".txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `string.upper`
+
+**関数名**　`string.upper`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.upper(text: str) -> str
+```
+
+**引数**
+
+- `text` — 変換する文字列。
+
+**戻り値**　Unicode の大文字に変換した文字列。
+
+**機能説明**　言語や地域に依存しない大文字変換を使う。1コードポイントが複数になることもある。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.upper("Straße"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+STRASSE
+```
+
+### `string.lower`
+
+**関数名**　`string.lower`
+
+**モジュール名**　`string`
+
+**関数の書式**
+
+```text
+string.lower(text: str) -> str
+```
+
+**引数**
+
+- `text` — 変換する文字列。
+
+**戻り値**　Unicode の小文字に変換した文字列。
+
+**機能説明**　言語や地域に依存しない小文字変換を使う。1コードポイントが複数になることもある。
+
+**サンプルコード**
+
+```basic
+import string
+
+func main()
+    print(string.lower("Hello 東京"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+hello 東京
+```
+
 ## `math`
 
 `math.PI` は円周率、`math.E` は自然対数の底を表す `float` 定数。

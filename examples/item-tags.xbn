@@ -1,0 +1,10 @@
+import string
+
+' カンマ区切りの商品タグから前後の空白を取り、表示用にまとめる。
+func main()
+    let tags = string.split(" 文具, ノート , A5 ", ",")
+    for i = 0 to len(tags) - 1
+        tags[i] = string.trim(tags[i])
+    next
+    print(string.join(tags, " / "))
+endfunc

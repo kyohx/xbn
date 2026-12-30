@@ -1,0 +1,70 @@
+import string
+import test
+
+func test_split_join()
+    let source = "::東京::::😀::"
+    let parts = string.split(text=source, separator="::")
+    test.assert_equal(len(parts), 5)
+    test.assert_equal(parts[0], "")
+    test.assert_equal(parts[1], "東京")
+    test.assert_equal(parts[2], "")
+    test.assert_equal(parts[3], "😀")
+    test.assert_equal(parts[4], "")
+    test.assert_equal(string.join(parts=parts, separator="::"), source)
+    parts[1] = "京都"
+    test.assert_equal(source, "::東京::::😀::")
+    test.assert_equal(string.join(parts, ""), "京都😀")
+    let empty: str[] = []
+    test.assert_equal(string.join(empty, "/"), "")
+    let single = string.split("", ".")
+    test.assert_equal(len(single), 1)
+    test.assert_equal(single[0], "")
+    test.assert_equal(string.split("a.b", ".")[1], "b")
+    test.assert_equal(string.split("東京", "😀")[0], "東京")
+    test.assert_equal(string.join(["東京"], "::"), "東京")
+    try
+        string.split("", "")
+        test.assert(false, "空の区切り文字列")
+    catch err: ValueError
+    endtry
+endfunc
+
+func test_replace_and_find()
+    let source = "東京😀é😀"
+    test.assert_equal(string.replace("aaaaa", old="aa", new="あ"), "ああa")
+    test.assert_equal(string.replace(source, "😀", ""), "東京é")
+    test.assert_equal(string.replace(source, "é", "X"), source)
+    test.assert_equal(string.replace("", "x", "y"), "")
+    test.assert_equal(string.find(source, part="😀") ?? -1, 2)
+    test.assert_equal(string.find(source, "́") ?? -1, 4)
+    test.assert_equal(string.find(source, "京") ?? -1, 1)
+    test.assert_equal(string.find("", "") ?? -1, 0)
+    test.assert_equal(string.find("abc", "") ?? -1, 0)
+    test.assert(string.find(source, "é") == null)
+    test.assert(string.find("", "x") == null)
+    test.assert_equal(string.len(source), 6)
+    test.assert_equal(string.substr(source, 2, 1), "😀")
+    try
+        string.replace("abc", "", "x")
+        test.assert(false, "空の置換対象")
+    catch err: ValueError
+    endtry
+endfunc
+
+func test_boundaries_and_case()
+    test.assert(string.starts_with("東京都", prefix="東京"))
+    test.assert(string.ends_with("A😀", suffix="😀"))
+    test.assert(not string.starts_with("A😀", "😀"))
+    test.assert(not string.ends_with("東京都", "東京"))
+    test.assert(string.starts_with("", ""))
+    test.assert(string.ends_with("x", ""))
+    test.assert(not string.starts_with("é", "é"))
+    test.assert(not string.ends_with("é", "é"))
+    test.assert_equal(string.trim("　\t東京 😀 "), "東京 😀")
+    test.assert_equal(string.trim("　 "), "")
+    test.assert_equal(string.trim("​a​"), "​a​")
+    test.assert_equal(string.upper("Straße😀"), "STRASSE😀")
+    test.assert_equal(string.lower("İΣ A"), "i̇ς a")
+    test.assert_equal(string.upper(""), "")
+    test.assert_equal(string.lower(""), "")
+endfunc

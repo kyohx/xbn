@@ -9,6 +9,7 @@ pub(super) use json::{Json, JsonDrain};
 mod net;
 mod number;
 pub(super) use number::display_float;
+mod string;
 mod system;
 mod testing;
 
@@ -61,6 +62,7 @@ export!(xb_console_op, console);
 export!(xb_numeric_op, number::dispatch);
 export!(xb_random_op, number::random);
 export!(xb_regex_op, regex);
+export!(xb_string_op, string::dispatch);
 export!(xb_json_op, json::dispatch);
 export!(xb_datetime_op, datetime::dispatch);
 export!(xb_http_op, http::dispatch);
