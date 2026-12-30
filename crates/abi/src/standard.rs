@@ -284,6 +284,15 @@ functions! {
     String.bytelen(text: String) -> Int => Len;
     String.charat(text: String, index: Int) -> String => CharAt;
     String.substr(text: String, start: Int, count: Int) -> String => Substr;
+    String.split(text: String, separator: String) -> Strings => TextSplit;
+    String.join(parts: Strings, separator: String) -> String => TextJoin;
+    String.trim(text: String) -> String => TextTrim;
+    String.replace(text: String, old: String, new: String) -> String => TextReplace;
+    String.find(text: String, part: String) -> OptionalInt => TextFind;
+    String.starts_with(text: String, prefix: String) -> Bool => TextStartsWith;
+    String.ends_with(text: String, suffix: String) -> Bool => TextEndsWith;
+    String.upper(text: String) -> String => TextUpper;
+    String.lower(text: String) -> String => TextLower;
     Http.request_options() -> Public(Options) => HttpOptions;
     Http.request_options(timeout: Float) -> Public(Options) => HttpOptions;
     Http.request_options(timeout: Float, headers: StringDict) -> Public(Options) => HttpOptions;

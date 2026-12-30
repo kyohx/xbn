@@ -188,7 +188,7 @@ ValueError(message: str) -> ValueError
 
 **戻り値**　ValueError 型の例外値。
 
-**機能説明**　値やデータの形式の不正を表す例外値を生成する。送出は `throw` で行う。
+**機能説明**　値やデータの形式の不正を表す例外値を生成する。送出は `throw` で行う。 標準関数では、`string.split` の区切りや `string.replace` の置換対象が空文字列のときにこの例外が発生する。
 
 **サンプルコード**
 

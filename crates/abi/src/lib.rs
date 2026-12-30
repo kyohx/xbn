@@ -195,6 +195,15 @@ operations! {
     DateFormatRfc3339,
     GcCollect,
     GcPending,
+    TextSplit,
+    TextJoin,
+    TextTrim,
+    TextReplace,
+    TextFind,
+    TextStartsWith,
+    TextEndsWith,
+    TextUpper,
+    TextLower,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -309,6 +318,8 @@ impl Operation {
             | StrCast | MathFloor | MathCeil | MathRound | MathAbsInt | MathAbsFloat | MathSqrt
             | MathSin | MathCos | MathTan => "xb_numeric_op",
             RandomSeed | RandomInt | RandomFloat => "xb_random_op",
+            TextSplit | TextJoin | TextTrim | TextReplace | TextFind | TextStartsWith
+            | TextEndsWith | TextUpper | TextLower => "xb_string_op",
             RegexIsMatch | RegexFind | RegexCompile => "xb_regex_op",
             JsonParse | JsonStringify | JsonNull | JsonBool | JsonInt | JsonFloat | JsonString
             | JsonArray | JsonObject | JsonAsInt | JsonAsFloat | JsonAsString | JsonAsBool

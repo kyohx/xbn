@@ -26,6 +26,7 @@
 
 ## 複数の処理を組み合わせる例
 
+- [商品タグの整形](item-tags.xbn)は、カンマ区切りの文字列を分割し、各タグの前後の空白を除きます。`xbn run examples/item-tags.xbn` の出力は `文具 / ノート / A5` です。
 - [チンチロリン](ccr.xbn)は、サイコロ3個で役を作ってコンピューターと対戦します。各ラウンド後にスコアを表示します。`xbn run examples/ccr.xbn -- 10` で遊べます。
 - [気象庁の天気予報 CLI](weather.xbn)は、指定した地域の天気予報を取得します。`xbn run examples/weather.xbn -- 130000` は東京都の例です。
 - [TCP チャット](tcp-chat.xbn)は、同じ PC の端末2つで交互にメッセージを送れます。
