@@ -16,7 +16,16 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             if separator.is_empty() {
                 return Err(VALUE_ERROR);
             }
-            text_array(input.split(&*separator))
+            let values: Vec<_> = input
+                .split(&*separator)
+                .map(|part| managed(Object::Text(part.into())))
+                .collect();
+            let len = values.len();
+            Array::from_elements(
+                values,
+                vec![len],
+                StorageKind::Reference.element().as_leaf(),
+            )
         }
         Operation::TextTrim => text(input.trim()),
         Operation::TextReplace => {
