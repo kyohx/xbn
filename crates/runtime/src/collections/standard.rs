@@ -13,6 +13,7 @@ pub(super) use number::display_float;
 mod string;
 mod system;
 mod testing;
+mod url_api;
 
 pub(super) use files::{FileLines, OpenFile};
 use xb_abi::standard::PublicType;
@@ -54,6 +55,7 @@ macro_rules! export {
 }
 
 export!(xb_base64_op, base64::dispatch);
+export!(xb_url_op, url_api::dispatch);
 export!(xb_gc_op, garbage_collection);
 export!(xb_path_op, path);
 export!(xb_files_op, files::dispatch);

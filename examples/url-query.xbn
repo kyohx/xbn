@@ -1,0 +1,11 @@
+' 検索語に & や + が含まれても、1つのクエリ値として渡す。
+import url
+
+' 値だけを符号化して検索 URL を作り、ホストとクエリを確認する。
+func main()
+    let keyword = "A+B & 日本"
+    let address = "https://example.org/search?q=" + url.escape(keyword)
+    let page = url.parse(address)
+    print(page.host, page.path)
+    print(page.query ?? "")
+endfunc

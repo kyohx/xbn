@@ -253,6 +253,7 @@ check_xbn_test "$fixtures/m9/test_math.xbn" 5
 check_xbn_test "$fixtures/m9/test_regex_matches.xbn" 4
 check_xbn_test "$fixtures/m9/test_system_sleep.xbn" 3
 check_xbn_test "$fixtures/m9/test_base64.xbn" 4
+check_xbn_test "$fixtures/m9/test_url.xbn" 4
 TZ=UTC check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
 TZ=Asia/Tokyo check_xbn_test "$fixtures/m9/test_rfc3339.xbn"
 

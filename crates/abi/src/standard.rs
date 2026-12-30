@@ -18,6 +18,7 @@ pub enum Module {
     Test,
     Gc,
     Base64,
+    Url,
 }
 
 impl Module {
@@ -37,6 +38,7 @@ impl Module {
         Self::Test,
         Self::Gc,
         Self::Base64,
+        Self::Url,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -63,6 +65,7 @@ impl Module {
             Self::Test => "test",
             Self::Gc => "gc",
             Self::Base64 => "base64",
+            Self::Url => "url",
         }
     }
 
@@ -102,6 +105,7 @@ pub enum PublicType {
     Options,
     Response,
     Regex,
+    Url,
 }
 
 pub const ZONE_LOCAL: i64 = 0;
@@ -113,6 +117,7 @@ impl PublicType {
             Self::File => Module::Files,
             Self::ProcessResult => Module::System,
             Self::Json => Module::Json,
+            Self::Url => Module::Url,
             Self::Regex => Module::Regex,
             Self::Options | Self::Response => Module::Http,
             Self::Date | Self::Time | Self::DateTime | Self::Zone | Self::Duration => {
@@ -139,6 +144,7 @@ impl PublicType {
             Self::Duration => "Duration",
             Self::Options => "Options",
             Self::Response => "Response",
+            Self::Url => "Url",
         }
     }
 
@@ -159,6 +165,7 @@ impl PublicType {
             Self::Options,
             Self::Response,
             Self::Regex,
+            Self::Url,
         ]
         .into_iter()
         .find(|ty| ty.module() == module && ty.name() == name)
@@ -190,6 +197,7 @@ impl PublicType {
             | Self::Date
             | Self::Time
             | Self::Options
+            | Self::Url
             | Self::Response => self.fields().iter().all(|(_, field)| {
                 matches!(
                     field,
@@ -231,6 +239,14 @@ impl PublicType {
                 ("second", Type::Int),
             ],
             Self::Options => &[("timeout", Type::Float), ("headers", Type::StringDict)],
+            Self::Url => &[
+                ("scheme", Type::String),
+                ("host", Type::String),
+                ("port", Type::OptionalInt),
+                ("path", Type::String),
+                ("query", Type::OptionalString),
+                ("fragment", Type::OptionalString),
+            ],
             Self::Response => &[
                 ("status", Type::Int),
                 ("headers", Type::StringArraysDict),
@@ -432,4 +448,7 @@ functions! {
     Net.udp_close(socket: Public(UdpSocket)) -> Void => UdpClose;
     Base64.encode(data: Bytes) -> String => Base64Encode;
     Base64.decode(text: String) -> Bytes => Base64Decode;
+    Url.parse(text: String) -> Public(Url) => UrlParse;
+    Url.escape(text: String) -> String => UrlEscape;
+    Url.unescape(text: String) -> String => UrlUnescape;
 }

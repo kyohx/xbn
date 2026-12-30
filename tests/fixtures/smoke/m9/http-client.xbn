@@ -1,11 +1,14 @@
 ' HTTP メソッド、ステータス、複数ヘッダー、リダイレクト、TLS 検証とタイムアウトを検証する。
 import env
 import http
+import url
 
 func main()
     let args = env.args()
     let base = args[0]
     let secure = args[1]
+    let query = "日本 +%&="
+    print(decode(http.get(base + "/query?q=" + url.escape(query)).body_bytes))
     let headers = {"X-Test": "initial"}
     let options: http.Options = http.request_options(timeout=30.0, headers=headers)
     headers["X-Test"] = "private"

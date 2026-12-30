@@ -22,6 +22,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - [env](#env)
 - [json](#json)
 - [base64](#base64)
+- [url](#url)
 - [regex](#regex)
 - [system](#system)
 - [http](#http)
@@ -4377,6 +4378,117 @@ endfunc
 
 ```text
 Hi
+```
+
+## `url`
+
+### `url.parse`
+
+**関数名**　`parse`
+
+**モジュール名**　`url`
+
+**関数の書式**
+
+```text
+url.parse(text: str) -> url.Url
+```
+
+**引数**
+
+- `text` — HTTP・HTTPS の絶対 URL。
+
+**戻り値**　scheme、host、port、path、query、fragment を含む構造体。
+
+**機能説明**　通信せずに URL を分解する。詳細は[フィールドと入力条件](XBN-STANDARD-LIBRARY.md#216-url--url-の解析と構成要素の変換)を参照。
+
+**サンプルコード**
+
+```basic
+import url
+
+func main()
+    let page = url.parse("https://example.org:443/search?q=A%2BB")
+    print(page.host, page.port ?? 0, page.query ?? "")
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+example.org 443 q=A%2BB
+```
+
+### `url.escape`
+
+**関数名**　`escape`
+
+**モジュール名**　`url`
+
+**関数の書式**
+
+```text
+url.escape(text: str) -> str
+```
+
+**引数**
+
+- `text` — クエリの値など、URL の1要素として扱う文字列。
+
+**戻り値**　パーセント符号化した文字列。
+
+**機能説明**　区切り記号に値を混同しないよう、URL に連結する前に値だけを符号化する。空白は `%20`、`+` は `%2B` になる。
+
+**サンプルコード**
+
+```basic
+import url
+
+func main()
+    print("q=" + url.escape("A+B & 日本"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+q=A%2BB%20%26%20%E6%97%A5%E6%9C%AC
+```
+
+### `url.unescape`
+
+**関数名**　`unescape`
+
+**モジュール名**　`url`
+
+**関数の書式**
+
+```text
+url.unescape(text: str) -> str
+```
+
+**引数**
+
+- `text` — パーセント符号化された文字列。
+
+**戻り値**　一度だけ復号した UTF-8 文字列。
+
+**機能説明**　リテラルの `+` はそのまま残す。不正な `%HH` や不正な UTF-8 には `ValueError` を送出する。
+
+**サンプルコード**
+
+```basic
+import url
+
+func main()
+    print(url.unescape("C++%20%252F"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+C++ %2F
 ```
 
 ## `regex`
