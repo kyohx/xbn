@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -131,17 +132,169 @@ class GitHub:
             raise
         return json.loads(data) if data else None
 
-    def caches(self):
+    def caches(self, *, repository_wide=False):
         entries = {}
         page = 1
+        count = None
         while True:
-            data = self.request("actions/caches", key=f"{self.system}-", per_page=100,
+            prefix = {} if repository_wide else {"key": f"{self.system}-"}
+            data = self.request("actions/caches", **prefix, per_page=100,
                                 page=page, sort="created_at", direction="desc")
+            if repository_wide:
+                if count is not None and data["total_count"] != count:
+                    raise ValueError("cache inventory changed during pagination")
+                count = data["total_count"]
             for entry in data["actions_caches"]:
                 entries[entry["id"]] = entry
             if len(data["actions_caches"]) < 100:
+                if repository_wide and len(entries) != count:
+                    raise ValueError("incomplete repository cache inventory")
                 return list(entries.values())
             page += 1
+
+
+# Decimal bytes, conservatively below the hosted repository limit. Two measured
+# snapshots per target, with room for packaging variation and unmanaged caches.
+GB = 10**9
+MAIN = "refs/heads/main"
+BUDGET = {("linux", "arm64"): 2_150_000_000, ("linux", "amd64"): 2_250_000_000,
+          ("macos", "arm64"): 2_400_000_000, ("windows", "x86_64"): 2_350_000_000}
+KINDS = ("rust", "smoke", "standalone")
+
+
+def upload_bytes(paths):
+    """Probe the same tar/zstd inputs as actions/cache before authorizing a write."""
+    if os.name == "nt":
+        tar = Path(os.environ["ProgramFiles"]) / "Git/usr/bin/tar.exe"
+        cygpath = tar.with_name("cygpath.exe")
+        def native_path(path):
+            return subprocess.check_output([cygpath, "-u", path], text=True).strip()
+    else:
+        tar = shutil.which("gtar") or shutil.which("tar")
+        native_path = os.fspath
+    files = [Path(name).expanduser() for name in paths.splitlines() if name.strip()]
+    files = [native_path(p) for p in files if p.exists()]
+    if not files or not tar or not shutil.which("zstd"):
+        raise ValueError("cannot measure cache paths or tar/zstd unavailable")
+    # Do not write an extra archive to disk. The final upload may vary slightly
+    # (tar headers, ordering, filesystem timestamps); reserve 10% + 1 MiB.
+    command = [str(tar), "--posix", "-cf", "-", "--exclude=cache.tzst", "-P",
+               "--use-compress-program", "zstd -T0", "--", *files]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        size = sum(len(chunk) for chunk in iter(lambda: process.stdout.read(1024**2), b""))
+        if process.wait():
+            raise ValueError("cache archive measurement failed")
+    return size * 11 // 10 + 1024**2
+
+
+def available(entries, target):
+    # Each platform has one writer (workflow concurrency). Charge other writers
+    # their entire reservation even when the API cannot see in-flight saves.
+    used = defaultdict(int)
+    for e in entries:
+        kind = family(e["key"])
+        owner = kind[:2] if kind and kind[:2] in BUDGET else None
+        used[owner] += e["size_in_bytes"]
+    other = sum(max(used[t], limit) for t, limit in BUDGET.items() if t != target)
+    return min(BUDGET[target], 10 * GB - used[None] - other) - used[target]
+
+
+def stale_refs(api, refs):
+    stale = set()
+    for ref in sorted(refs):
+        if match := re.fullmatch(r"refs/pull/(\d+)/merge", ref):
+            if api.request(f"pulls/{match[1]}")["state"] == "closed":
+                stale.add(ref)
+        elif ref.startswith("refs/heads/") and ref != MAIN:
+            # 404 has meaning here only for a branch in this readable repo.
+            branch = urllib.parse.quote(ref.removeprefix("refs/heads/"), safe="")
+            try:
+                api.request(f"branches/{branch}")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                error.close()
+                stale.add(ref)
+    return stale
+
+
+def admission(api, ref, keys, sizes, matched, observe=print):
+    """Never delete another target's files or a main fallback to make space."""
+    kinds = {k: family(v) for k, v in keys.items()}
+    targets = {f[:2] for f in kinds.values() if f is not None}
+    if len(targets) != 1 or any(f is None or f[2] != k for k, f in kinds.items()):
+        raise ValueError("invalid cache keys for writer")
+    target = targets.pop()
+    entries = api.caches(repository_wide=True)
+    free = available(entries, target)
+    owned = [e for e in entries if family(e["key"]) in kinds.values()]
+    active = [e for e in owned if e["ref"] in {MAIN, ref}]
+    keep = set()
+    # Protect the newest working generation, the newest compatible generation
+    # and what this run actually restored (including the previous key schema).
+    newest = {}
+    for e in sorted(active, key=lambda e: (e["created_at"], e["id"])):
+        kind = family(e["key"])[2]
+        newest[e["ref"], kind] = e["id"]
+        if e["key"].startswith(keys[kind].rsplit("-", 1)[0] + "-"):
+            newest[e["ref"], kind, "compatible"] = e["id"]
+        if e["key"] == matched.get(kind) or e["key"] == keys[kind]:
+            keep.add(e["id"])
+    keep.update(newest.values())
+    # No branch can consume the space for the first complete main generation.
+    if ref != MAIN:
+        main_bytes = sum(e["size_in_bytes"] for e in entries
+                         if e["ref"] == MAIN and (family(e["key"]) or ())[:2] == target)
+        free -= max(0, BUDGET[target] // 2 - main_bytes)
+    # Attempt missing families before refreshing working snapshots.
+    queue = sorted(sizes, key=lambda k: (bool(matched.get(k)), KINDS.index(k)))
+    queue = [k for k in queue if sizes[k] <= BUDGET[target]]
+    victims = []
+    if queue and sum(sizes[k] for k in queue) > free:
+        stale = stale_refs(api, {e["ref"] for e in owned} - {MAIN, ref})
+        for e in owned:
+            if e["id"] in keep:
+                continue
+            if e["ref"] in stale:
+                rank = 0
+            elif e["ref"] == ref:
+                rank = 1
+            elif ref == MAIN and not e["ref"].startswith("refs/tags/"):
+                rank = 2
+            else:
+                continue
+            victims.append((rank, e.get("last_accessed_at", e["created_at"]), e["id"], e))
+        victims.sort(key=lambda item: item[:3])
+    admitted = []
+    for k in queue:
+        if sizes[k] > free + sum(v[-1]["size_in_bytes"] for v in victims):
+            continue
+        while free < sizes[k]:
+            rank, _, cache_id, entry = victims.pop(0)
+            try:
+                api.request(f"actions/caches/{cache_id}", method="DELETE")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                error.close()
+            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache')[rank]})")
+            free += entry["size_in_bytes"]
+        free -= sizes[k]
+        admitted.append(k)
+    observe(f"Cache admission: target={target} repository_bytes={sum(e['size_in_bytes'] for e in entries)} "
+            f"reserved_upload_bytes={sizes} admitted={admitted} remaining_bytes={free}")
+    return admitted
+
+
+def prepare_save(api):
+    keys = {k: os.environ[k.upper() + "_KEY"] for k in KINDS
+            if k != "standalone" or os.environ.get("STANDALONE_CACHE_ENABLED") == "true"}
+    matched = {k: os.environ.get(k.upper() + "_MATCH", "") for k in keys}
+    sizes = {k: upload_bytes(os.environ[k.upper() + "_PATHS"])
+             for k in keys if matched[k] != keys[k]}
+    if not sizes:
+        return []
+    return admission(api, os.environ["GITHUB_REF"], keys, sizes, matched)
 
 
 def totals(entries):
@@ -305,6 +458,7 @@ def main():
     maintenance.add_argument("--write", action="store_true")
     maintenance.add_argument("--exclude", action="append", default=[])
     maintenance.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")
+    sub.add_parser("prepare-save")
     report = sub.add_parser("summary")
     report.add_argument("--metrics", type=Path, required=True)
     run = sub.add_parser("run")
@@ -325,6 +479,15 @@ def main():
                                        args.environment or "", args.commit)
         for key, value in result.items():
             print(f"{key}={value}")
+    elif args.command == "prepare-save":
+        try:
+            admitted = prepare_save(GitHub(os.environ["GITHUB_REPOSITORY"]))
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                for k in admitted:
+                    print(f"{k}=true", file=output)
+        except (OSError, IncompleteRead, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            message = ": ".join([*getattr(error, "__notes__", ()), str(error)])
+            print(f"::warning::Cache saves skipped: {message}", file=sys.stderr)
     elif args.command == "run":
         command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
         if not command:

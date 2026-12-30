@@ -177,13 +177,13 @@ python scripts/build-local.py
 
 ## GitHub Release の公開
 
-`vX.Y.Z` 形式のタグを push すると、GitHub Actions の `Linux release` が起動します。Linux のリリースビルドと macOS CI、Windows CI を実行します。macOS CI と Windows CI は単独でも手動実行できます。通常の Linux CI はブランチや PR の変更時に動きます。
+`vX.Y.Z` 形式のタグを push すると、GitHub Actions の `Linux release` が起動します。Linux のリリースビルドと macOS CI、Windows CI を実行します。通常の CI はリリースとは別に動きます。起動条件は[テストと CI](TEST-CI.md#ci-の起動と結果確認)を参照してください。
 
 ### バージョンを更新してタグを push する
 
 1. `Cargo.toml` の `workspace.package.version` を更新します。
 2. `cargo update --workspace` で `Cargo.lock` を更新し、両ファイルをコミットして `main` に反映します。
-3. macOS CI と Windows CI の実行承認を得て、バージョンを反映したコミットにタグを付けて push します。次の例では `0.2.0` を公開します。
+3. バージョンを反映した `main` のコミットで、Linux・macOS・Windows の自動検証の成功を確認してから、タグを付けて push します。次の例では `0.2.0` を公開します。
 
 ```sh
 git fetch origin main
