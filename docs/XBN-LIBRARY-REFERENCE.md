@@ -4382,6 +4382,54 @@ Hi
 
 ## `url`
 
+### `url.Url`
+
+`url.Url` は URL の解析結果を表す構造体。[`url.parse`](#urlparse) で取得する。各フィールドは読み取り専用で、値の代入はできない。
+
+| フィールド名 | 型 | 内容 | 値の例 |
+| --- | --- | --- | --- |
+| `scheme` | `str` | 通信方式。小文字の `http` または `https` | `"https"` |
+| `host` | `str` | ホスト名または IP アドレス | `"example.org"` |
+| `port` | `int?` | 明示したポート番号 | `443` |
+| `path` | `str` | 接続先のパス | `"/search"` |
+| `query` | `str?` | `?` に続く問い合わせ文字列 | `"q=A%2BB"` |
+| `fragment` | `str?` | `#` に続く文書内の参照先 | `"top"` |
+
+型の末尾の `?` は、値がなければ `null` となる Optional を表す。
+
+- `port` を省略すると `null` を返す。HTTP の `80` や HTTPS の `443` も明示すれば値を保持する。
+- `query` と `fragment` を省略すると `null` を返す。区切り記号だけを書いた場合は空文字列を返す。
+- パスを省略すると `path` は `"/"` になる。
+- ホスト名は小文字になる。IPv6 には角括弧が付き、たとえば `"[::1]"` になる。国際化ドメイン名は ASCII 表記で返す。
+- `path`、`query`、`fragment` はパーセント符号化された状態を保持する。ただしパスの `.` と `..` は正規化で解決する。
+
+**サンプルコード**
+
+```basic
+import url
+
+func main()
+    let page: url.Url = url.parse("https://example.org:443/search?q=A%2BB#top")
+    print(page.scheme)
+    print(page.host)
+    print(page.port)
+    print(page.path)
+    print(page.query)
+    print(page.fragment)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+https
+example.org
+443
+/search
+q=A%2BB
+top
+```
+
 ### `url.parse`
 
 **関数名**　`parse`
@@ -4398,7 +4446,7 @@ url.parse(text: str) -> url.Url
 
 - `text` — HTTP・HTTPS の絶対 URL。
 
-**戻り値**　scheme、host、port、path、query、fragment を含む構造体。
+**戻り値**　[`url.Url`](#urlurl) 型の解析結果。
 
 **機能説明**　通信せずに URL を分解する。詳細は[フィールドと入力条件](XBN-STANDARD-LIBRARY.md#216-url--url-の解析と構成要素の変換)を参照。
 
