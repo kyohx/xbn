@@ -119,7 +119,11 @@ impl Analyzer<'_, '_> {
         let entry = first;
         if matches!(
             entry.operation,
-            Operation::RegexIsMatch | Operation::RegexFind
+            Operation::RegexIsMatch
+                | Operation::RegexFind
+                | Operation::RegexFindAll
+                | Operation::RegexReplace
+                | Operation::RegexSplit
         ) {
             let mut values = Vec::with_capacity(args.len());
             for (index, arg) in args.iter().enumerate() {
