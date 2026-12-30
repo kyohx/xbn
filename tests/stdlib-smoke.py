@@ -165,7 +165,40 @@ def system_exit(xbn):
         run([*cmd, mode, code, source], stdout=output + caught)
 
 
+def files_lines(xbn, work):
+    root = work / "line fixtures"
+    root.mkdir()
+    # A late invalid byte and a large sparse tail must never be read on break.
+    # Place a newline before the sparse tail to avoid a huge line allocation
+    # in broken implementations that incorrectly advance one extra time.
+    with (root / "large").open("wb") as out:
+        out.write(b"first\n\xff\n")
+        out.truncate(64 * 1024 * 1024)
+    (root / "long").write_bytes(b"a" * 8191 + "日".encode() + b"z" * 65536 + b"\r\n")
+    links = "links"
+    try:
+        (root / "link").symlink_to("source")
+        (root / "dangling").symlink_to("missing")
+        (root / "directory-link").symlink_to(root, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        links = "no-links"  # Windows may require a privilege to create test symlinks.
+    denied = "no-denied"
+    blocked = root / "blocked"
+    blocked.touch()
+    if os.name == "posix":
+        blocked.chmod(0)
+        if not os.access(blocked, os.R_OK):
+            denied = "denied"
+    try:
+        fixture(xbn, STDLIB / "files-lines.xbn", root, links, denied)
+    finally:
+        blocked.chmod(0o600)
+
+
 def standard_library(xbn, work, http, tls, wrong_host):
+    files_lines(xbn, work)
     system_exit(xbn)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
     for data in [b"\r\nhello\r\nfinal", b"\nhello\nfinal"]:

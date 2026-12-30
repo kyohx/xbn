@@ -1,0 +1,193 @@
+' 共通の読み取り位置、反復の後始末、上書きしないファイル操作を検証する。
+import env
+import files
+import path
+import string
+import test
+
+func main()
+    let args = env.args()
+    let dir = args[0]
+    let data = path.join(dir, "source")
+    let missing = path.join(dir, "missing")
+    let copy = path.join(dir, "copy")
+    let renamed = path.join(dir, "renamed")
+    let not_started = files.lines(missing)
+    test.assert(not is_closed(not_started))
+    try
+        for line in not_started
+            throw AssertionError("missing file yielded")
+        next
+        throw AssertionError("missing file opened")
+    catch err: FileError
+        test.assert(is_closed(not_started))
+    endtry
+
+    files.write_bytes(data, b"")
+    with f = files.open(data, "rb")
+        test.assert_equal(files.read_line(f), null)
+        test.assert_equal(files.read_line(f), null)
+    endwith
+    let empty = files.lines(data)
+    for line in empty
+        throw AssertionError("empty file yielded")
+    next
+    test.assert(is_closed(empty))
+
+    files.write_bytes(data, b"\n\r\nAB\rC\r\n\xe6\x97\xa5\n\xff\nend\r")
+    with f = files.open(data, "rb")
+        let shared = f
+        test.assert_equal(files.read_line(f) ?? "missing", "")
+        test.assert_equal(files.read_line(shared) ?? "missing", "")
+        test.assert_equal(decode(files.read(shared, 1)), "A")
+        test.assert_equal(files.read_line(f) ?? "missing", "B\rC")
+        test.assert_equal(files.read_line(shared) ?? "missing", "日")
+        try
+            files.read_line(f)
+            throw AssertionError("invalid UTF-8 accepted")
+        catch err: ValueError
+            test.assert_equal(files.read_line(shared) ?? "missing", "end\r")
+        endtry
+        test.assert_equal(files.read_line(f), null)
+    endwith
+
+    let bad = files.lines(data)
+    let count = 0
+    try
+        for line in bad
+            count += 1
+        next
+        throw AssertionError("invalid stream accepted")
+    catch err: ValueError
+        test.assert_equal(count, 4)
+        test.assert(is_closed(bad))
+    endtry
+    let large = files.lines(path.join(dir, "large"))
+    for line in large
+        test.assert_equal(line, "first")
+        break
+    next
+    test.assert(is_closed(large))
+    let early = files.lines(data)
+    try
+        for line in early
+            throw ValueError("consumer")
+        next
+    catch err: ValueError
+        test.assert(is_closed(early))
+    endtry
+    let nested = files.lines(data)
+    for line in nested
+        try
+            for again in nested
+                throw AssertionError("reentrant stream")
+            next
+            throw AssertionError("second iterator started")
+        catch err: ValueError
+            test.assert(not is_closed(nested))
+        endtry
+        break
+    next
+    test.assert(is_closed(nested))
+    with f = files.open(path.join(dir, "long"), "rb")
+        let long_line = files.read_line(f) ?? ""
+        test.assert_equal(string.len(long_line), 8191 + 1 + 65536)
+        test.assert(string.ends_with(long_line, "z"))
+        test.assert_equal(files.read_line(f), null)
+    endwith
+    with f = files.open(path.join(dir, "writer"), "wb")
+        try
+            files.read_line(f)
+            throw AssertionError("read write-only handle")
+        catch err: FileError
+            test.assert(not is_closed(f))
+        endtry
+    endwith
+    let closed = files.open(data, "rb")
+    files.close(closed)
+    try
+        files.read_line(closed)
+        throw AssertionError("read closed handle")
+    catch err: FileError
+        test.assert(is_closed(closed))
+    endtry
+
+    files.write_text(data, "日本\n")
+    test.assert_equal(files.size(data), 7)
+    files.copy(data, copy)
+    test.assert_equal(files.read_text(copy), "日本\n")
+    files.write_text(copy, "keep")
+    for existing in [copy, data]
+        try
+            files.copy(data, existing)
+            throw AssertionError("copy overwrote destination")
+        catch err: FileError
+            test.assert_equal(files.read_text(copy), "keep")
+        endtry
+        try
+            files.rename(data, existing)
+            throw AssertionError("rename overwrote destination")
+        catch err: FileError
+            test.assert_equal(files.read_text(data), "日本\n")
+        endtry
+    next
+    files.rename(copy, renamed)
+    test.assert(not files.exists(copy))
+    test.assert_equal(files.read_text(renamed), "keep")
+    files.remove(renamed)
+    test.assert(not files.exists(renamed))
+    try
+        files.size(dir)
+        throw AssertionError("sized directory")
+    catch err: FileError
+        test.assert(files.is_dir(dir))
+    endtry
+    try
+        files.remove(dir)
+        throw AssertionError("removed directory")
+    catch err: FileError
+        test.assert(files.is_dir(dir))
+    endtry
+    if args[1] == "links" then
+        let link = path.join(dir, "link")
+        let dangling = path.join(dir, "dangling")
+        test.assert_equal(files.size(link), 7)
+        files.copy(link, copy)
+        test.assert_equal(files.read_text(copy), "日本\n")
+        try
+            files.copy(data, dangling)
+            throw AssertionError("replaced a dangling link")
+        catch err: FileError
+            test.assert(not files.exists(missing))
+        endtry
+        try
+            files.rename(data, dangling)
+            throw AssertionError("renamed over a dangling link")
+        catch err: FileError
+            test.assert(not files.exists(missing))
+        endtry
+        files.rename(dangling, renamed)
+        files.remove(renamed)
+        files.remove(link)
+        files.remove(path.join(dir, "directory-link"))
+        test.assert_equal(files.size(data), 7)
+        test.assert(files.is_dir(dir))
+    endif
+    if args[2] == "denied" then
+        let blocked = path.join(dir, "blocked")
+        try
+            for line in files.lines(blocked)
+                throw AssertionError("read denied file")
+            next
+            throw AssertionError("permission error ignored")
+        catch err: FileError
+            test.assert(files.exists(blocked))
+        endtry
+        try
+            files.copy(blocked, renamed)
+            throw AssertionError("copied denied file")
+        catch err: FileError
+            test.assert(not files.exists(renamed))
+        endtry
+    endif
+endfunc

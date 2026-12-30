@@ -195,6 +195,8 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 | テキストを一括で書く | `files.write_text(path, text)` |
 | バイナリを一括で読む | `files.read_bytes(path)` |
 | バイナリを一括で書く | `files.write_bytes(path, data)` |
+| テキストを1行ずつ反復する | `files.lines(path)` |
+| 開いたファイルからテキストを1行読む | `files.read_line(handle)` |
 | ファイルを開く | `files.open(path, mode)` |
 | ファイルを閉じる | `files.close(handle)` |
 | 開いたファイルから `bytes` を読む | `files.read(handle, count)` |
@@ -223,6 +225,23 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 `files.read_text(path)` はファイルを UTF-8 として読み、LF・CRLF や末尾の改行をそのまま返す。先頭の UTF-8 BOM は、文字列の先頭の `U+FEFF` として保持する。不正な UTF-8 には `ValueError` を送出する。
 
 `files.write_text(path, text)` は `text` を UTF-8 で書き込む。改行の変換や BOM の自動追加は行わない。ファイルがない、権限がないなど、OS によるテキストファイルの読み書きの失敗は `FileError` とする。
+
+#### 行単位の読み取り
+
+`files.read_line(handle) -> str?` は現在位置から UTF-8 の1行を読む。`files.read()` と同じ位置を使い、行末の LF または CRLF を取り除く。単独の CR は取り除かない。空行は空文字列、EOF は `null`。最終行に改行がなくてもその行を返す。不正な UTF-8 は `ValueError`、閉じたハンドルや書き込み用ハンドルの読み取りは `FileError` とする。
+
+`files.lines(path) -> stream[str]` は最初の反復でファイルを開く。行の区切りと UTF-8 の扱いは `read_line` と同じ。ファイル全体は保存せず、次に返す1行と先読みバッファだけを保持する。EOF、`break`、`return`、例外のいずれで反復を終えてもファイルを閉じる。
+
+#### ファイル操作
+
+| 関数 | 動作 |
+| --- | --- |
+| `files.size(path) -> int` | 通常ファイルのバイト数を返す |
+| `files.copy(source, destination)` | 通常ファイルの内容を新しい宛先に複製する |
+| `files.rename(source, destination)` | 同じファイルシステム内でファイルを移動・改名する |
+| `files.remove(path)` | ファイルまたはシンボリックリンクを削除する |
+
+`size` と `copy` はリンクの参照先を使う。`rename` と `remove` はリンク自体を操作し、ディレクトリは対象にしない。`copy` と `rename` は既存の宛先を上書きしない。同じファイルを指定したときや、宛先がリンク切れのときも `FileError` とする。書き込みに失敗しても、途中まで書いたコピー先は削除しない。
 
 #### ディレクトリ操作
 

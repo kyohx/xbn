@@ -8,6 +8,7 @@ pub(super) fn language_type(ty: ApiType) -> Type {
         ApiType::Float => Type::Float,
         ApiType::Bool => Type::Bool,
         ApiType::String => Type::String,
+        ApiType::StringStream => Type::Stream(Box::new(Type::String)),
         ApiType::OptionalString => Type::Optional(Box::new(Type::String)),
         ApiType::OptionalInt => Type::Optional(Box::new(Type::Int)),
         ApiType::Bytes => Type::Bytes,

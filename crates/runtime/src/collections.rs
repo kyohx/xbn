@@ -33,6 +33,7 @@ enum Object {
     Record(Vec<Value>),
     Optional(Value),
     Stream(streams::Stream),
+    FileLines(Box<standard::FileLines>),
     Exception(exceptions::Exception),
     Exit(u8),
     File(Option<standard::OpenFile>),
@@ -578,6 +579,7 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
         Operation::IsClosed => Ok(Word::from(match &*receiver.borrow() {
             Object::Stream(stream) => stream.is_closed(),
             Object::File(file) => file.is_none(),
+            Object::FileLines(lines) => lines.is_closed(),
             Object::TcpStream(socket) => socket.is_none(),
             Object::TcpListener(socket) => socket.is_none(),
             Object::UdpSocket(socket) => socket.is_none(),

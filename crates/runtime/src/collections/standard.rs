@@ -13,7 +13,7 @@ mod string;
 mod system;
 mod testing;
 
-pub(super) use files::OpenFile;
+pub(super) use files::{OpenFile, FileLines};
 use xb_abi::standard::PublicType;
 
 #[cfg(test)]

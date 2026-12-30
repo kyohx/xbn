@@ -246,6 +246,7 @@ pub enum Type {
     Bool,
     String,
     OptionalString,
+    StringStream,
     OptionalInt,
     Bytes,
     Strings,
@@ -383,6 +384,12 @@ functions! {
     Files.write_bytes(path: String, data: Bytes) -> Void => FilesWriteBytes;
     Files.open(path: String, mode: String) -> Public(File) => FilesOpen;
     Files.close(handle: Public(File)) -> Void => FilesClose;
+    Files.read_line(handle: Public(File)) -> OptionalString => FilesReadLine;
+    Files.lines(path: String) -> StringStream => FilesLines;
+    Files.size(path: String) -> Int => FilesSize;
+    Files.copy(source: String, destination: String) -> Void => FilesCopy;
+    Files.rename(source: String, destination: String) -> Void => FilesRename;
+    Files.remove(path: String) -> Void => FilesRemove;
     Files.read(handle: Public(File), count: Int) -> Bytes => FilesRead;
     Files.write(handle: Public(File), data: Bytes) -> Void => FilesWrite;
     Files.exists(path: String) -> Bool => FilesExists;

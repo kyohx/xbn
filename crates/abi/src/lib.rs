@@ -204,6 +204,12 @@ operations! {
     TextEndsWith,
     TextUpper,
     TextLower,
+    FilesReadLine,
+    FilesLines,
+    FilesSize,
+    FilesCopy,
+    FilesRename,
+    FilesRemove,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -310,7 +316,8 @@ impl Operation {
             PathJoin | PathBasename | PathDirname | PathExtension | PathIsAbsolute => "xb_path_op",
             FilesOpen | FilesClose | FilesRead | FilesWrite | FilesReadText | FilesWriteText
             | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir
-            | FilesCreateDir => "xb_files_op",
+            | FilesCreateDir | FilesReadLine | FilesLines | FilesSize | FilesCopy | FilesRename
+            | FilesRemove => "xb_files_op",
             TcpConnect | TcpRead | TcpWrite | TcpClose | TcpListen | TcpAccept | TcpLocalPort
             | UdpBind | UdpLocalPort | UdpSend | UdpRecv | UdpClose => "xb_net_op",
             Input | ReadLine => "xb_console_op",
