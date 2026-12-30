@@ -190,6 +190,8 @@ ValueError(message: str) -> ValueError
 
 **機能説明**　値やデータの形式の不正を表す例外値を生成する。送出は `throw` で行う。
 
+[`base64.decode`](XBN-LIBRARY-REFERENCE.md#base64decode) は、入力が標準 Base64 形式でないときにこの例外を送出する。
+
 正規表現のパターンが不正なときは、そのパターンを受け取った `regex` の関数がこの例外を送出する。一致がないだけでは例外にならない。
 
 `system.sleep(seconds)` は、秒数が負数、NaN、無限大、または 2 の 64 乗以上のときにこの例外を送出する。

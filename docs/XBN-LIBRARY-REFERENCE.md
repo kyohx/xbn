@@ -21,6 +21,7 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - [path](#path)
 - [env](#env)
 - [json](#json)
+- [base64](#base64)
 - [regex](#regex)
 - [system](#system)
 - [http](#http)
@@ -4301,6 +4302,81 @@ endfunc
 
 ```text
 [7,null]
+```
+
+## `base64`
+
+### `base64.encode`
+
+**関数名**　`encode`
+
+**モジュール名**　`base64`
+
+**関数の書式**
+
+```text
+base64.encode(data: bytes) -> str
+```
+
+**引数**
+
+- `data` — 変換するバイト列。
+
+**戻り値**　標準 Base64 形式の文字列。空のバイト列なら空文字列。
+
+**機能説明**　入力を3バイトずつ4文字に変換する。末尾が1バイトなら `==`、2バイトなら `=` を付ける。改行は入れない。
+
+**サンプルコード**
+
+```basic
+import base64
+
+func main()
+    print(base64.encode(b"Hi"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+SGk=
+```
+
+### `base64.decode`
+
+**関数名**　`decode`
+
+**モジュール名**　`base64`
+
+**関数の書式**
+
+```text
+base64.decode(text: str) -> bytes
+```
+
+**引数**
+
+- `text` — 標準 Base64 形式の文字列。
+
+**戻り値**　復元した新しいバイト列。空文字列なら空のバイト列。
+
+**機能説明**　空白や改行を読み飛ばさない。標準形式でない入力には `ValueError` を送出する。[受け付ける形式](XBN-STANDARD-LIBRARY.md#215-base64--バイト列と-base64-文字列の変換)
+
+**サンプルコード**
+
+```basic
+import base64
+
+func main()
+    let data = base64.decode("SGk=")
+    print(decode(data))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+Hi
 ```
 
 ## `regex`

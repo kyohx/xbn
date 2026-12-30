@@ -1,0 +1,11 @@
+' バイナリの添付データは Base64 に変換するとテキストとして送れる。
+import base64
+
+' 送信側では文字列に変換し、受信側ではバイト列に戻す。
+func main()
+    let attachment = b"\x00\xff\x10"
+    let message = base64.encode(attachment)
+    print(message)
+    let received = base64.decode(message)
+    print(len(received))
+endfunc

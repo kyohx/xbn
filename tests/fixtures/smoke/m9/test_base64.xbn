@@ -1,0 +1,55 @@
+import base64
+import gc
+import test
+
+func check_vector(data: bytes, expected: str)
+    test.assert_equal(base64.encode(data=data), expected)
+    let restored = base64.decode(text=expected)
+    test.assert_equal(len(restored), len(data))
+    for i = 0 to len(data) - 1
+        test.assert_equal(restored[i], data[i])
+    next
+endfunc
+
+func test_vectors()
+    check_vector(b"", "")
+    check_vector(b"f", "Zg==")
+    check_vector(b"fo", "Zm8=")
+    check_vector(b"foo", "Zm9v")
+    check_vector(b"foob", "Zm9vYg==")
+    check_vector(b"fooba", "Zm9vYmE=")
+    check_vector(b"foobar", "Zm9vYmFy")
+    check_vector(b"\xfb\xff\x00\xff", "+/8A/w==")
+endfunc
+
+func test_all_bytes()
+    let encoded = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    let data = base64.decode(encoded)
+    test.assert_equal(len(data), 256)
+    for i = 0 to 255
+        test.assert_equal(data[i], byte(i))
+    next
+    check_vector(data, encoded)
+endfunc
+
+func test_invalid()
+    for source in ["A", "Zg", "Zg=", "Zg===", "AAAA=", "====", "=AAA", "A=AA", "Zg==AA==", "AAAA!", "Zh==", "Zm9=", "-_8=", " Zg==", "Zm9v\r\n", "Zm\t9v", "😀"]
+        try
+            let data = base64.decode(source)
+            test.assert(false, "不正な Base64 を受け付けた")
+        catch err: ValueError
+        endtry
+    next
+endfunc
+
+func test_ownership()
+    let original = b"\xff"
+    let encoded = base64.encode(original)
+    let first = base64.decode(encoded)
+    let second = base64.decode(encoded)
+    first[0] = byte(0)
+    gc.collect()
+    test.assert_equal(original[0], byte(255))
+    test.assert_equal(second[0], byte(255))
+    test.assert_equal(encoded, "/w==")
+endfunc

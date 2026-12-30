@@ -1,5 +1,6 @@
 use super::*;
 
+mod base64;
 mod datetime;
 mod files;
 mod format;
@@ -52,6 +53,7 @@ macro_rules! export {
     };
 }
 
+export!(xb_base64_op, base64::dispatch);
 export!(xb_gc_op, garbage_collection);
 export!(xb_path_op, path);
 export!(xb_files_op, files::dispatch);
