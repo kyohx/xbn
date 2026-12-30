@@ -104,6 +104,31 @@ fn explicit_argument_names_check_the_resolved_declaration() {
 }
 
 #[test]
+fn math_range_overloads_preserve_int_and_promote_mixed_numbers() {
+    let check_line = |line: &str| check(&format!("import math\nfunc main()\n{line}\nendfunc"));
+    for line in [
+        "let a: int = math.min(1, 2)",
+        "let a: int = math.max(1, 2)",
+        "let a: int = math.clamp(0, 1, 2)",
+        "let a: float = math.clamp(0, min=1.5, max=2)",
+    ] {
+        check_line(line).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+    }
+    for line in [
+        "let a: int = math.log(1)",
+        "let a: int = math.min(1, 2.0)",
+        "let a: int = math.max(1.0, 2)",
+        "let a: int = math.clamp(0, 1, 2.0)",
+        "print(math.max(true, false))",
+        "print(math.clamp(1, 2))",
+        "print(math.pow(2, true))",
+        "print(math.atan2(x=1, y=0))",
+    ] {
+        assert!(check_line(line).is_err(), "{line}");
+    }
+}
+
+#[test]
 fn named_calls_cover_standard_special_generic_and_struct_signatures() {
     let source = r#"import json
 import string

@@ -60,6 +60,7 @@ export!(xb_system_op, system::dispatch);
 export!(xb_net_op, net::dispatch);
 export!(xb_console_op, console);
 export!(xb_numeric_op, number::dispatch);
+export!(xb_math_op, number::math);
 export!(xb_random_op, number::random);
 export!(xb_regex_op, regex);
 export!(xb_string_op, string::dispatch);

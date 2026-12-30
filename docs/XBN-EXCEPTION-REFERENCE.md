@@ -190,6 +190,8 @@ ValueError(message: str) -> ValueError
 
 **機能説明**　値やデータの形式の不正を表す例外値を生成する。送出は `throw` で行う。
 
+`math.clamp(x, min, max)` は下限が上限を超える場合、この例外を送出する。
+
 `sort` は NaN を含む配列を変更せずに、この例外を送出する。
 
 `files.read_line` と `files.lines` では、読み込んだ行が不正な UTF-8 のときに発生する。標準関数では、`string.split` の区切りや `string.replace` の置換対象が空文字列のときにこの例外が発生する。
