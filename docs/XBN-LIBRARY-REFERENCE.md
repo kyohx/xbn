@@ -608,6 +608,78 @@ endfunc
 2 30
 ```
 
+### `sort`
+
+**関数名**　`sort`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+sort(target: T[]) -> void
+```
+
+**引数**
+
+- `target` — 要素型が `byte`、`int`、`float`、`str` の一次元配列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　元の配列を昇順に並べ替える。文字列は Unicode コードポイント順に比較する。NaN が1つでもあれば、配列を変更せずに `ValueError` を送出する。
+
+**サンプルコード**
+
+```basic
+func main()
+    let scores = [80, 95, 60]
+    sort(scores)
+    print(scores[0], scores[1], scores[2])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+60 80 95
+```
+
+### `reverse`
+
+**関数名**　`reverse`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+reverse(target: T[]) -> void
+```
+
+**引数**
+
+- `target` — 逆順にする一次元配列。
+
+**戻り値**　戻り値はない。
+
+**機能説明**　元の配列の並びを反転する。配列を共有する変数にも反映される。
+
+**サンプルコード**
+
+```basic
+func main()
+    let stops = ["駅", "公園", "学校"]
+    reverse(stops)
+    print(stops[0], stops[1], stops[2])
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+学校 公園 駅
+```
+
 ### `encode`
 
 **関数名**　`encode`
@@ -759,19 +831,20 @@ endfunc
 **関数の書式**
 
 ```text
+contains(target: T[], value: T) -> bool
 contains(target: dict[K, V], key: K) -> bool
 contains(target: set[T], value: T) -> bool
 ```
 
 **引数**
 
-- `target` — 辞書または集合。
+- `target` — 一次元配列、辞書、集合のいずれか。
 - `key` — 辞書で探すキー。
-- `value` — 集合で探す要素。
+- `value` — 配列または集合で探す要素。
 
 **戻り値**　存在する場合は true、なければ false。
 
-**機能説明**　辞書ではキーだけを調べる。値に null が入っているキーも存在すると判定する。
+**機能説明**　配列では先頭から等しい要素を探す。数値は共通の数値型で比較する。NaN 同士は等しくない。比較できない要素型の配列には使えない。辞書ではキーだけを調べる。値に null が入っているキーも存在すると判定する。
 
 **サンプルコード**
 

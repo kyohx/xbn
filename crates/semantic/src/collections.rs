@@ -438,6 +438,41 @@ impl Analyzer<'_, '_> {
         ))
     }
 
+    fn array_search_operand(
+        &self,
+        element: &Type,
+        expr: &Expr,
+    ) -> Result<(Operation, HirExpr), Diagnostic> {
+        use Operation::*;
+        if matches!(element, Type::Int | Type::Byte) {
+            let mut needle = self.expression(expr, false, None)?;
+            if needle.ty == Type::Float {
+                return Ok((ArrayContainsWordAsFloat, needle));
+            }
+            promote(&mut needle, &Type::Int);
+            require_type(&needle, &Type::Int)?;
+            return Ok((ArrayContainsWord, needle));
+        }
+        let op = match element {
+            Type::Float => ArrayContainsFloat,
+            Type::Bool | Type::Enum(_) => ArrayContainsWord,
+            Type::String => ArrayContainsText,
+            Type::Optional(_) if optional::optional_equality(element, element) == Some(true) => {
+                ArrayContainsOptionalFloat
+            }
+            Type::Optional(_) if optional::optional_equality(element, element) == Some(false) => {
+                ArrayContainsOptional
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    expr.span,
+                    format!("`contains()` では要素型 `{element}` を等価比較できません"),
+                ));
+            }
+        };
+        Ok((op, self.typed(expr, element.clone())?))
+    }
+
     pub(super) fn collection_builtin(
         &self,
         name: &Name,
@@ -565,7 +600,7 @@ impl Analyzer<'_, '_> {
                 if name.text == "contains" {
                     let second = match &target.ty {
                         Type::Dict(..) => Some("key"),
-                        Type::Set(_) => Some("value"),
+                        Type::Set(_) | Type::Array(_, 1) => Some("value"),
                         _ => None,
                     };
                     if let Some(second) = second {
@@ -573,6 +608,10 @@ impl Analyzer<'_, '_> {
                     }
                 }
                 match (&target.ty, name.text.as_str(), tail) {
+                    (Type::Array(ty, 1), "contains", [expr]) => {
+                        let (op, needle) = self.array_search_operand(ty, expr)?;
+                        builtin(op, vec![target, needle], Type::Bool, span)
+                    }
                     (Type::Dict(key, value), "get", [expr]) => {
                         let key = self.typed(expr, key.as_ref().clone())?;
                         let ty = if matches!(**value, Type::Optional(_)) {
@@ -641,6 +680,31 @@ impl Analyzer<'_, '_> {
                         ));
                     }
                 }
+            }
+            "sort" | "reverse" => {
+                let [arg] = args else {
+                    return Err(wrong_arity());
+                };
+                let target = self.expression(arg, false, None)?;
+                let Type::Array(element, 1) = &target.ty else {
+                    return Err(Diagnostic::new(arg.span, "一次元配列が必要です".into()));
+                };
+                let op =
+                    if name.text == "reverse" {
+                        Operation::ArrayReverse
+                    } else {
+                        match element.as_ref() {
+                            Type::Int | Type::Byte => Operation::ArraySortWord,
+                            Type::Float => Operation::ArraySortFloat,
+                            Type::String => Operation::ArraySortText,
+                            _ => return Err(Diagnostic::new(
+                                arg.span,
+                                "`sort()` の要素型には byte、int、float、str のいずれかが必要です"
+                                    .into(),
+                            )),
+                        }
+                    };
+                builtin(op, vec![target], Type::Void, span)
             }
             "len" | "append" | "remove_at" => {
                 let [target, tail @ ..] = args else {

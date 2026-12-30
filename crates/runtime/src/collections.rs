@@ -1,3 +1,4 @@
+mod array_order;
 mod associative;
 mod exceptions;
 mod gc;
@@ -675,6 +676,25 @@ unsafe fn execute(operation: Operation, args: &[Word], pending: *mut Word) -> Re
             }
             _ => Err(VALUE_ERROR),
         }),
+        Operation::ArraySortWord
+        | Operation::ArraySortFloat
+        | Operation::ArraySortText
+        | Operation::ArrayReverse => array_order::reorder(receiver, operation),
+        Operation::ArrayContainsWord
+        | Operation::ArrayContainsFloat
+        | Operation::ArrayContainsWordAsFloat
+        | Operation::ArrayContainsText
+        | Operation::ArrayContainsOptional
+        | Operation::ArrayContainsOptionalFloat => {
+            let receiver = receiver.borrow();
+            let Object::Array(array) = &*receiver else {
+                return Err(VALUE_ERROR);
+            };
+            // Generated code supplies a borrowed word with the element storage kind,
+            // except numeric promotions, whose representation is still Immediate.
+            let needle = unsafe { Value::copy_from(args[1], array.element_storage) };
+            Ok(Word::from(array.contains_value(operation, &needle)))
+        }
         Operation::Remove => Object::edit_container(receiver, |object| {
             let Object::Array(array) = object else {
                 return Err(VALUE_ERROR);

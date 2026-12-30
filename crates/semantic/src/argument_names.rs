@@ -127,7 +127,7 @@ pub(super) fn test(name: &str) -> Option<&'static [&'static str]> {
 }
 
 /// The names in the built-in function reference. contains is resolved separately:
-/// its second parameter is key for dictionaries and value for sets.
+/// its second parameter is key for dictionaries and value for sets and arrays.
 pub(super) fn builtin(name: &str) -> Option<(&'static [&'static str], Option<&'static str>)> {
     let fixed: &'static [&'static str] = match name {
         "int" | "float" | "bool" | "str" | "byte" | "is_closed" | "copy" => &["value"],
@@ -136,6 +136,7 @@ pub(super) fn builtin(name: &str) -> Option<(&'static [&'static str], Option<&'s
         "format" => return Some((&["pattern"], Some("value"))),
         "array" => &["initial", "first"],
         "append" | "add" => &["target", "value"],
+        "sort" | "reverse" => &["target"],
         "remove_at" => &["target", "index"],
         "encode" => &["text"],
         "decode" => &["data"],

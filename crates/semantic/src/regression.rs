@@ -1627,3 +1627,24 @@ endfunc"#;
         assert_eq!(&bad[e.span.start..e.span.end], location);
     }
 }
+
+#[test]
+fn array_order_rejects_unsupported_shapes_types_and_names() {
+    for body in [
+        "sort([true])", "sort([Shade.Red])", "sort([[1]])", "sort(array(3, 2, 4))",
+        "let a: int?[] = [1, null]\nsort(a)", "sort([Entry(1)])", "sort(1)",
+        "reverse(array(0, 2, 2))", "reverse(encode(\"x\"))", "reverse(1)",
+        "sort([1], 2)", "reverse()", "let result = sort([1])", "let result = reverse([1])",
+        "let b = contains(array(1, 2, 2), 1)", "let b = contains([[1]], [1])",
+        "let b = contains([Entry(1)], Entry(1))", "let b = contains([encode(\"x\")], encode(\"x\"))",
+        "let b = contains([Shade.Red], 0)", "let b = contains([Shade.Red], Other.Red)",
+        "let b = contains([true], 1)", "let b = contains([1], true)", "let b = contains([1], null)",
+        "let a: Entry?[] = [null]\nlet b = contains(a, null)",
+        "let b = contains([1], key=1)", "sort(values=[1])", "reverse(values=[1])",
+        "let b = contains({\"x\": 1}, value=\"x\")", "let b = contains({1}, key=1)",
+        "let b = \"a\" < \"b\"",
+    ] {
+        let src = format!("enum Shade\nRed\nendenum\nenum Other\nRed\nendenum\nstruct Entry\nn: int\nendstruct\nfunc main()\n{body}\nendfunc");
+        assert!(check(&src).is_err(), "{body}");
+    }
+}

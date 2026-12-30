@@ -728,6 +728,26 @@ mod tests {
     }
 
     #[test]
+    fn reversing_slots_invalidates_the_incremental_edge_cursor() {
+        use crate::collections::array_order;
+        start();
+        let a = arr();
+        let b = arr();
+        edge(&a, &a, 30);
+        edge(&a, &b, 1);
+        drop(a.clone());
+        slice(4).unwrap();
+        assert_eq!(STATE.with_borrow(|s| s.slot), 2);
+        array_order::reorder(&a, xb_abi::Operation::ArrayReverse).unwrap();
+        assert_eq!(slice(1), Ok(0));
+        assert!(STATE.with_borrow(|s| s.phase == Phase::Retry));
+        let other = weak(&b);
+        drop((a, b));
+        finish(3);
+        assert_eq!(other.strong_count(), 0);
+    }
+
+    #[test]
     fn lost_scratch_does_not_detach_and_next_call_retries() {
         start();
         let a = arr();

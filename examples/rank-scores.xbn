@@ -1,0 +1,12 @@
+' 得点を高い順に表示する。提出順の記録はそのまま残す。
+func main()
+    let scores = [65, 100, 80]
+    let ranking = copy(scores)
+    sort(ranking)
+    reverse(ranking)
+    for score in ranking
+        print(score)
+    next
+    print("満点あり:", contains(scores, 100))
+    print("最初の提出:", scores[0])
+endfunc

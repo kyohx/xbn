@@ -210,6 +210,16 @@ operations! {
     FilesCopy,
     FilesRename,
     FilesRemove,
+    ArraySortWord,
+    ArraySortFloat,
+    ArraySortText,
+    ArrayReverse,
+    ArrayContainsWord,
+    ArrayContainsFloat,
+    ArrayContainsWordAsFloat,
+    ArrayContainsText,
+    ArrayContainsOptional,
+    ArrayContainsOptionalFloat,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
