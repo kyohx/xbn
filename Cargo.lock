@@ -1643,6 +1643,7 @@ dependencies = [
 name = "xb-runtime"
 version = "0.2.3"
 dependencies = [
+ "base64",
  "chrono",
  "hashbrown 0.17.2",
  "regex",

@@ -17,6 +17,7 @@ pub enum Module {
     Http,
     Test,
     Gc,
+    Base64,
 }
 
 impl Module {
@@ -35,6 +36,7 @@ impl Module {
         Self::Http,
         Self::Test,
         Self::Gc,
+        Self::Base64,
     ];
 
     pub fn named(name: &str) -> Option<Self> {
@@ -60,6 +62,7 @@ impl Module {
             Self::Http => "http",
             Self::Test => "test",
             Self::Gc => "gc",
+            Self::Base64 => "base64",
         }
     }
 
@@ -427,4 +430,6 @@ functions! {
     Net.udp_send(socket: Public(UdpSocket), host: String, port: Int, data: Bytes) -> Void => UdpSend;
     Net.udp_recv(socket: Public(UdpSocket)) -> Public(Datagram) => UdpRecv;
     Net.udp_close(socket: Public(UdpSocket)) -> Void => UdpClose;
+    Base64.encode(data: Bytes) -> String => Base64Encode;
+    Base64.decode(text: String) -> Bytes => Base64Decode;
 }

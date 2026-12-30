@@ -235,6 +235,8 @@ operations! {
     RegexReplace,
     RegexSplit,
     SystemSleep,
+    Base64Encode,
+    Base64Decode,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -339,6 +341,7 @@ impl Operation {
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
             SystemOs | SystemMonotonic | SystemRun => "xb_system_op",
             SystemSleep => "xb_system_sleep",
+            Base64Encode | Base64Decode => "xb_base64_op",
             PathJoin | PathBasename | PathDirname | PathExtension | PathIsAbsolute => "xb_path_op",
             FilesOpen | FilesClose | FilesRead | FilesWrite | FilesReadText | FilesWriteText
             | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir
