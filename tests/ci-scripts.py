@@ -3,6 +3,7 @@
 
 import os
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import io
@@ -23,6 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("ci_cache", ROOT / "scripts/ci-cache.py")
 CACHE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CACHE)
+
+
+def save_base(key, *, old_ids=(), matched=""):
+    return {"key": key, "old_ids": list(old_ids), "matched": matched}
 
 
 class CachePolicyTest(unittest.TestCase):
@@ -63,34 +68,72 @@ class CachePolicyTest(unittest.TestCase):
     @staticmethod
     def entry(number, ref="refs/heads/main", arch="arm64", kind="rust"):
         prefix = f"linux-v3-{arch}-sccache-0.20.0-" if kind == "rust" else f"linux-smoke-v2-{arch}-release-track-allocations-"
-        return {"id": number, "ref": ref, "key": prefix + str(number),
+        return {"id": number, "ref": ref, "key": prefix + "a" * 24 + f"-{number:040x}",
+                "version": "tar-zstd-A",
                 "created_at": f"2026-11-28T12:00:{number:02d}Z", "size_in_bytes": 100}
 
     def test_pruning_keeps_published_snapshot_and_newest_fallback(self):
         entries = [self.entry(i) for i in range(1, 6)]
         entries += [self.entry(6, arch="amd64"), self.entry(7, kind="smoke"),
                     self.entry(8, ref="refs/pull/10/merge")]
-        protected = {entries[2]["key"]}  # A slower job may publish after a newer one.
+        protected = [save_base(entries[2]["key"])]  # A slower job may publish after a newer one.
         self.assertEqual(set(CACHE.prune_candidates(entries, "refs/heads/main", protected, set())), {1, 2, 4})
-        self.assertEqual(CACHE.prune_candidates(entries, "refs/heads/main", {"upload-did-not-complete"}, set()), {})
+        self.assertEqual(CACHE.prune_candidates(entries, "refs/heads/main", [save_base("upload-did-not-complete")], set()), {})
 
     def test_closed_pr_cleanup_is_scoped_and_legacy_generations_are_bounded(self):
         entries = [self.entry(1), self.entry(2), self.entry(3)]
-        entries[0]["key"] = "linux-v2-arm64-sccache-0.20.0-legacy"
+        entries[0]["key"] = "linux-v2-arm64-sccache-0.20.0-" + ("c"*64 + "-")*2 + "1"*40
         entries += [self.entry(4, ref="refs/pull/10/merge"), self.entry(5, ref="refs/pull/11/merge")]
         entries += [dict(self.entry(6, ref="refs/pull/10/merge"), key="macos-arm64-unrelated")]
         closed = {"refs/pull/10/merge", "refs/heads/main"}
-        plan = CACHE.prune_candidates(entries, "refs/heads/main", {entries[2]["key"]}, closed)
+        plan = CACHE.prune_candidates(entries, "refs/heads/main", [save_base(entries[2]["key"])], closed)
         self.assertEqual(plan, {4: "closed pull request", 1: "generation limit"})
         with self.assertRaises(ValueError):
             CACHE.prune_candidates(entries, "refs/heads/main", set(), set(), keep=1)
+
+    def test_cleanup_requires_a_new_id_and_preserves_working_restore_and_other_versions(self):
+        entries = [self.entry(i) for i in range(1, 7)]
+        primary, matched = entries[3]["key"], entries[0]["key"]
+        for e in entries[2:4]:
+            e["version"] = "tar-zstd-B"
+        basis = save_base(primary, old_ids=[4], matched=matched)
+        def prune(bases):
+            return CACHE.prune_candidates(entries, CACHE.MAIN, bases, set())
+        self.assertEqual(prune([]), {})       # Save was skipped.
+        self.assertEqual(prune([basis]), {})  # Cache action warned/no new version.
+        entries.append(dict(entries[3], id=7, version="tar-zstd-A"))
+        self.assertEqual(set(prune([basis])), {2, 5})
+        del entries[-1]["version"]
+        self.assertEqual(prune([basis]), {})  # REST did not supply a storage version.
+        entries[-1]["version"] = "tar-zstd-A"
+        # An ambiguous observation gives no evidence of which ID this job saved.
+        entries.append(dict(entries[3], id=8, version="tar-zstd-C"))
+        self.assertEqual(prune([basis]), {})
+
+    def test_only_full_keys_from_known_generators_are_managed(self):
+        h, commit = "f"*64, "e"*40
+        valid = [f"linux-v2-arm64-sccache-0.20.0-{h}-{h}-{commit}",
+                 f"linux-smoke-v1-amd64-release-track-allocations-{h}-{h}-{commit}",
+                 f"linux-amd64-sccache-0.20.0-{h}-{h}",
+                 f"linux-v3-amd64-sccache-0.20.0-{h[:24]}-{commit}",
+                 f"macos-smoke-v1-arm64-release-track-allocations-{h[:24]}-{commit}",
+                 f"windows-standalone-v1-x86_64-{h[:24]}-{commit}"]
+        for key in valid:
+            self.assertIsNotNone(CACHE.family(key), key)
+            for bad in (key[:-1], key+"2", key+"-extra", key+"\n"):
+                self.assertIsNone(CACHE.family(bad), bad)
+        unknown = ["linux-standalone-v1-arm64-custom-tools",
+                   f"macos-rust-v1-x86_64-release-track-allocations-{h[:24]}-{commit}",
+                   f"linux-standalone-v1-x86_64-{h[:24]}-{commit}"]
+        entries = [dict(self.entry(i), key=k, ref="refs/pull/42/merge") for i, k in enumerate(unknown)]
+        self.assertEqual(CACHE.prune_candidates(entries, CACHE.MAIN, [], {"refs/pull/42/merge"}), {})
 
     def test_many_commits_retain_two_generations_per_family(self):
         entries = []
         for number in range(1, 31):
             current = self.entry(number)
             entries.append(current)
-            remove = CACHE.prune_candidates(entries, "refs/heads/main", {current["key"]}, set())
+            remove = CACHE.prune_candidates(entries, "refs/heads/main", [save_base(current["key"])], set())
             entries = [e for e in entries if e["id"] not in remove]
             self.assertLessEqual(len(entries), 2)
             self.assertIn(current, entries)
@@ -119,7 +162,8 @@ class CachePolicyTest(unittest.TestCase):
         api = Racing()
         CACHE.maintain(api, "refs/heads/main", {"not uploaded"}, True)
         self.assertEqual(api.calls, [])
-        result = CACHE.maintain(api, "refs/heads/main", {entries[-1]["key"]}, True)
+        result = CACHE.maintain(api, CACHE.MAIN, {entries[-1]["key"]}, True,
+                                save_bases=[save_base(entries[-1]["key"])])
         self.assertEqual(result["deleted"], [{"id": 1, "reason": "generation limit"}])
 
     def test_concurrent_deletion_through_http_request(self):
@@ -131,11 +175,11 @@ class CachePolicyTest(unittest.TestCase):
         missing = urllib.error.HTTPError("actions/caches/3", 404, "Not Found", None, io.BytesIO())
         self.addCleanup(missing.close)
         with patch.object(CACHE.urllib.request, "urlopen", side_effect=[
-            io.BytesIO(json.dumps({"actions_caches": entries}).encode()),
+            io.BytesIO(json.dumps({"total_count": len(entries), "actions_caches": entries}).encode()),
             io.BytesIO(b'{"state": "closed"}'),
             missing,
             io.BytesIO(),
-            io.BytesIO(json.dumps({"actions_caches": kept}).encode()),
+            io.BytesIO(json.dumps({"total_count": len(kept), "actions_caches": kept}).encode()),
         ]) as requests:
             result = CACHE.maintain(api, "refs/heads/main", {kept[-1]["key"]}, True)
         self.assertEqual(result["after"]["entries"], kept)
@@ -168,12 +212,12 @@ class CachePolicyTest(unittest.TestCase):
                         "--protected", entries[-1]["key"], "--write", "--metrics", str(metrics)]
                 inventory = entries + [self.entry(5, ref="refs/pull/10/merge")] if path == "pulls/10" else entries
                 responses = [] if path == "actions/caches" else [
-                    io.BytesIO(json.dumps({"actions_caches": inventory}).encode())]
+                    io.BytesIO(json.dumps({"total_count": len(inventory), "actions_caches": inventory}).encode())]
                 responses.append(error)
                 error_text = str(error)
                 warning = io.StringIO()
                 with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repository",
-                                GITHUB_API_URL="https://api.example.invalid"), \
+                                RUST_SAVE_BASE=json.dumps(save_base(entries[-1]["key"])), GITHUB_API_URL="https://api.example.invalid"), \
                         patch("sys.argv", args), \
                         patch.object(CACHE.urllib.request, "urlopen", side_effect=responses) as requests, \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(warning):
@@ -210,11 +254,20 @@ class CachePolicyTest(unittest.TestCase):
     def test_cache_inventory_pagination_and_duplicates(self):
         api = CACHE.GitHub("owner/repository")
         with patch.object(api, "request", side_effect=[
-            {"actions_caches": [self.entry(i) for i in range(100)]},
-            {"actions_caches": [self.entry(99), self.entry(100)]},
+            {"total_count": 101, "actions_caches": [self.entry(i) for i in range(100)]},
+            {"total_count": 101, "actions_caches": [self.entry(99), self.entry(100)]},
         ]) as requests:
             self.assertEqual(len(api.caches()), 101)
             self.assertEqual(requests.call_count, 2)
+
+    def test_incomplete_post_save_listing_fails_closed(self):
+        api = CACHE.GitHub("owner/repository")
+        current = self.entry(3)
+        with patch.object(api, "request", return_value={"total_count": 4, "actions_caches":
+                [self.entry(1), self.entry(2), current]}) as requests, self.assertRaises(ValueError):
+            CACHE.maintain(api, CACHE.MAIN, {current["key"]}, True, save_bases=[save_base(current["key"])])
+        requests.assert_called_once()
+        self.assertEqual(requests.call_args.args, ("actions/caches",))
 
     def test_partial_cleanup_failure_keeps_inventory_and_completed_deletions(self):
         entries = [self.entry(i) for i in range(1, 5)]
@@ -226,7 +279,8 @@ class CachePolicyTest(unittest.TestCase):
                 if path.endswith("/1"):
                     raise urllib.error.URLError("connection lost after first deletion")
         with self.assertRaises(urllib.error.URLError):
-            CACHE.maintain(PartlyAvailable(), "refs/heads/main", {entries[-1]["key"]}, True, events.append)
+            CACHE.maintain(PartlyAvailable(), CACHE.MAIN, {entries[-1]["key"]}, True, events.append,
+                           save_bases=[save_base(entries[-1]["key"])])
         self.assertEqual(events[0]["before"]["entries"], entries)
         self.assertEqual(events[1], {"deleted": {"id": 2, "reason": "generation limit"}})
 
@@ -256,6 +310,216 @@ class CachePolicyTest(unittest.TestCase):
                 CACHE.summary(metrics)
             self.assertIn("**prefix**", output.getvalue())
             self.assertIn("sccache hits: 258; misses: 12", output.getvalue())
+
+
+class CacheAdmissionTest(unittest.TestCase):
+    TARGETS = tuple(CACHE.BUDGET)
+    SIZES = [(408, 148, 375), (290, 315, 392), (566, 152, 372), (560, 199, 282)]
+    MB = 10**6
+
+    def setUp(self):
+        self.entries = []
+        self.sequence = 0
+        self.deleted = []
+        self.api = Mock()
+        self.api.caches.side_effect = lambda **kw: list(self.entries)
+        def request(path, method="GET"):
+            if path.startswith("pulls/"):
+                return {"state": "closed" if path.endswith("123") else "open"}
+            if path.startswith("branches/"):
+                if path.endswith("deleted"):
+                    raise urllib.error.HTTPError(path, 404, "", None, None)
+                return {}
+            self.assertEqual(method, "DELETE")
+            i = int(path.rsplit("/", 1)[-1])
+            self.deleted.append(i)
+            self.entries[:] = [e for e in self.entries if e["id"] != i]
+        self.api.request.side_effect = request
+
+    def keys(self, target, version, recipe="default"):
+        os_name, arch = target
+        a = f"linux-v3-{arch}-sccache-0.20.0" if os_name == "linux" else f"{os_name}-rust-v1-{arch}-release-track-allocations"
+        b = f"linux-smoke-v2-{arch}-release-track-allocations" if os_name == "linux" else f"{os_name}-smoke-v1-{arch}-release-track-allocations"
+        digest = hashlib.sha256(recipe.encode()).hexdigest()[:24]
+        return {k: f"{p}-{digest}-{version:040x}" for k, p in
+                zip(CACHE.KINDS, [a, b, f"{os_name}-standalone-v1-{arch}"])}
+
+    def put(self, key, size, ref=CACHE.MAIN):
+        self.sequence += 1
+        self.entries.append({"key": key, "size_in_bytes": size, "id": self.sequence,
+                             "created_at": f"{self.sequence:05d}", "version": "tar-zstd-A", "ref": ref})
+        return self.sequence
+
+    def sizes(self, target):
+        return dict(zip(CACHE.KINDS, (n*self.MB for n in self.SIZES[self.TARGETS.index(target)])))
+
+    def seed(self, target, version, ref=CACHE.MAIN, recipe="default"):
+        keys = self.keys(target, version, recipe)
+        return [self.put(keys[k], n, ref) for k, n in self.sizes(target).items()]
+
+    def plan(self, target, version, ref=CACHE.MAIN, sizes=None, matched=None, keys=None):
+        sizes = self.sizes(target) if sizes is None else sizes
+        return list(CACHE.admission(self.api, ref, keys or self.keys(target, version), sizes,
+                                    matched or {}, lambda _: None))
+
+    def test_four_parallel_writers_and_repeated_linux_preserve_every_main_cache(self):
+        # Every writer can see the *same* pre-upload repository inventory.
+        for target in self.TARGETS:
+            self.seed(target, 1)
+        self.put("unmanaged", 650*self.MB)
+        for target in self.TARGETS:
+            self.assertEqual(set(self.plan(target, 2)), set(CACHE.KINDS))
+        for target in self.TARGETS:
+            self.seed(target, 2)
+        for version in range(3, 20):
+            before = {e["id"] for e in self.entries if e["key"].startswith(("macos-", "windows-"))}
+            for target in self.TARGETS[:2]:
+                self.assertEqual(set(self.plan(target, version)), set(CACHE.KINDS))
+                self.seed(target, version)
+            self.assertTrue(before.issubset(e["id"] for e in self.entries))
+            self.assertLess(sum(e["size_in_bytes"] for e in self.entries), 10*CACHE.GB)
+
+    def test_missing_or_failed_upload_never_removes_the_last_compatible_main_snapshot(self):
+        target = self.TARGETS[0]
+        keep = self.seed(target, 1)
+        keep += self.seed(target, 2, recipe="other")
+        self.put("unknown", 1100*self.MB)
+        self.plan(target, 3)
+        self.assertTrue(set(keep).isdisjoint(self.deleted))
+        self.assertEqual(self.plan(target, 4, sizes={"rust": 11*CACHE.GB}), [])
+        self.assertTrue(set(keep).isdisjoint(self.deleted))
+
+    def test_preflight_preserves_compatible_versions_and_leaves_foreign_keys_unmanaged(self):
+        target = self.TARGETS[0]
+        rust = self.keys(target, 1)["rust"]
+        ids = {self.put(rust, 700*self.MB)}
+        ids.add(self.put(self.keys(target, 2)["rust"], 700*self.MB))
+        self.entries[-1]["version"] = "tar-zstd-B"
+        ids.add(self.put("linux-standalone-v1-arm64-custom-tools", 650*self.MB, "refs/pull/123/merge"))
+        self.assertEqual(self.plan(target, 3, sizes={"rust": 900*self.MB}), [])
+        self.assertTrue(ids.isdisjoint(self.deleted))
+
+    def test_admission_records_only_current_ref_ids_and_actual_matched_key(self):
+        target = self.TARGETS[0]
+        keys = self.keys(target, 3)
+        matched = {"rust": self.keys(target, 1)["rust"]}
+        self.put(keys["rust"], self.MB, "refs/heads/other")
+        old = self.put(keys["rust"], self.MB)
+        self.entries[-1]["version"] = "tar-zstd-B"
+        got = CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": self.MB}, matched, lambda _: None)
+        self.assertEqual(got, {"rust": save_base(keys["rust"], old_ids=[old], matched=matched["rust"])})
+
+    def test_unmanaged_entries_and_overspent_other_targets_count(self):
+        target = self.TARGETS[0]
+        keep = self.seed(target, 1)
+        self.put(self.keys(self.TARGETS[2], 1)["rust"], 5*CACHE.GB)
+        self.assertEqual(self.plan(target, 2), [])
+        self.assertTrue(set(keep).isdisjoint(self.deleted))
+        self.assertFalse(self.deleted)
+
+    def test_pressure_prefers_closed_pull_and_deleted_branch_to_open_pull(self):
+        target = self.TARGETS[0]
+        keep = self.seed(target, 1)
+        self.put("unknown", 800*self.MB)
+        key = self.keys(target, 8)["rust"]
+        open_pull = self.put(key, 300*self.MB, "refs/pull/10/merge")
+        old = {self.put(key, 600*self.MB, ref)
+               for ref in ("refs/pull/123/merge", "refs/heads/deleted")}
+        self.plan(target, 9, sizes={"rust": 400*self.MB})
+        self.assertEqual(set(self.deleted), old)
+        self.assertNotIn(open_pull, self.deleted)
+        self.assertTrue(set(keep).isdisjoint(self.deleted))
+
+    def test_branch_cannot_take_main_seed_or_evict_main_under_pressure(self):
+        target = self.TARGETS[2]
+        self.assertEqual(self.plan(target, 2, "refs/heads/test", sizes={"rust": 1300*self.MB}), [])
+        for version in [1, 2]:
+            self.seed(target, version)
+        self.assertEqual(self.plan(target, 3, "refs/heads/test", sizes={"rust": 600*self.MB}), [])
+        self.assertFalse(self.deleted)
+
+    def test_disabled_standalone_is_charged_but_never_deleted(self):
+        target = self.TARGETS[0]
+        keys = self.keys(target, 1)
+        del keys["standalone"]
+        self.put(self.keys(target, 2)["standalone"], 2100*self.MB, "refs/heads/deleted")
+        self.assertEqual(self.plan(target, 1, sizes={"smoke": 100*self.MB}, keys=keys), [])
+        self.assertFalse(self.deleted)
+
+    def test_404_delete_race_is_safe_but_forbidden_or_incomplete_api_fails_closed(self):
+        target = self.TARGETS[0]
+        self.seed(target, 1)
+        self.seed(target, 2)
+        request = self.api.request.side_effect
+        for status in [403, 404]:
+            def racing(path, method="GET"):
+                if method == "DELETE":
+                    if status == 404:
+                        request(path, method)  # another writer wins
+                    raise urllib.error.HTTPError(path, status, "", None, None)
+                return request(path, method)
+            self.api.request.side_effect = racing
+            if status == 403:
+                with self.assertRaises(urllib.error.HTTPError):
+                    self.plan(target, 3)
+            else:
+                self.assertEqual(set(self.plan(target, 3)), set(CACHE.KINDS))
+        real = CACHE.GitHub("owner/repo")
+        with patch.object(real, "request", return_value={"total_count": 2, "actions_caches": []}):
+            with self.assertRaises(ValueError):
+                real.caches(repository_wide=True)
+
+    def test_probe_failure_writes_no_admission_and_exact_hits_skip_probe(self):
+        target = self.TARGETS[0]
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF": CACHE.MAIN,
+               "STANDALONE_CACHE_ENABLED": "false"}
+        for k, v in self.keys(target, 10).items():
+            env.update({k.upper()+"_KEY": v, k.upper()+"_MATCH": v, k.upper()+"_PATHS": "folder"})
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)/"output"
+            env["GITHUB_OUTPUT"] = str(output)
+            with patch.dict(os.environ, env), patch.object(CACHE, "upload_bytes") as probe:
+                self.assertEqual(CACHE.prepare_save(self.api), {})
+                probe.assert_not_called()
+                self.api.caches.assert_not_called()
+                os.environ["RUST_MATCH"] = ""
+                probe.side_effect = ValueError("unable to measure")
+                with patch("sys.argv", ["ci-cache.py", "prepare-save"]), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertIsNone(CACHE.main())
+                self.assertFalse(output.exists())
+
+    @unittest.skipUnless(shutil.which("zstd"), "zstd is required for an archive probe")
+    def test_measured_tar_accounts_for_current_data_and_header_overhead(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp)/"user data"
+            p.mkdir()
+            q = p/"newfile"
+            q.write_bytes(b"X" * 2_000_000)
+            compressed = CACHE.upload_bytes(str(p))
+            q.write_bytes(os.urandom(2_000_000))
+            random_size = CACHE.upload_bytes(str(p))
+            self.assertLess(compressed, random_size)
+            self.assertGreater(random_size, 2_000_000 * 1.1 + 1024**2)
+            with self.assertRaises(ValueError):
+                CACHE.upload_bytes(str(p/"missing"))
+
+    def test_all_save_actions_check_budget_and_share_paths_with_probe(self):
+        for system in ("ci", "macos", "windows"):
+            source = (ROOT / f".github/workflows/{system}.yml").read_text()
+            self.assertIn("queue: max", source)
+            self.assertIn("group: xbn-cache-", source)
+            self.assertNotIn("cancel-in-progress: true", source)
+            steps = re.split(r"(?m)^      - ", source)[1:]
+            gate = next(s for s in steps if "ci-cache.py prepare-save" in s)
+            self.assertIn("if: success() && env.CACHE_WRITE == 'true'", gate)
+            for kind in CACHE.KINDS:
+                save = next(s for s in steps if f"path: *{kind}_paths" in s)
+                self.assertIn("uses: actions/cache/save@", save)
+                self.assertIn(f"steps.admission.outputs.{kind} != ''", save)
+                self.assertIn(f"id: save-{kind}", save)
+                self.assertIn(f"{kind.upper()}_SAVE_BASE: ${{{{ steps.save-{kind}.outcome == 'success' && steps.admission.outputs.{kind} || '' }}}}", source)
+                self.assertIn(f"{kind.upper()}_PATHS: *{kind}_paths", gate)
+                self.assertLess(steps.index(gate), steps.index(save))
 
 
 class NativeCachePolicyTest(unittest.TestCase):
@@ -350,7 +614,7 @@ class NativeCachePolicyTest(unittest.TestCase):
             for kind in ("rust", "smoke"):
                 for generation in range(1, 5):
                     entry = CachePolicyTest.entry(len(entries) + 1)
-                    entry["key"] = f"{system}-{kind}-v1-{arch}-release-track-allocations-{generation}"
+                    entry["key"] = f"{system}-{kind}-v1-{arch}-release-track-allocations-" + "a"*24 + f"-{generation:040x}"
                     entries.append(entry)
         closed_entries = [dict(entries[offset * 8], id=102 + offset, ref="refs/pull/10/merge")
                           for offset in range(len(self.TARGETS))]
@@ -381,7 +645,8 @@ class NativeCachePolicyTest(unittest.TestCase):
                 with self.subTest(system=system, arch=arch, kind=kind_offset):
                     current = entries[offset * 8 + kind_offset + 3]
                     api = Inventory()
-                    result = CACHE.maintain(api, "refs/heads/main", {current["key"]}, True)
+                    result = CACHE.maintain(api, CACHE.MAIN, {current["key"]}, True,
+                                            save_bases=[save_base(current["key"])])
                     expected = {e["id"] for e in entries[offset * 8 + kind_offset:offset * 8 + kind_offset + 2]}
                     expected.update(e["id"] for e in entries if e["ref"] == "refs/pull/10/merge" and CACHE.family(e["key"]) == CACHE.family(current["key"]))
                     self.assertEqual(set(api.deleted), expected)
@@ -399,7 +664,7 @@ class NativeCachePolicyTest(unittest.TestCase):
     def test_inventory_queries_only_requested_os(self):
         for system, _ in self.TARGETS:
             api = CACHE.GitHub("owner/repo", system)
-            with patch.object(api, "request", return_value={"actions_caches": []}) as request:
+            with patch.object(api, "request", return_value={"total_count": 0, "actions_caches": []}) as request:
                 api.caches()
                 self.assertEqual(request.call_args.kwargs["key"], f"{system}-")
 
@@ -524,7 +789,7 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
 
     def test_standalone_retention_is_opt_in_and_keeps_a_fallback(self):
         prefix = self.keys()["standalone-prefix"]
-        entries = [dict(CachePolicyTest.entry(i), key=prefix + str(i)) for i in range(1, 5)]
+        entries = [dict(CachePolicyTest.entry(i), key=prefix + f"{i:040x}") for i in range(1, 5)]
         current = entries[-1]["key"]
         normal = CACHE.native_identities(ROOT, "windows", "x86_64", "sdk", "a" * 40)
         entries += [dict(CachePolicyTest.entry(10), key=normal["smoke-key"])]
@@ -545,7 +810,7 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         CACHE.maintain(disabled, "refs/heads/main", normal_keys, True)
         self.assertEqual(disabled.deleted, [])
         enabled = Inventory()
-        CACHE.maintain(enabled, "refs/heads/main", normal_keys | {current}, True)
+        CACHE.maintain(enabled, CACHE.MAIN, normal_keys | {current}, True, save_bases=[save_base(current)])
         self.assertEqual(set(enabled.deleted), {1, 2})
         self.assertEqual({entry["id"] for entry in enabled.entries}, {3, 4, 10})
         read_only = Inventory()
@@ -580,20 +845,24 @@ class WindowsStandaloneCacheTest(unittest.TestCase):
         source = (ROOT / ".github/workflows/windows.yml").read_text()
         standalone_input = source.split("      standalone-cache:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("default: true", standalone_input)
-        self.assertIn("STANDALONE_CACHE_ENABLED: ${{ inputs.restore-cache && inputs.standalone-cache }}", source)
+        self.assertIn("STANDALONE_CACHE_ENABLED: ${{ toJSON(inputs.restore-cache) != 'false' && toJSON(inputs.standalone-cache) != 'false' }}", source)
         steps = re.split(r"(?m)^      - ", source)[1:]
         restore = next(s for s in steps if "id: standalone-cache" in s)
         save = next(s for s in steps if s.startswith("name: Save standalone release builds"))
         for step in (restore, save):
             self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
             self.assertIn("outputs.standalone-key", step)
+            if step is save:
+                self.assertIn("path: *standalone_paths", step)
+                continue
+            self.assertIn("path: &standalone_paths", step)
             for directory in ("release", "x86_64-pc-windows-gnu/release", "x86_64-pc-windows-msvc/release",
                               "source", "standalone-inputs"):
                 self.assertIn("${{ env.XBN_STANDALONE_TARGET_DIR }}/" + directory + "\n", step)
             self.assertNotIn("/debug", step)
             self.assertNotIn("/standalone\n", step)
         maintenance = next(s for s in steps if "ci-cache.py maintain" in s)
-        self.assertIn("if ($env:STANDALONE_CACHE_ENABLED -eq 'true') { $protected += $env:STANDALONE_KEY }", maintenance)
+        self.assertIn("if ($env:STANDALONE_CACHE_ENABLED -eq 'true') { $protected += $env:STANDALONE_KEY; $exclude = @() }", maintenance)
         self.assertIn("--protected @protected", maintenance)
         self.assertIn("standalone-cache.outputs.cache-matched-key", source)
         self.assertLess(steps.index(restore), next(i for i, s in enumerate(steps) if "scripts/build-cached-windows.py" in s))
@@ -635,7 +904,7 @@ class UnixStandaloneCacheTest(unittest.TestCase):
 
     def test_disabled_standalone_archives_are_excluded_from_all_maintenance(self):
         entries = [dict(CachePolicyTest.entry(i, ref="refs/pull/10/merge"),
-                        key=f"linux-standalone-v1-arm64-{i}") for i in range(1, 4)]
+                        key="linux-standalone-v1-arm64-" + "a"*24 + f"-{i:040x}") for i in range(1, 4)]
         entries += [CachePolicyTest.entry(4)]
         class Inventory:
             def caches(self):
@@ -656,6 +925,10 @@ class UnixStandaloneCacheTest(unittest.TestCase):
             for step in (restore, save):
                 self.assertIn("env.STANDALONE_CACHE_ENABLED == 'true'", step)
                 self.assertIn("outputs.standalone-key", step)
+                if step is save:
+                    self.assertIn("path: *standalone_paths", step)
+                    continue
+                self.assertIn("path: &standalone_paths", step)
                 self.assertIn("/source\n", step)
                 self.assertRegex(step, r"xbn-standalone-target/distribution-runtime\n|XBN_STANDALONE_TARGET_DIR \}\}/distribution-runtime\n")
                 self.assertNotIn("/debug", step)
@@ -695,13 +968,14 @@ class NativeWorkflowTest(unittest.TestCase):
             with self.subTest(system=system):
                 source = (ROOT / f".github/workflows/{system}.yml").read_text()
                 self.assertIn("  workflow_dispatch:\n    inputs:\n      restore-cache:", source)
-                self.assertNotRegex(source, r"(?m)^  (push|pull_request):")
+                self.assertIn("  push:\n    branches: [main]\n", source)
+                self.assertNotRegex(source, r"(?m)^  pull_request:")
                 self.assertIn("actions: write", source)
                 self.assertIn("SCCACHE_CACHE_SIZE: 1G", source)
                 self.assertRegex(source, r"(?m)^      SCCACHE_VERSION: v\S+$")
                 self.assertIn("version: ${{ env.SCCACHE_VERSION }}", source)
                 self.assertRegex(source, r"workflow_call:\n    inputs:\n      cache-read-only:\n        type: boolean\n        default: false")
-                self.assertIn("CACHE_WRITE: ${{ inputs.restore-cache && !inputs.cache-read-only }}", source)
+                self.assertIn("CACHE_WRITE: ${{ toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}", source)
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]
                 saves = [s for s in steps if "uses: actions/cache/save@" in s]
@@ -713,7 +987,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     if "id: standalone-cache" in step:
                         self.assertIn("if: env.STANDALONE_CACHE_ENABLED == 'true'", step)
                     else:
-                        self.assertIn("if: inputs.restore-cache", step)
+                        self.assertIn("if: toJSON(inputs.restore-cache) != 'false'", step)
                     self.assertRegex(step, r"restore-keys: \|\n            \$\{\{ steps.cache-identity.outputs\.(rust|smoke|standalone)-prefix \}\}")
                 for step in saves:
                     self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
@@ -749,7 +1023,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertIn('tests/macos-standalone.sh "$XBN_STANDALONE_TARGET_DIR/standalone/xbn"', verify)
                 else:
                     mingw = next(s for s in steps if "uses: msys2/setup-msys2@" in s)
-                    self.assertIn("cache: ${{ env.CACHE_WRITE }}", mingw)
+                    self.assertIn("cache: false", mingw)
                     self.assertIn('--target-dir "$env:XBN_SMOKE_TARGET_DIR"', verify)
                     self.assertIn("--features xb-runtime/track-allocations", verify)
                     self.assertIn('$env:XBN_SMOKE_TARGET_DIR/x86_64-pc-windows-msvc/release/xbn.exe', verify)
