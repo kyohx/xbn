@@ -39,9 +39,14 @@ pub(super) fn rename(source: &Path, dest: &Path) -> io::Result<()> {
     if !(ty.is_file() || ty.is_symlink()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    if source == dest {
-        return Err(io::ErrorKind::AlreadyExists.into());
+    // An exclusive rename can still change the spelling of the same entry
+    // on a case-insensitive filesystem. Check the destination without following links.
+    match fs::symlink_metadata(dest) {
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
+    // A destination created after the check must still never be replaced.
     rename_exclusive(source, dest)
 }
 

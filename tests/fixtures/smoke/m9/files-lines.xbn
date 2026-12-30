@@ -131,6 +131,18 @@ func main()
             test.assert_equal(files.read_text(data), "日本\n")
         endtry
     next
+    let original = path.join(dir, "case-source")
+    let alternate = path.join(dir, "Case-source")
+    if args[3] == "alias" then
+        try
+            files.rename(original, alternate)
+            throw AssertionError("case alias accepted as a new destination")
+        catch err: FileError
+            test.assert_equal(files.read_text(original), "keep")
+        endtry
+    else
+        files.rename(original, alternate)
+    endif
     files.rename(copy, renamed)
     test.assert(not files.exists(copy))
     test.assert_equal(files.read_text(renamed), "keep")

@@ -191,8 +191,14 @@ def files_lines(xbn, work):
         blocked.chmod(0)
         if not os.access(blocked, os.R_OK):
             denied = "denied"
+    original, alternate = "case-source", "Case-source"
+    (root / original).write_bytes(b"keep")
+    aliases = (root / alternate).exists()  # Probe this directory, not the OS.
     try:
-        fixture(xbn, STDLIB / "files-lines.xbn", root, links, denied)
+        fixture(xbn, STDLIB / "files-lines.xbn", root, links, denied, "alias" if aliases else "distinct")
+        expected = original if aliases else alternate
+        assert [name for name in os.listdir(root) if name in (original, alternate)] == [expected]
+        assert (root / expected).read_bytes() == b"keep"
     finally:
         blocked.chmod(0o600)
 
