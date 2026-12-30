@@ -1646,9 +1646,11 @@ dependencies = [
  "chrono",
  "hashbrown 0.17.2",
  "regex",
+ "rustix",
  "serde_json",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "xb-abi",
 ]
 

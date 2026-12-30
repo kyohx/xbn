@@ -97,6 +97,11 @@ pub unsafe extern "C" fn xb_stream_op(
     let cell = unsafe { object_at(&args[0]) };
     let mut object_ref = cell.borrow_mut();
     let Object::Stream(stream) = &mut *object_ref else {
+        if let Object::FileLines(lines) = &mut *object_ref {
+            let (status, value) = lines.operation(Operation::from_word(operation));
+            unsafe { result.write(value) };
+            return status;
+        }
         unreachable!("stream ABI requires a stream");
     };
     let closing = match Operation::from_word(operation) {

@@ -2649,6 +2649,240 @@ endfunc
 ABC
 ```
 
+### `files.read_line`
+
+**関数名**　`read_line`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.read_line(handle: files.File) -> str?
+```
+
+**引数**
+
+- `handle` — 読み取り用に開いたハンドル。
+
+**戻り値**　UTF-8 の1行。空行は空文字列、EOF は `null`。
+
+**機能説明**　行末の LF または CRLF を除く。改行のない最終行も返す。ファイル位置は `files.read` と共有する。不正な UTF-8 は `ValueError`、閉じたハンドルや書き込み用ハンドルは `FileError`。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("items.txt", "りんご\r\n")
+    with f = files.open("items.txt", "rb")
+        print(files.read_line(f) ?? "EOF")
+        print(files.read_line(f) ?? "EOF")
+    endwith
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+りんご
+EOF
+```
+
+### `files.lines`
+
+**関数名**　`lines`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.lines(path: str) -> stream[str]
+```
+
+**引数**
+
+- `path` — 読み込むファイルのパス。
+
+**戻り値**　UTF-8 の行を順に返すストリーム。
+
+**機能説明**　最初の反復でファイルを開く。行末は `files.read_line` と同じ規則で除く。全行をためずに読み、反復の終了時に閉じる。途中で抜けたときや例外時も閉じる。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("items.txt", "りんご\nみかん")
+    for line in files.lines("items.txt")
+        print(line)
+    next
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+りんご
+みかん
+```
+
+### `files.size`
+
+**関数名**　`size`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.size(path: str) -> int
+```
+
+**引数**
+
+- `path` — サイズを調べるファイルのパス。
+
+**戻り値**　ファイルのバイト数。
+
+**機能説明**　リンクの場合は参照先を調べる。ファイルが存在しない場合やディレクトリを指定した場合は `FileError`。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("size.txt", "猫")
+    print(files.size("size.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+3
+```
+
+### `files.copy`
+
+**関数名**　`copy`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.copy(source: str, destination: str)
+```
+
+**引数**
+
+- `source` — コピー元のファイルのパス。
+- `destination` — 新しく作るファイルのパス。
+
+**戻り値**　なし。
+
+**機能説明**　ファイルの内容を複製する。コピー元がリンクなら参照先の内容を読む。宛先が存在すれば `FileError` とし、既存の内容を変更しない。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("source.txt", "原本")
+    files.copy("source.txt", "backup.txt")
+    print(files.read_text("backup.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+原本
+```
+
+### `files.rename`
+
+**関数名**　`rename`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.rename(source: str, destination: str)
+```
+
+**引数**
+
+- `source` — 移動元のパス。
+- `destination` — 移動先の新しいパス。
+
+**戻り値**　なし。
+
+**機能説明**　同じファイルシステム内でファイルを移動する。リンクの場合はリンク自体を移す。宛先が存在すれば `FileError` とし、上書きしない。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("draft.txt", "確定")
+    files.rename("draft.txt", "final.txt")
+    print(files.read_text("final.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+確定
+```
+
+### `files.remove`
+
+**関数名**　`remove`
+
+**モジュール名**　`files`
+
+**関数の書式**
+
+```text
+files.remove(path: str)
+```
+
+**引数**
+
+- `path` — 削除するファイルまたはリンクのパス。
+
+**戻り値**　なし。
+
+**機能説明**　リンクは参照先を残してリンク自体を削除する。存在しないパスやディレクトリ、権限不足は `FileError`。
+
+**サンプルコード**
+
+```basic
+import files
+
+func main()
+    files.write_text("temporary.txt", "一時保存")
+    files.remove("temporary.txt")
+    print(files.exists("temporary.txt"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+false
+```
+
 ### `files.exists`
 
 **関数名**　`exists`

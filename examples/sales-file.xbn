@@ -1,0 +1,22 @@
+' 1行に1件の売上金額（整数）が入った UTF-8 ファイルを集計する。
+import env
+import files
+
+' 金額を1件ずつ受け取り、明細を配列にためずに合計する。
+func total_sales(path: str) -> int
+    let total = 0
+    for line in files.lines(path)
+        total += int(line)
+    next
+    return total
+endfunc
+
+' 引数で受け取ったファイルの合計を表示する。
+func main()
+    let args = env.args()
+    if len(args) != 1 then
+        print("使い方: xbn run examples/sales-file.xbn -- 売上ファイル")
+        return
+    endif
+    print(total_sales(args[0]))
+endfunc
