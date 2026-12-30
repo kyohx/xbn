@@ -289,7 +289,7 @@ fn overloaded_outer_calls_preserve_only_a_shared_inner_name_error() {
 
 #[test]
 fn regex_names_only_check_a_type_correct_pattern_and_text() {
-    for function in ["find", "is_match"] {
+    for function in ["find", "is_match", "find_all", "split"] {
         let compile = |args: &str| {
             let source = format!("import regex\nfunc main()\nregex.{function}({args})\nendfunc");
             let error = check(&source).unwrap_err();
@@ -325,6 +325,10 @@ fn regex_patterns_preserve_argument_diagnostics() {
         r#"regex.find("abc", 42)"#,
         r#"regex.find(regex.compile("abc"), 42)"#,
         r#"regex.compile(42)"#,
+        r#"regex.replace("x", "abc", 42)"#,
+        r#"regex.replace(regex.compile("x"), "abc", 42)"#,
+        r#"regex.find_all(42, "abc")"#,
+        r#"regex.split(regex.compile("x"), 42)"#,
     ] {
         let source = format!("import regex\nfunc main()\n{call}\nendfunc\n");
         let error = check(&source).unwrap_err();

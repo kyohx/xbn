@@ -318,6 +318,12 @@ functions! {
     Regex.is_match(pattern: Public(Regex), text: String) -> Bool => RegexIsMatch;
     Regex.find(pattern: String, text: String) -> OptionalString => RegexFind;
     Regex.find(pattern: Public(Regex), text: String) -> OptionalString => RegexFind;
+    Regex.find_all(pattern: String, text: String) -> Strings => RegexFindAll;
+    Regex.find_all(pattern: Public(Regex), text: String) -> Strings => RegexFindAll;
+    Regex.replace(pattern: String, text: String, replacement: String) -> String => RegexReplace;
+    Regex.replace(pattern: Public(Regex), text: String, replacement: String) -> String => RegexReplace;
+    Regex.split(pattern: String, text: String) -> Strings => RegexSplit;
+    Regex.split(pattern: Public(Regex), text: String) -> Strings => RegexSplit;
     Json.parse(text: String) -> Public(Json) => JsonParse;
     Json.stringify(value: Public(Json)) -> String => JsonStringify;
     Json.null() -> Public(Json) => JsonNull;

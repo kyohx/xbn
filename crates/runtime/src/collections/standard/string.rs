@@ -16,16 +16,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             if separator.is_empty() {
                 return Err(VALUE_ERROR);
             }
-            let values: Vec<_> = input
-                .split(&*separator)
-                .map(|part| managed(Object::Text(part.into())))
-                .collect();
-            let len = values.len();
-            Array::from_elements(
-                values,
-                vec![len],
-                StorageKind::Reference.element().as_leaf(),
-            )
+            text_array(input.split(&*separator))
         }
         Operation::TextTrim => text(input.trim()),
         Operation::TextReplace => {
@@ -72,7 +63,7 @@ fn join(parts: &[Value], separator: &str) -> Result<String, i32> {
 }
 
 // Joins and replacements may repeat a large argument many times.
-fn append(result: &mut String, first: &str, second: &str) -> Result<(), i32> {
+pub(super) fn append(result: &mut String, first: &str, second: &str) -> Result<(), i32> {
     let additional = first.len().checked_add(second.len()).ok_or(SIZE_OVERFLOW)?;
     result.try_reserve(additional).map_err(|_| SIZE_OVERFLOW)?;
     result.push_str(first);

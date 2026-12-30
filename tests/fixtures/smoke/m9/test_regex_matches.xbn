@@ -1,0 +1,72 @@
+' 同じ期待値を文字列パターンとコンパイル済みパターンで検証する。
+import gc
+import regex
+import test
+
+func equal_parts(actual: str[], expected: str[])
+    test.assert_equal(len(actual), len(expected))
+    for i = 0 to len(expected) - 1
+        test.assert_equal(actual[i], expected[i])
+    next
+endfunc
+
+func check_case(pattern: str, source: str, matches: str[], parts: str[], replaced: str)
+    let compiled = regex.compile(pattern)
+    equal_parts(regex.find_all(pattern, source), matches)
+    equal_parts(regex.find_all(compiled, source), matches)
+    equal_parts(regex.split(pattern, source), parts)
+    equal_parts(regex.split(compiled, source), parts)
+    test.assert_equal(regex.replace(pattern, source, replacement="!"), replaced)
+    test.assert_equal(regex.replace(pattern=compiled, text=source, replacement="!"), replaced)
+endfunc
+
+func test_order_and_split()
+    let none: str[] = []
+    check_case("abc", "", none, [""], "")
+    check_case("z", "猫", none, ["猫"], "猫")
+    check_case("猫|猫猫", "猫猫犬猫", ["猫", "猫", "猫"], ["", "", "犬", ""], "!!犬!")
+    check_case("[0-9]+", "a12b34", ["12", "34"], ["a", "b", ""], "a!b!")
+    check_case("aa", "aaa", ["aa"], ["", "a"], "!a")
+endfunc
+
+func test_zero_width_unicode()
+    check_case("", "", [""], ["", ""], "!")
+    check_case("", "猫😀", ["", "", ""], ["", "猫", "😀", ""], "!猫!😀!")
+    check_case("^|$", "ab", ["", ""], ["", "ab", ""], "!ab!")
+    check_case("a*", "ab", ["a", ""], ["", "b", ""], "!b!")
+    check_case("a*|b", "b", ["", ""], ["", "b", ""], "!b!")
+    check_case("a|b*", "abc", ["a", "b", ""], ["", "", "c", ""], "!!c!")
+endfunc
+
+func test_literal_and_aliases()
+    let pattern = regex.compile("(a)")
+    let saved = pattern
+    let parts = regex.find_all(saved, "aa")
+    let fresh = regex.find_all(pattern, "aa")
+    parts[0] = "changed"
+    gc.collect()
+    equal_parts(fresh, ["a", "a"])
+    let source = "aba"
+    let marker = """$1\"""
+    test.assert_equal(regex.replace(pattern, source, marker), marker + "b" + marker)
+    test.assert_equal(regex.replace(saved, source, ""), "b")
+    test.assert_equal(regex.replace(source, source, source), source)
+endfunc
+
+func test_invalid_patterns()
+    try
+        regex.find_all("[", "")
+        test.assert(false, "find_all")
+    catch err: ValueError
+    endtry
+    try
+        regex.replace("[", "", "")
+        test.assert(false, "replace")
+    catch err: ValueError
+    endtry
+    try
+        regex.split("[", "")
+        test.assert(false, "split")
+    catch err: ValueError
+    endtry
+endfunc

@@ -4423,6 +4423,123 @@ endfunc
 0
 ```
 
+### `regex.find_all`
+
+**関数名**　`find_all`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.find_all(pattern: str, text: str) -> str[]
+regex.find_all(pattern: regex.Regex, text: str) -> str[]
+```
+
+**引数**
+
+- `pattern` — 文字列または `regex.compile` の戻り値。
+- `text` — 検索対象の文字列。
+
+**戻り値**　一致した文字列の配列。一致がなければ空配列。
+
+**機能説明**　最初の一致を選ぶ順序は `find` と同じ。重ならない一致を順に返す。 不正なパターンでは `ValueError` が発生する。長さゼロの一致は[標準ライブラリ仕様の検索規則](XBN-STANDARD-LIBRARY.md#26-regex--正規表現)に従う。
+
+**サンプルコード**
+
+```basic
+import regex
+import string
+
+func main()
+    print(string.join(regex.find_all("#[0-9]+", "受付 #123、発送 #456"), ", "))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+#123, #456
+```
+
+### `regex.replace`
+
+**関数名**　`replace`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.replace(pattern: str, text: str, replacement: str) -> str
+regex.replace(pattern: regex.Regex, text: str, replacement: str) -> str
+```
+
+**引数**
+
+- `pattern` — 文字列または `regex.compile` の戻り値。
+- `text` — 検索対象の文字列。
+- `replacement` — 各一致の代わりに挿入する文字列。
+
+**戻り値**　すべての一致を置き換えた文字列。一致がなければ元の文字列。
+
+**機能説明**　置換文字列の `$1` やバックスラッシュに特別な意味はない。 不正なパターンでは `ValueError` が発生する。長さゼロの一致は[標準ライブラリ仕様の検索規則](XBN-STANDARD-LIBRARY.md#26-regex--正規表現)に従う。
+
+**サンプルコード**
+
+```basic
+import regex
+
+func main()
+    print(regex.replace("[0-9]+", "受付 #123、発送 #456", "***"))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+受付 #***、発送 #***
+```
+
+### `regex.split`
+
+**関数名**　`split`
+
+**モジュール名**　`regex`
+
+**関数の書式**
+
+```text
+regex.split(pattern: str, text: str) -> str[]
+regex.split(pattern: regex.Regex, text: str) -> str[]
+```
+
+**引数**
+
+- `pattern` — 文字列または `regex.compile` の戻り値。
+- `text` — 検索対象の文字列。
+
+**戻り値**　一致部分で区切った文字列の配列。一致がなければ元の文字列だけを返す。
+
+**機能説明**　先頭・末尾の区切りや連続した区切りで生じた空要素も残す。 不正なパターンでは `ValueError` が発生する。長さゼロの一致は[標準ライブラリ仕様の検索規則](XBN-STANDARD-LIBRARY.md#26-regex--正規表現)に従う。
+
+**サンプルコード**
+
+```basic
+import regex
+import string
+
+func main()
+    print(string.join(regex.split("[,;]", "赤,青;緑"), " / "))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+赤 / 青 / 緑
+```
+
 ## `system`
 
 ### `system.os`

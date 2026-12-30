@@ -1,0 +1,11 @@
+' 注文メモから番号を取り出し、共有用の表示では番号を伏せる。
+import regex
+import string
+
+' 同じパターンを検索と置換に使う。
+func main()
+    let memo = "受付 #123、発送 #456"
+    let number = regex.compile("#[0-9]+")
+    print(string.join(regex.find_all(number, memo), ", "))
+    print(regex.replace(number, memo, "#非表示"))
+endfunc
