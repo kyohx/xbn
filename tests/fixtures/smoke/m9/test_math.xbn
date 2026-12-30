@@ -108,3 +108,17 @@ func test_float_ranges()
     catch e: ValueError
     endtry
 endfunc
+
+func mark(order: int[], x: int) -> int
+    order[0] = order[0] * 10 + x
+    return x
+endfunc
+
+func test_nested_range_evaluation()
+    let order = [0]
+    let result = math.clamp(math.max(mark(order, 1), mark(order, 2)), min=mark(order, 3), max=mark(order, 4))
+    test.assert_equal(result, 3)
+    test.assert_equal(order[0], 1234)
+    let nested: int = math.clamp(math.max(math.min(math.clamp(math.max(math.min(math.clamp(math.max(math.min(math.clamp(math.max(math.min(math.clamp(math.max(math.min(math.clamp(math.max(math.min(2, 9), 2), 0, 5), 9), 2), 0, 5), 9), 2), 0, 5), 9), 2), 0, 5), 9), 2), 0, 5), 9), 2), 0, 5)
+    test.assert_equal(nested, 2)
+endfunc

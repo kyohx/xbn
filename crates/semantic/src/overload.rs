@@ -25,21 +25,22 @@ impl Analyzer<'_, '_> {
         args: &[Expr],
         parameters: impl IntoIterator<Item = Type>,
     ) -> Result<Arguments, Diagnostic> {
-        self.check_overload_arguments(args, parameters, &mut [])
+        self.check_overload_arguments(args, parameters, &mut [], member_call_argument)
     }
 
     pub(super) fn check_overload_arguments(
         &self,
         args: &[Expr],
         parameters: impl IntoIterator<Item = Type>,
-        member_calls: &mut [Option<Result<HirExpr, Diagnostic>>],
+        cache: &mut [Option<Result<HirExpr, Diagnostic>>],
+        independent: impl Fn(&Expr) -> bool,
     ) -> Result<Arguments, Diagnostic> {
         let mut values = Vec::with_capacity(args.len());
         let mut converted = Vec::with_capacity(args.len());
         for (index, (arg, ty)) in args.iter().zip(parameters).enumerate() {
             generics::validate(&ty, arg.span)?;
-            let mut value = if let Some(slot) = member_calls.get_mut(index)
-                && member_call_argument(arg)
+            let mut value = if let Some(slot) = cache.get_mut(index)
+                && independent(arg)
             {
                 slot.get_or_insert_with(|| self.expression(arg, false, None))
                     .clone()?
