@@ -104,6 +104,93 @@ fn explicit_argument_names_check_the_resolved_declaration() {
 }
 
 #[test]
+fn math_range_overloads_preserve_int_and_promote_mixed_numbers() {
+    let check_line = |line: &str| check(&format!("import math\nfunc main()\n{line}\nendfunc"));
+    for line in [
+        "let a: int = math.min(1, 2)",
+        "let a: int = math.max(1, 2)",
+        "let a: int = math.clamp(0, 1, 2)",
+        "let a: float = math.clamp(0, min=1.5, max=2)",
+    ] {
+        check_line(line).unwrap_or_else(|e| panic!("{line}: {e:?}"));
+    }
+    for line in [
+        "let a: int = math.log(1)",
+        "let a: int = math.min(1, 2.0)",
+        "let a: int = math.max(1.0, 2)",
+        "let a: int = math.clamp(0, 1, 2.0)",
+        "print(math.max(true, false))",
+        "print(math.clamp(1, 2))",
+        "print(math.pow(2, true))",
+        "print(math.atan2(x=1, y=0))",
+    ] {
+        assert!(check_line(line).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn math_range_calls_check_nested_computations_once() {
+    // Count semantic visits rather than relying on machine-dependent timings.
+    // Check the same computation with nested calls, arithmetic, and a user call.
+    let depth = 7;
+    for wrapper in ["{}", "+({})", "({} + 0)", "identity({})", "int({})"] {
+        let mut value = "7".to_owned();
+        for n in 0..depth {
+            let arg = wrapper.replace("{}", &value);
+            value = match n % 3 {
+                0 => format!("math.min({arg}, 8)"),
+                1 => format!("math.max({arg}, 2)"),
+                _ => format!("math.clamp({arg}, min=0, max=10)"),
+            };
+        }
+        let src = format!(
+            "import math\nfunc identity(x: int) -> int\nreturn x\nendfunc\nfunc main()\nlet value: int = {value}\nendfunc"
+        );
+        standard::STANDARD_CALL_COUNT.with(|count| count.set(0));
+        check(&src).unwrap_or_else(|error| panic!("{wrapper}: {error:?}"));
+        let visits = standard::STANDARD_CALL_COUNT.with(|count| count.get());
+        assert_eq!(visits, depth, "{wrapper}: repeated nested type checks");
+    }
+}
+
+#[test]
+fn math_range_overloads_preserve_context_and_diagnostics() {
+    let source = |line: &str| {
+        format!(
+            "import math\nfunc f(x: int) -> int\nreturn x\nendfunc\nfunc main()\n{line}\nendfunc"
+        )
+    };
+    check(&source("let x: float = math.clamp(math.min(1, 2.5), 1, 3)")).unwrap();
+    check(&source(
+        "let x: int? = 1\nif x != null then\nprint(math.min(x, 2))\nendif",
+    ))
+    .unwrap();
+    for e in [
+        "math.min(byte(1), byte(2))",
+        "math.max(byte(1), byte(2))",
+        "math.clamp(byte(1), byte(0), byte(2))",
+    ] {
+        assert!(
+            check(&source(&format!("print({e})")))
+                .unwrap_err()
+                .message
+                .contains("曖昧")
+        );
+    }
+    let src = source("print(math.max(math.min(wrong=1, b=2), 3))");
+    let error = check(&src).unwrap_err();
+    assert_eq!(&src[error.span.start..error.span.end], "wrong");
+    // Function values use the expected type even in their diagnostics.
+    let error = check(&source("print(math.min(f, 2))")).unwrap_err();
+    let hint = error.hint.unwrap();
+    assert!(
+        hint.contains("必要な型は `int`") && hint.contains("必要な型は `float`"),
+        "{hint}"
+    );
+    assert!(check(&source("print(math.max([], 2))")).is_err());
+}
+
+#[test]
 fn named_calls_cover_standard_special_generic_and_struct_signatures() {
     let source = r#"import json
 import string

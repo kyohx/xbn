@@ -54,7 +54,33 @@ pub(super) fn fixed_builtin_result(name: &str, arity: usize) -> Option<Type> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static STANDARD_CALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Analyzer<'_, '_> {
+    // Only expressions whose checker ignores the enclosing parameter type can
+    // be shared. In particular, keep names and collection literals contextual.
+    fn independent_math_argument(&self, arg: &Expr) -> bool {
+        match &arg.kind {
+            ExprKind::Unary(..) | ExprKind::Binary(..) | ExprKind::Index { .. } => true,
+            ExprKind::Call { target, args } => {
+                overload::member_call_argument(arg)
+                    || self.call_target(target).is_ok_and(|head| {
+                        let CallTarget::Named(named) = head else {
+                            return true;
+                        };
+                        !matches!(
+                            named.dispatch(self, Check::Concrete),
+                            Dispatch::BuiltinFallback
+                        ) || fixed_builtin_result(&named.name.text, args.values.len()).is_some()
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn standard_call(
         &self,
         module: Module,
@@ -62,6 +88,8 @@ impl Analyzer<'_, '_> {
         actual: &CallArguments,
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
+        #[cfg(test)]
+        STANDARD_CALL_COUNT.with(|count| count.set(count.get() + 1));
         let args = actual.values.as_slice();
         let mut entries = module.functions(&name.text).peekable();
         if entries.peek().is_none() {
@@ -124,15 +152,31 @@ impl Analyzer<'_, '_> {
                 span,
             ));
         }
+        // The range overloads differ only in their numeric parameter types.
+        // Keep unpromoted values here, then rank/promote each candidate as usual.
+        let mut cache = if matches!(
+            first.operation,
+            Operation::MathMinInt | Operation::MathMaxInt | Operation::MathClampInt
+        ) && eligible.peek().is_some()
+            && args.iter().any(|arg| self.independent_math_argument(arg))
+        {
+            vec![None; args.len()]
+        } else {
+            Vec::new()
+        };
         let resolved = overload::resolve(
             std::iter::once(first).chain(eligible),
             |entry| {
                 let parameters = entry.parameters.iter().copied().map(language_type);
                 Ok(overload::Match {
                     candidate: entry,
-                    arguments: self.check_arguments(args, parameters).map_err(|error| {
-                        error.in_context(format!("関数 `{}.{}`", module.name(), name.text))
-                    })?,
+                    arguments: self
+                        .check_overload_arguments(args, parameters, &mut cache, |arg| {
+                            self.independent_math_argument(arg)
+                        })
+                        .map_err(|error| {
+                            error.in_context(format!("関数 `{}.{}`", module.name(), name.text))
+                        })?,
                     arity: entry.parameters.len(),
                 })
             },

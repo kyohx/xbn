@@ -1,0 +1,12 @@
+' 明るさは、足し引きした後も 0〜100 パーセントに収める。
+import math
+
+' 調整後の明るさを上下限に収める。
+func adjust_brightness(current: int, change: int) -> int
+    return math.clamp(current + change, min=0, max=100)
+endfunc
+
+' 弱める場合と強める場合の結果を表示する。
+func main()
+    print(adjust_brightness(20, -30), adjust_brightness(90, 5), adjust_brightness(90, 20))
+endfunc

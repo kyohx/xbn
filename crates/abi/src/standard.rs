@@ -358,6 +358,17 @@ functions! {
     Math.sin(x: Float) -> Float => MathSin;
     Math.cos(x: Float) -> Float => MathCos;
     Math.tan(x: Float) -> Float => MathTan;
+    Math.log(x: Float) -> Float => MathLog;
+    Math.log10(x: Float) -> Float => MathLog10;
+    Math.exp(x: Float) -> Float => MathExp;
+    Math.pow(x: Float, y: Float) -> Float => MathPow;
+    Math.atan2(y: Float, x: Float) -> Float => MathAtan2;
+    Math.min(a: Int, b: Int) -> Int => MathMinInt;
+    Math.min(a: Float, b: Float) -> Float => MathMinFloat;
+    Math.max(a: Int, b: Int) -> Int => MathMaxInt;
+    Math.max(a: Float, b: Float) -> Float => MathMaxFloat;
+    Math.clamp(x: Int, min: Int, max: Int) -> Int => MathClampInt;
+    Math.clamp(x: Float, min: Float, max: Float) -> Float => MathClampFloat;
     Random.seed(seed: Int) -> Void => RandomSeed;
     Random.int(min: Int, max: Int) -> Int => RandomInt;
     Random.float() -> Float => RandomFloat;

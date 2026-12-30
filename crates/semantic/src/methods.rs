@@ -208,6 +208,7 @@ impl<'w, 's> Analyzer<'w, 's> {
                                 .iter()
                                 .map(|p| generics::substitute(&p.ty, type_args)),
                             &mut member_calls,
+                            overload::member_call_argument,
                         )
                         .map_err(|e| e.in_context(format!("メソッド `{}`", name.text)))?,
                 })

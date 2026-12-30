@@ -73,6 +73,60 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
     }
 }
 
+// Keep the extended math entry point separate from numeric operators. Scalar programs
+// need not dispatch through this match or link the extra transcendental functions.
+pub(super) fn math(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    use Operation::*;
+    let w = |i| args.word(i);
+    let f = |i| f64::from_bits(w(i) as u64);
+    let value = match op {
+        MathLog => f(0).ln(),
+        MathLog10 => f(0).log10(),
+        MathExp => f(0).exp(),
+        MathPow => f(0).powf(f(1)),
+        MathAtan2 => f(0).atan2(f(1)),
+        MathMinInt => return Ok(w(0).min(w(1))),
+        MathMaxInt => return Ok(w(0).max(w(1))),
+        MathClampInt => {
+            let (x, lo, hi) = (w(0), w(1), w(2));
+            if lo > hi {
+                return Err(VALUE_ERROR);
+            }
+            return Ok(x.clamp(lo, hi));
+        }
+        MathMinFloat | MathMaxFloat => {
+            let (a, b) = (f(0), f(1));
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                // Unlike ordinary comparisons, total_cmp orders -0.0 before +0.0.
+                match (a.total_cmp(&b), op) {
+                    (std::cmp::Ordering::Less, MathMinFloat)
+                    | (std::cmp::Ordering::Greater, MathMaxFloat) => a,
+                    _ => b,
+                }
+            }
+        }
+        MathClampFloat => {
+            let (x, lo, hi) = (f(0), f(1), f(2));
+            if lo > hi {
+                return Err(VALUE_ERROR);
+            }
+            if lo.is_nan() || hi.is_nan() {
+                f64::NAN
+            } else if x < lo {
+                lo
+            } else if x > hi {
+                hi
+            } else {
+                x
+            }
+        }
+        _ => return Err(VALUE_ERROR),
+    };
+    Ok(value.to_bits() as Word)
+}
+
 thread_local! {
     static RANDOM_STATE: std::cell::Cell<u64> = std::cell::Cell::new(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)

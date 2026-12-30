@@ -1824,6 +1824,303 @@ endfunc
 0.0
 ```
 
+### `math.log`
+
+**関数名**　`log`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.log(x: float) -> float
+```
+
+**引数**
+
+- `x` — 対数を求める数。
+
+**戻り値**　自然対数。
+
+**機能説明**　自然対数の底は e である。ゼロには負の無限大、負の数には `NaN` を返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.log(1))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0.0
+```
+
+### `math.log10`
+
+**関数名**　`log10`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.log10(x: float) -> float
+```
+
+**引数**
+
+- `x` — 対数を求める数。
+
+**戻り値**　10 を底とする対数。
+
+**機能説明**　ゼロには負の無限大、負の数には `NaN` を返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.log10(100.0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2.0
+```
+
+### `math.exp`
+
+**関数名**　`exp`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.exp(x: float) -> float
+```
+
+**引数**
+
+- `x` — 指数。
+
+**戻り値**　自然対数の底 e の `x` 乗。
+
+**機能説明**　結果が浮動小数点の上限を超えると正の無限大になる。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.exp(0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+1.0
+```
+
+### `math.pow`
+
+**関数名**　`pow`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.pow(x: float, y: float) -> float
+```
+
+**引数**
+
+- `x` — 底。
+- `y` — 指数。
+
+**戻り値**　`x` の `y` 乗。
+
+**機能説明**　指数が負の数や小数でも計算できる。有限な負の底と有限の非整数の指数には `NaN` を返す。ゼロ乗は `1.0` になる。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.pow(2, -3))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+0.125
+```
+
+### `math.atan2`
+
+**関数名**　`atan2`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.atan2(y: float, x: float) -> float
+```
+
+**引数**
+
+- `y` — 縦方向の成分。
+- `x` — 横方向の成分。
+
+**戻り値**　正の x 軸から点 (x, y) までの角度（ラジアン）。
+
+**機能説明**　両成分の符号から象限を区別し、−π から π までの角度を返す。引数は y、x の順に指定する。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.atan2(1, 0) > 0)
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+true
+```
+
+### `math.min`
+
+**関数名**　`min`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.min(a: int, b: int) -> int
+math.min(a: float, b: float) -> float
+```
+
+**引数**
+
+- `a` — 比較する値。
+- `b` — もう一方の値。
+
+**戻り値**　引数のうち小さい方。
+
+**機能説明**　`int` 引数だけなら整数の精度を保つ。すべて `byte` の場合は、1つを `int` か `float` に明示変換する。`float` 引数があれば浮動小数点で比較する。`NaN` を含む場合は `NaN`、異符号のゼロでは `-0.0` を返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.min(3, -2))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+-2
+```
+
+### `math.max`
+
+**関数名**　`max`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.max(a: int, b: int) -> int
+math.max(a: float, b: float) -> float
+```
+
+**引数**
+
+- `a` — 比較する値。
+- `b` — もう一方の値。
+
+**戻り値**　引数のうち大きい方。
+
+**機能説明**　`int` 引数だけなら整数の精度を保つ。すべて `byte` の場合は、1つを `int` か `float` に明示変換する。`float` 引数があれば浮動小数点で比較する。`NaN` を含む場合は `NaN`、異符号のゼロでは `+0.0` を返す。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.max(-1.5, 2.0))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+2.0
+```
+
+### `math.clamp`
+
+**関数名**　`clamp`
+
+**モジュール名**　`math`
+
+**関数の書式**
+
+```text
+math.clamp(x: int, min: int, max: int) -> int
+math.clamp(x: float, min: float, max: float) -> float
+```
+
+**引数**
+
+- `x` — 範囲に収める値。
+- `min` — 下限。
+- `max` — 上限。
+
+**戻り値**　下限未満なら下限、上限を超えたら上限。それ以外は元の値。
+
+**機能説明**　`int` 引数だけなら整数の精度を保つ。すべて `byte` の場合は、1つを `int` か `float` に明示変換する。`float` 引数があれば浮動小数点で比較する。下限が上限を超える場合は `ValueError` を送出する。それ以外で引数に `NaN` があれば `NaN` を返す。範囲内のゼロの符号は変えない。
+
+**サンプルコード**
+
+```basic
+import math
+
+func main()
+    print(math.clamp(110, min=0, max=100))
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+100
+```
+
 ### `math.abs`
 
 **関数名**　`abs`

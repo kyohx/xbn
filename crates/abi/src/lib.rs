@@ -220,6 +220,17 @@ operations! {
     ArrayContainsText,
     ArrayContainsOptional,
     ArrayContainsOptionalFloat,
+    MathLog,
+    MathLog10,
+    MathExp,
+    MathPow,
+    MathAtan2,
+    MathMinInt,
+    MathMinFloat,
+    MathMaxInt,
+    MathMaxFloat,
+    MathClampInt,
+    MathClampFloat,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -334,6 +345,8 @@ impl Operation {
             IntToFloat | Numeric | FloatNegate | BitNot | IntCast | FloatCast | BoolCast
             | StrCast | MathFloor | MathCeil | MathRound | MathAbsInt | MathAbsFloat | MathSqrt
             | MathSin | MathCos | MathTan => "xb_numeric_op",
+            MathLog | MathLog10 | MathExp | MathPow | MathAtan2 | MathMinInt | MathMinFloat
+            | MathMaxInt | MathMaxFloat | MathClampInt | MathClampFloat => "xb_math_op",
             RandomSeed | RandomInt | RandomFloat => "xb_random_op",
             TextSplit | TextJoin | TextTrim | TextReplace | TextFind | TextStartsWith
             | TextEndsWith | TextUpper | TextLower => "xb_string_op",
