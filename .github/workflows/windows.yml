@@ -185,19 +185,22 @@ jobs:
           STANDALONE_MATCH: ${{ steps.standalone-cache.outputs.cache-matched-key }}
         run: python scripts/ci-cache.py prepare-save
       - name: Save Rust dependencies and sccache
-        if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true' && steps.admission.outputs.rust == 'true'
+        if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true' && steps.admission.outputs.rust != ''
+        id: save-rust
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: *rust_paths
           key: ${{ steps.cache-identity.outputs.rust-key }}
       - name: Save smoke release build
-        if: success() && env.CACHE_WRITE == 'true' && steps.smoke-cache.outputs.cache-hit != 'true' && steps.admission.outputs.smoke == 'true'
+        if: success() && env.CACHE_WRITE == 'true' && steps.smoke-cache.outputs.cache-hit != 'true' && steps.admission.outputs.smoke != ''
+        id: save-smoke
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: *smoke_paths
           key: ${{ steps.cache-identity.outputs.smoke-key }}
       - name: Save standalone release builds
-        if: success() && env.CACHE_WRITE == 'true' && env.STANDALONE_CACHE_ENABLED == 'true' && steps.standalone-cache.outputs.cache-hit != 'true' && steps.admission.outputs.standalone == 'true'
+        if: success() && env.CACHE_WRITE == 'true' && env.STANDALONE_CACHE_ENABLED == 'true' && steps.standalone-cache.outputs.cache-hit != 'true' && steps.admission.outputs.standalone != ''
+        id: save-standalone
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: *standalone_paths
@@ -207,6 +210,9 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          RUST_SAVE_BASE: ${{ steps.save-rust.outcome == 'success' && steps.admission.outputs.rust || '' }}
+          SMOKE_SAVE_BASE: ${{ steps.save-smoke.outcome == 'success' && steps.admission.outputs.smoke || '' }}
+          STANDALONE_SAVE_BASE: ${{ steps.save-standalone.outcome == 'success' && steps.admission.outputs.standalone || '' }}
           RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
           SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
           STANDALONE_KEY: ${{ steps.cache-identity.outputs.standalone-key }}

@@ -19,24 +19,27 @@ import urllib.parse
 import urllib.request
 
 
-MANAGED = re.compile(
-    r"^(?:linux-v[23]-(arm64|amd64)-sccache-0\.20\.0-"
-    r"|linux-(arm64|amd64)-sccache-0\.20\.0-"
-    r"|linux-smoke-v[12]-(arm64|amd64)-release-track-allocations-)"
+# Accept only complete keys produced by this CI, including its old Linux schemas.
+CURRENT = r"[0-9a-f]{24}-[0-9a-f]{40}"
+OLD_HASHES = r"[0-9a-f]{64}-[0-9a-f]{64}"
+LINUX_SCHEMAS = (
+    ("rust", rf"linux-v3-(arm64|amd64)-sccache-0\.20\.0-{CURRENT}"),
+    ("rust", rf"linux-v2-(arm64|amd64)-sccache-0\.20\.0-{OLD_HASHES}-[0-9a-f]{{40}}"),
+    ("rust", rf"linux-(arm64|amd64)-sccache-0\.20\.0-{OLD_HASHES}"),
+    ("smoke", rf"linux-smoke-v2-(arm64|amd64)-release-track-allocations-{CURRENT}"),
+    ("smoke", rf"linux-smoke-v1-(arm64|amd64)-release-track-allocations-{OLD_HASHES}-[0-9a-f]{{40}}"),
 )
 
 
 def family(key):
-    match = re.match(r"^(linux|macos|windows)-standalone-v1-(arm64|amd64|x86_64)-", key)
-    if match:
+    for kind, schema in LINUX_SCHEMAS:
+        if match := re.fullmatch(schema, key):
+            return ("linux", match[1], kind)
+    match = re.fullmatch(rf"(linux|macos|windows)-standalone-v1-(arm64|amd64|x86_64)-{CURRENT}", key)
+    if match and (match[1], match[2]) in BUDGET:
         return (match[1], match[2], "standalone")
-    match = MANAGED.match(key)
-    if match:
-        return ("linux", next(v for v in match.groups() if v),
-                "smoke" if match[3] else "rust")
-    match = re.match(
-        r"^(macos|windows)-(rust|smoke)-v1-(arm64|x86_64)-", key)
-    if match and (match[1] != "windows" or match[3] == "x86_64"):
+    match = re.fullmatch(rf"(macos|windows)-(rust|smoke)-v1-(arm64|x86_64)-release-track-allocations-{CURRENT}", key)
+    if match and (match[1], match[3]) in BUDGET:
         return (match[1], match[3], match[2])
     return None
 
@@ -140,15 +143,14 @@ class GitHub:
             prefix = {} if repository_wide else {"key": f"{self.system}-"}
             data = self.request("actions/caches", **prefix, per_page=100,
                                 page=page, sort="created_at", direction="desc")
-            if repository_wide:
-                if count is not None and data["total_count"] != count:
-                    raise ValueError("cache inventory changed during pagination")
-                count = data["total_count"]
+            if count is not None and data["total_count"] != count:
+                raise ValueError("cache inventory changed during pagination")
+            count = data["total_count"]
             for entry in data["actions_caches"]:
                 entries[entry["id"]] = entry
             if len(data["actions_caches"]) < 100:
-                if repository_wide and len(entries) != count:
-                    raise ValueError("incomplete repository cache inventory")
+                if len(entries) != count:
+                    raise ValueError("incomplete cache inventory")
                 return list(entries.values())
             page += 1
 
@@ -237,7 +239,7 @@ def admission(api, ref, keys, sizes, matched, observe=print):
         kind = family(e["key"])[2]
         newest[e["ref"], kind] = e["id"]
         if e["key"].startswith(keys[kind].rsplit("-", 1)[0] + "-"):
-            newest[e["ref"], kind, "compatible"] = e["id"]
+            newest[e["ref"], kind, "compatible", e["version"]] = e["id"]
         if e["key"] == matched.get(kind) or e["key"] == keys[kind]:
             keep.add(e["id"])
     keep.update(newest.values())
@@ -265,7 +267,7 @@ def admission(api, ref, keys, sizes, matched, observe=print):
                 continue
             victims.append((rank, e.get("last_accessed_at", e["created_at"]), e["id"], e))
         victims.sort(key=lambda item: item[:3])
-    admitted = []
+    admitted = {}
     for k in queue:
         if sizes[k] > free + sum(v[-1]["size_in_bytes"] for v in victims):
             continue
@@ -280,9 +282,10 @@ def admission(api, ref, keys, sizes, matched, observe=print):
             observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache')[rank]})")
             free += entry["size_in_bytes"]
         free -= sizes[k]
-        admitted.append(k)
+        admitted[k] = {"key": keys[k], "matched": matched.get(k, ""),
+                       "old_ids": [e["id"] for e in active if e["ref"] == ref and e["key"] == keys[k]]}
     observe(f"Cache admission: target={target} repository_bytes={sum(e['size_in_bytes'] for e in entries)} "
-            f"reserved_upload_bytes={sizes} admitted={admitted} remaining_bytes={free}")
+            f"reserved_upload_bytes={sizes} admitted={list(admitted)} remaining_bytes={free}")
     return admitted
 
 
@@ -293,7 +296,7 @@ def prepare_save(api):
     sizes = {k: upload_bytes(os.environ[k.upper() + "_PATHS"])
              for k in keys if matched[k] != keys[k]}
     if not sizes:
-        return []
+        return {}
     return admission(api, os.environ["GITHUB_REF"], keys, sizes, matched)
 
 
@@ -302,7 +305,7 @@ def totals(entries):
             "entries": entries}
 
 
-def prune_candidates(entries, ref, protected, closed_refs, keep=2):
+def prune_candidates(entries, ref, save_bases, closed_refs, keep=2):
     if keep < 2:
         raise ValueError("retain the current snapshot and at least one fallback")
     groups = defaultdict(list)
@@ -315,19 +318,25 @@ def prune_candidates(entries, ref, protected, closed_refs, keep=2):
             deletions[entry["id"]] = "closed pull request"
         elif entry["ref"] == ref:
             groups[kind].append(entry)
-    for candidates in groups.values():
-        current = [e for e in candidates if e["key"] in protected]
-        # A failed/racing upload must never cause existing fallbacks to be removed.
-        if not current:
+    for base in save_bases:
+        key = base["key"]
+        candidates = groups.get(family(key), ())
+        new = [e for e in candidates if e["key"] == key and e["id"] not in base["old_ids"]]
+        # The save action can warn and still succeed. Require one newly visible
+        # ID, and never use an archive of a different server-side version as proof.
+        if len(new) != 1 or not new[0].get("version"):
             continue
-        others = sorted((e for e in candidates if e not in current),
+        current = new[0]
+        others = sorted((e for e in candidates if e["id"] != current["id"]
+                         and e.get("version") == current["version"]),
                         key=lambda e: (e["created_at"], e["id"]), reverse=True)
-        for entry in others[max(0, keep - len(current)):]:
-            deletions[entry["id"]] = "generation limit"
+        for entry in others[keep - 1:]:
+            if entry["key"] != base["matched"]:
+                deletions[entry["id"]] = "generation limit"
     return deletions
 
 
-def maintain(api, ref, protected, write, observe=lambda event: None, excluded=()):
+def maintain(api, ref, protected, write, observe=lambda event: None, excluded=(), save_bases=()):
     # Native jobs own only their OS/CPU families. Preserve Linux's existing
     # closed-PR cleanup across both Linux CPUs.
     scope = {family(key) for key in protected} - {None}
@@ -347,7 +356,8 @@ def maintain(api, ref, protected, write, observe=lambda event: None, excluded=()
             if match := re.fullmatch(r"refs/pull/(\d+)/merge", candidate):
                 if api.request(f"pulls/{match[1]}")["state"] == "closed":
                     closed.add(candidate)
-    plan = prune_candidates(before, ref, protected, closed) if write else {}
+    bases = [b for b in save_bases if b["key"] in protected]
+    plan = prune_candidates(before, ref, bases, closed) if write else {}
     deleted = []
     for cache_id, reason in plan.items():
         try:
@@ -483,8 +493,8 @@ def main():
         try:
             admitted = prepare_save(GitHub(os.environ["GITHUB_REPOSITORY"]))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                for k in admitted:
-                    print(f"{k}=true", file=output)
+                for k, base in admitted.items():
+                    print(f"{k}={json.dumps(base)}", file=output)
         except (OSError, IncompleteRead, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             message = ": ".join([*getattr(error, "__notes__", ()), str(error)])
             print(f"::warning::Cache saves skipped: {message}", file=sys.stderr)
@@ -508,7 +518,8 @@ def main():
             result = maintain(GitHub(os.environ["GITHUB_REPOSITORY"], args.os), args.ref,
                               set(args.protected), args.write,
                               lambda event: print(json.dumps(event, indent=2), flush=True),
-                              excluded=args.exclude)
+                              excluded=args.exclude, save_bases=[json.loads(value) for k in KINDS
+                                  if (value := os.environ.get(k.upper() + "_SAVE_BASE"))])
         except (OSError, IncompleteRead, ValueError, KeyError) as error:
             # Cache telemetry/cleanup must not hide a successful or failed test result.
             message = ": ".join([*getattr(error, "__notes__", ()), str(error)])
