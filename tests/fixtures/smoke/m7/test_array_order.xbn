@@ -1,0 +1,122 @@
+' 配列の並べ替えと検索を、型ごとの比較規則と参照共有に照らして検証する。
+import test
+
+enum Shade
+    Red
+    Blue
+endenum
+
+struct Entry
+    id: int
+    tags: str[]
+endstruct
+
+func flip[T](items: T[])
+    reverse(items)
+endfunc
+
+func test_sort_and_reverse()
+    let empty: int[] = []
+    sort(empty)
+    reverse(empty)
+    test.assert(not contains(empty, 1))
+    let one = [-3]
+    sort(one)
+    reverse(one)
+    test.assert_equal(one[0], -3)
+
+    let scores = [5, 7, -4, 5]
+    let shared = scores
+    sort(target=scores)
+    test.assert_equal(shared[0], -4)
+    test.assert_equal(scores[1], 5)
+    test.assert_equal(scores[2], 5)
+    test.assert_equal(scores[3], 7)
+    sort(scores)
+    reverse(target=shared)
+    test.assert_equal(scores[0], 7)
+    test.assert_equal(scores[3], -4)
+
+    let n: byte[] = [255, 0, 127]
+    sort(n)
+    test.assert_equal(n[0], byte(0))
+    test.assert_equal(n[2], byte(255))
+    let words = ["😀", "あ", "a", "À", "", "aa", "a"]
+    sort(words)
+    test.assert_equal(words[0], "")
+    test.assert_equal(words[2], "a")
+    test.assert_equal(words[3], "aa")
+    test.assert_equal(words[4], "À")
+    test.assert_equal(words[5], "あ")
+    test.assert_equal(words[6], "😀")
+
+    let large = array(0, 10000)
+    for i = 0 to len(large) - 1
+        large[i] = len(large) - i
+    next
+    sort(large)
+    for i = 0 to len(large) - 1
+        test.assert_equal(large[i], i + 1)
+    next
+    let tags = ["live"]
+    let rows = [Entry(3, tags), Entry(8, [])]
+    flip(rows)
+    test.assert_equal(rows[0].id, 8)
+    tags[0] = "shared"
+    test.assert_equal(rows[1].tags[0], "shared")
+    let nested = [[1], [2]]
+    flip(nested)
+    test.assert_equal(nested[0][0], 2)
+endfunc
+
+func test_float_sort_and_search()
+    let inf = 1.0 / 0.0
+    let nan = 0.0 / 0.0
+    let bad = [3.0, -1.0, nan, 2.0]
+    let shared = bad
+    try
+        sort(bad)
+        test.assert(false, "NaN は整列できない")
+    catch err: ValueError
+        test.assert_equal(shared[0], 3.0)
+        test.assert_equal(shared[1], -1.0)
+        test.assert(shared[2] != shared[2])
+        test.assert_equal(shared[3], 2.0)
+    endtry
+    try
+        sort([nan])
+        test.assert(false, "1 要素の NaN も拒否")
+    catch err: ValueError
+        test.assert(not contains(shared, nan))
+    endtry
+    let good = [inf, 0.0, -inf, -0.0, 1.5]
+    sort(good)
+    test.assert_equal(good[0], -inf)
+    test.assert_equal(good[3], 1.5)
+    test.assert_equal(good[4], inf)
+    test.assert(contains(good, 0))
+    test.assert(contains([0.0], -0.0))
+    test.assert(contains([9007199254740993], 9007199254740992.0))
+    test.assert(not contains([3, 4], 3.5))
+    test.assert(contains([byte(42)], 42))
+    test.assert(not contains([byte(42)], 298))
+endfunc
+
+func test_membership()
+    test.assert(contains(target=[Shade.Red], value=Shade.Red))
+    test.assert(not contains([Shade.Red], Shade.Blue))
+    test.assert(contains([false, true], true))
+    test.assert(contains(["旅", "音"], "音" + ""))
+    let text: str?[] = ["A", null]
+    let want: str? = "A"
+    test.assert(contains(text, want))
+    test.assert(contains(text, null))
+    let numbers: float?[] = [-0.0, 0.0 / 0.0]
+    test.assert(contains(numbers, 0.0))
+    test.assert(not contains(numbers, null))
+    test.assert(not contains(numbers, 0.0 / 0.0))
+    let grades: dict[str, int] = {"数学": 90}
+    let done: set[int] = {1, 2}
+    test.assert(contains(grades, key="数学"))
+    test.assert(contains(done, value=2))
+endfunc

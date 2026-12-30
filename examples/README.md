@@ -8,6 +8,7 @@
 - [送料込みの合計](nested-fee.xbn)は、関数内関数が呼び出し時の送料を使う例です。`xbn run examples/nested-fee.xbn` は `1200` と表示します。
 - [複数の条件分岐](elseif.xbn)は、点数に応じた評価を選びます。`xbn run examples/elseif.xbn` は `B` と表示します。
 - [反復の継続](continue.xbn)は、条件に合う反復を飛ばします。`xbn run examples/continue.xbn` は `1` と `3` を1行ずつ表示します。
+- [得点の並べ替え](rank-scores.xbn)は、元の記録を残したまま得点を高い順に並べ、満点の有無を調べます。
 - [挿入ソート](insertion-sort.xbn)は、負数や重複を含む整数の配列を昇順に並べ替えます。`xbn run examples/insertion-sort.xbn` で結果を表示します。
 - [エラトステネスのふるい](sieve.xbn)は、倍数を除いて素数を数えます。個数と計算時間をナノ秒で表示します。
 - [フィボナッチ数](fibonacci.xbn)は再帰で計算し、計算時間をナノ秒で表示します。`xbn run examples/fibonacci.xbn -- 10` のように0〜47の整数を指定します。

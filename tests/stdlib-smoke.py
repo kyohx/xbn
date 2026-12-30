@@ -204,6 +204,7 @@ def files_lines(xbn, work):
 
 
 def standard_library(xbn, work, http, tls, wrong_host):
+    run([xbn, "test", FIXTURES / "m7/test_array_order.xbn"], stdout=None)
     files_lines(xbn, work)
     system_exit(xbn)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
