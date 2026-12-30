@@ -96,20 +96,36 @@ fn regex(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
         _ => return Err(VALUE_ERROR),
     };
     let input = args.text(1);
-    Ok(match op {
-        Operation::RegexIsMatch => Word::from(regex.is_match(&input)),
-        Operation::RegexFind => optional(
+    if op == Operation::RegexIsMatch {
+        Ok(Word::from(regex.is_match(&input)))
+    } else if op == Operation::RegexFind {
+        Ok(optional(
             regex
                 .find(&input)
                 .map(|found| managed(Object::Text(found.as_str().into()))),
-        ),
-        Operation::RegexFindAll => text_array(regex.find_iter(&input).map(|m| m.as_str())),
-        Operation::RegexSplit => text_array(regex.split(&input)),
+        ))
+    } else {
+        regex_many(op, regex, &input, args)
+    }
+}
+
+// Iterators and output buffers add large stack slots. Keep their work out of
+// the existing single-match entry's frame and preserve its first branch.
+#[inline(never)]
+fn regex_many(
+    op: Operation,
+    regex: &regex::Regex,
+    input: &str,
+    args: Arguments<'_>,
+) -> Result<Word, i32> {
+    Ok(match op {
+        Operation::RegexFindAll => text_array(regex.find_iter(input).map(|m| m.as_str())),
+        Operation::RegexSplit => text_array(regex.split(input)),
         Operation::RegexReplace => {
             let replacement = args.text(2);
             let mut result = String::new();
             let mut end = 0;
-            for m in regex.find_iter(&input) {
+            for m in regex.find_iter(input) {
                 string::append(&mut result, &input[end..m.start()], &replacement)?;
                 end = m.end();
             }
