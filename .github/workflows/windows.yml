@@ -1,5 +1,4 @@
 name: Windows CI
-run-name: Windows CI
 
 on:
   push:
