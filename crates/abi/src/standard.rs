@@ -384,6 +384,7 @@ functions! {
     System.exit(code: Int, now: Bool) -> Void => SystemExit;
     System.os() -> String => SystemOs;
     System.monotonic_ns() -> Int => SystemMonotonic;
+    System.sleep(seconds: Float) -> Void => SystemSleep;
     System.run(program: String, args: Strings) -> Public(ProcessResult) => SystemRun;
     System.run(program: String, args: Strings, input: Bytes) -> Public(ProcessResult) => SystemRun;
     Env.get(name: String) -> OptionalString => EnvGet;

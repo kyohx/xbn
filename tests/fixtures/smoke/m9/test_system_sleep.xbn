@@ -1,0 +1,33 @@
+' 待ち時間の下限だけを調べる。再開時刻は OS の負荷にも左右される。
+import system
+import test
+
+func test_wait()
+    let start = system.monotonic_ns()
+    system.sleep(seconds=0.015625)
+    test.assert(system.monotonic_ns() - start >= 15625000)
+    let next_start = system.monotonic_ns()
+    system.sleep(1)
+    test.assert(system.monotonic_ns() - next_start >= 1000000000)
+endfunc
+
+func test_zero()
+    system.sleep(0.0)
+    system.sleep(-0.0)
+endfunc
+
+func require_invalid(seconds: float)
+    try
+        system.sleep(seconds)
+        test.assert(false, "不正な秒数を受け付けた")
+    catch err: ValueError
+    endtry
+endfunc
+
+func test_invalid()
+    require_invalid(-0.01)
+    require_invalid(0.0 / 0.0)
+    require_invalid(1.0 / 0.0)
+    require_invalid(-1.0 / 0.0)
+    require_invalid(18446744073709551616.0)
+endfunc

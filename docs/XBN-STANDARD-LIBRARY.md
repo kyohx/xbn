@@ -484,6 +484,8 @@ print(json.stringify(output))
 
 `system.monotonic_ns()` はプログラム起動からの経過時間をナノ秒単位の `int` で返す。OS の時計を変更しても値は逆戻りしない。2回の呼び出しの差で経過時間を計測できる。
 
+`system.sleep(seconds: float) -> void` は、呼び出したスレッドだけを指定した秒数以上休止する。小数秒も指定できる。0 秒なら待たずに戻る。再開時刻は OS の負荷とタイマーの精度に左右される。負数、NaN、無限大、2 の 64 乗以上の秒数には `ValueError` を送出する。
+
 `system.exit(code: int, now: bool = false)` はプログラムを終了する。`code` は `0`〜`255` を指定する。範囲外なら `now` の値にかかわらず `ValueError` を送出する。
 
 `system.exit(12)` は終了要求を伝える。呼び出し元を含め、実行中の `finally` と `with` の後始末を内側から順に実行する。`catch` は終了要求を捕捉しない。`finally` から例外が伝播すると、終了要求を取り消す。

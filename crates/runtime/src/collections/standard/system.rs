@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     env,
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 struct EnvironmentChange {
@@ -29,7 +29,37 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         Operation::SystemMonotonic => START
             .with(|start| Word::try_from(start.elapsed().as_nanos()).map_err(|_| SIZE_OVERFLOW)),
         Operation::SystemRun => run(args),
+        Operation::SystemSleep => {
+            let mut remaining = sleep_duration(f64::from_bits(args.word(0) as u64))?;
+            // OS timers need not represent the full range of Rust's Duration.
+            const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+            while !remaining.is_zero() {
+                let wait = remaining.min(MAX_WAIT);
+                std::thread::sleep(wait);
+                remaining -= wait;
+            }
+            Ok(0)
+        }
         _ => Err(VALUE_ERROR),
+    }
+}
+
+/// Round a positive wait up to a whole nanosecond, never down to zero.
+fn sleep_duration(seconds: f64) -> Result<Duration, i32> {
+    if seconds == 0.0 {
+        return Ok(Duration::ZERO); // Includes -0.0.
+    }
+    let duration = Duration::try_from_secs_f64(seconds).map_err(|_| VALUE_ERROR)?;
+    let fraction = seconds.fract();
+    // The checked conversion rounds to nearest. A rounded-up whole second
+    // already suffices. Otherwise compare the exact fractional nanoseconds
+    // with the rounded count using a single fused multiply-add.
+    if duration.as_secs() == seconds as u64
+        && fraction.mul_add(1e9, -f64::from(duration.subsec_nanos())) > 0.0
+    {
+        Ok(duration + Duration::from_nanos(1))
+    } else {
+        Ok(duration)
     }
 }
 
@@ -159,4 +189,38 @@ fn run(args: Arguments<'_>) -> Result<Word, i32> {
             managed(Object::Bytes(output.stderr)),
         ],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_rounds_up_without_waiting_at_the_boundaries() {
+        let nanos = Duration::from_nanos;
+        assert_eq!(sleep_duration(-0.0), Ok(Duration::ZERO));
+        assert_eq!(sleep_duration(f64::from_bits(1)), Ok(nanos(1)));
+        assert_eq!(sleep_duration(0.5), Ok(nanos(500_000_000)));
+        assert_eq!(
+            sleep_duration(1.0 - f64::EPSILON),
+            Ok(Duration::from_secs(1))
+        );
+        // The float immediately above an exact nanosecond count rounds up.
+        assert_eq!(sleep_duration(0.5_f64.next_up()), Ok(nanos(500_000_001)));
+        let limit = 2.0_f64.powi(64);
+        assert_eq!(
+            sleep_duration(limit.next_down()),
+            Ok(Duration::from_secs(u64::MAX - 2047))
+        );
+        for s in [
+            -f64::from_bits(1),
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            limit,
+            f64::MAX,
+        ] {
+            assert_eq!(sleep_duration(s), Err(VALUE_ERROR));
+        }
+    }
 }

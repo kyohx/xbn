@@ -1,0 +1,11 @@
+' 数字を 1 秒ずつ間隔を空けて表示する。
+import system
+
+' カウントダウンが終わったら開始を知らせる。
+func main()
+    for count = 3 to 1 step -1
+        print(count)
+        system.sleep(seconds=1.0)
+    next
+    print("スタート！")
+endfunc
