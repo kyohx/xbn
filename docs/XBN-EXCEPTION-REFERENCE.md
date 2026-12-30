@@ -192,6 +192,8 @@ ValueError(message: str) -> ValueError
 
 正規表現のパターンが不正なときは、そのパターンを受け取った `regex` の関数がこの例外を送出する。一致がないだけでは例外にならない。
 
+`system.sleep(seconds)` は、秒数が負数、NaN、無限大、または 2 の 64 乗以上のときにこの例外を送出する。
+
 `math.clamp(x, min, max)` は下限が上限を超える場合、この例外を送出する。
 
 `sort` は NaN を含む配列を変更せずに、この例外を送出する。

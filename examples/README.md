@@ -4,6 +4,7 @@
 
 ## 基本文法とアルゴリズム
 
+- [カウントダウン](countdown.xbn)は、3、2、1 の順に表示し、各数字の後で 1 秒待ってから「スタート！」と表示します。
 - [整数の足し算](hello.xbn)は、10と20を足す最小例です。`xbn run examples/hello.xbn` は `30` と表示します。
 - [送料込みの合計](nested-fee.xbn)は、関数内関数が呼び出し時の送料を使う例です。`xbn run examples/nested-fee.xbn` は `1200` と表示します。
 - [複数の条件分岐](elseif.xbn)は、点数に応じた評価を選びます。`xbn run examples/elseif.xbn` は `B` と表示します。

@@ -4618,6 +4618,45 @@ endfunc
 true
 ```
 
+### `system.sleep`
+
+**関数名**　`sleep`
+
+**モジュール名**　`system`
+
+**関数の書式**
+
+```text
+system.sleep(seconds: float) -> void
+```
+
+**引数**
+
+- `seconds` — 待ち時間を秒単位で指定する。小数秒も使える。
+
+**戻り値**　なし。
+
+**機能説明**　呼び出したスレッドだけを指定した秒数以上休止する。0 秒なら待たずに戻る。OS の負荷やタイマーの精度によっては、指定より長く待つ。負数、NaN、無限大、2 の 64 乗以上の秒数では `ValueError` を送出する。
+
+**サンプルコード**
+
+```basic
+import system
+
+func main()
+    print("開始")
+    system.sleep(seconds=0.5)
+    print("終了")
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+開始
+終了
+```
+
 ### `system.exit`
 
 **関数名**　`exit`
