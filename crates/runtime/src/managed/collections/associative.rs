@@ -394,6 +394,45 @@ impl Dict {
     }
 }
 
+// Read-only SDK views use the physical slots and existing dictionary hash
+// index. Keep borrowed Rust keys off the regular XBN lookup path.
+impl Dict {
+    pub(in crate::managed) fn view_entry(&self, index: usize) -> Option<Option<&(Value, Value)>> {
+        self.entries
+            .get(index)
+            .map(|entry| (!matches!(entry.0, Value::Nullable(None))).then_some(entry))
+    }
+
+    pub(in crate::managed) fn view_lookup_word(&self, word: Word) -> Option<&Value> {
+        find(&self.entries, self.index.as_deref(), Key::Word(word)).map(|i| &self.entries[i].1)
+    }
+
+    pub(in crate::managed) fn view_lookup_text(&self, needle: &str) -> Option<&Value> {
+        let matches = |i: usize| {
+            let Value::Ref(handle) = &self.entries[i].0 else {
+                return false;
+            };
+            let Ok(object) = handle.try_borrow() else {
+                return false;
+            };
+            matches!(&*object, Object::Text(s) if s.as_str() == needle)
+        };
+        let pos = if let Some(index) = &self.index {
+            if !self.entries.is_empty() && matches(0) {
+                Some(0)
+            } else {
+                index
+                    .positions
+                    .find(index.hashes.hash_one(needle), |&i| matches(i))
+                    .copied()
+            }
+        } else {
+            (0..self.entries.len()).find(|&i| matches(i))
+        };
+        pos.map(|i| &self.entries[i].1)
+    }
+}
+
 impl Set {
     pub(in crate::managed) fn has_managed_slots(&self) -> bool {
         self.key_storage.is_managed()

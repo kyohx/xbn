@@ -120,7 +120,7 @@ impl Api {
             || self.has_record_return() != self.native_return_abi.is_some()
         {
             return Err(
-                "copy_v1 requires the matching native value and record ABI declarations".into(),
+                "read_only_v1 requires the matching native value and record ABI declarations".into(),
             );
         }
         let records: HashMap<_, _> = self.structs.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -150,7 +150,7 @@ impl Api {
                 _ => false,
             }
         }
-        // A legacy record result has the old ABI even in a copy_v1 library.
+        // A legacy record result has the old ABI even in a read_only_v1 library.
         // Its transitive field graph must consist of plain records only.
         fn plain_record(
             name: &str,

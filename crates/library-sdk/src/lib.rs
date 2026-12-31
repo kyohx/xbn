@@ -31,10 +31,15 @@ impl Error {
 #[doc(hidden)]
 pub mod boundary {
     mod value_copy;
+    mod views;
     use super::Error;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
+    pub use views::{
+        ArrayRef, BytesRef, DictRef, MatrixRef, ViewDecoder, ViewServices, ViewValue, with_views,
+    };
     pub use xb_abi::library::record::Field;
+    pub use xb_abi::library::view::{Info, Slot};
 
     unsafe extern "C" {
         fn xbn_sdk_v1_read_bytes(
@@ -165,3 +170,6 @@ pub mod boundary {
 
 /// Owned rectangular array used by native SDK callbacks.
 pub use boundary::Array;
+
+/// Scoped read-only views for native callbacks.
+pub use boundary::{ArrayRef, BytesRef, DictRef, MatrixRef, ViewValue};

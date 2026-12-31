@@ -6,6 +6,7 @@ use xb_syntax::{Item, Parameter, Program, Type};
 
 pub(super) struct Copies<'a> {
     records: Vec<&'a [Parameter]>,
+    borrowed: HashSet<&'a str>,
     indices: HashMap<&'a str, usize>,
     plain: HashSet<&'a str>,
     enabled: bool,
@@ -78,8 +79,34 @@ impl<'a> Copies<'a> {
             records,
             indices,
             plain,
+            borrowed: HashSet::new(),
             enabled: false,
         };
+        // Records contain a lifetime only if a reachable field holds a
+        // read-only managed collection. Ownership-only plain records do not.
+        fn has_view(t: &Type, borrowed: &HashSet<&str>) -> bool {
+            match t {
+                Type::Bytes | Type::Array(..) | Type::Dict(..) => true,
+                Type::Optional(e) => has_view(e, borrowed),
+                Type::Named {
+                    module: None,
+                    name,
+                    arguments,
+                } if arguments.is_empty() => borrowed.contains(name.text.as_str()),
+                _ => false,
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (&name, &i) in &c.indices {
+                if c.records[i].iter().any(|f| has_view(&f.ty, &c.borrowed)) {
+                    changed |= c.borrowed.insert(name);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
         c.enabled = c
             .records
             .iter()
@@ -227,6 +254,105 @@ impl<'a> Copies<'a> {
                 format!("{owner}{}::__xbn_read(d)", super::records::rust_name(n))
             }
             t => return Err(format!("unsupported native copy argument type {t}")),
+        })
+    }
+
+    pub fn borrowed(&self, name: &str) -> bool {
+        self.borrowed.contains(name)
+    }
+
+    pub fn view_argument(&self, t: &Type) -> bool {
+        self.enabled && (self.argument(t) || matches!(t, Type::Bytes))
+    }
+
+    pub fn storage(&self, t: &Type) -> Result<u32, String> {
+        Ok(self.wire_type(t)?.storage().word() as u32)
+    }
+
+    pub fn view_type(
+        &self,
+        t: &Type,
+        owner: &str,
+        owned_owner: &str,
+        lifetime: &str,
+    ) -> Result<String, String> {
+        let ty = |e| self.view_type(e, owner, owned_owner, lifetime);
+        Ok(match t {
+            Type::Bytes => format!("::xb_library_sdk::BytesRef<{lifetime}>"),
+            Type::Array(e, 1) => format!("::xb_library_sdk::ArrayRef<{lifetime},{}>", ty(e)?),
+            Type::Array(e, n) => format!("::xb_library_sdk::MatrixRef<{lifetime},{},{n}>", ty(e)?),
+            Type::Dict(k, v) => format!(
+                "::xb_library_sdk::DictRef<{lifetime},{},{}>",
+                ty(k)?,
+                ty(v)?
+            ),
+            Type::Optional(e) => {
+                let e_ty = ty(e)?;
+                if self.name(e).is_some() {
+                    format!("::core::option::Option<::std::boxed::Box<{e_ty}>>")
+                } else {
+                    format!("::core::option::Option<{e_ty}>")
+                }
+            }
+            t if let Some(n) = self.name(t) => {
+                let lifetime = if self.borrowed(n) {
+                    format!("<{lifetime}>")
+                } else {
+                    String::new()
+                };
+                let prefix = if self.borrowed(n) { owner } else { owned_owner };
+                format!("{prefix}{}{lifetime}", super::records::rust_name(n))
+            }
+            _ => self.rust_type(t, owner)?,
+        })
+    }
+
+    pub fn view_decode(
+        &self,
+        t: &Type,
+        view_owner: &str,
+        owned_owner: &str,
+    ) -> Result<String, String> {
+        let inner = |e| {
+            self.view_decode(e, view_owner, owned_owner)
+                .map(|s| format!("|d| {s}"))
+        };
+        Ok(match t {
+            Type::Array(e, rank) => {
+                let schema = self.schema(t)?;
+                let storage = self.storage(e)?;
+                let m = if *rank == 1 { "array" } else { "rectangular" };
+                format!(
+                    "d.{m}({storage},{schema},{},|d| {})",
+                    inner(e)?,
+                    self.decode(t, owned_owner)?
+                )
+            }
+            Type::Dict(k, v) => {
+                let schema = self.schema(t)?;
+                format!(
+                    "d.dict({},{},{schema},{},{},|d| {})",
+                    self.storage(k)?,
+                    self.storage(v)?,
+                    inner(k)?,
+                    inner(v)?,
+                    self.decode(t, owned_owner)?
+                )
+            }
+            Type::Optional(e) if self.name(e).is_some() => format!(
+                "d.optional(|d| {}.map(::std::boxed::Box::new))",
+                self.view_decode(e, view_owner, owned_owner)?
+            ),
+            Type::Optional(e) => format!("d.optional({})", inner(e)?),
+            t if let Some(n) = self.name(t) => {
+                let owner = if self.borrowed(n) {
+                    view_owner
+                } else {
+                    owned_owner
+                };
+                format!("{owner}{}::__xbn_view(d)", super::records::rust_name(n))
+            }
+            t => self.decode(t, owned_owner)?,
         })
     }
 

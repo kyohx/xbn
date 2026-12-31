@@ -1,15 +1,16 @@
 #[path = "../../hooks.rs"]
 mod hooks;
-use xb_library_sdk::Error;
+use xb_library_sdk::{Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef};
 include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
 
 fn decorate(value: String) -> Result<String, Error> {
     Ok(format!("[{value}]"))
 }
 
-fn reverse_bytes(mut value: Vec<u8>) -> Result<Vec<u8>, Error> {
-    value.reverse();
-    Ok(value)
+fn reverse_bytes(value: BytesRef<'_>) -> Result<Vec<u8>, Error> {
+    let mut owned = value.to_owned()?;
+    owned.reverse();
+    Ok(owned)
 }
 
 fn start() -> Result<(), Error> {
@@ -64,77 +65,87 @@ impl Drop for xbn_types::Sample {
     }
 }
 
-fn echo_ints(value: Vec<i64>) -> Result<Vec<i64>, Error> {
-    Ok(value)
+fn echo_ints(value: ArrayRef<'_, i64>) -> Result<Vec<i64>, Error> {
+    value.to_owned()
 }
 
-fn echo_flags(value: Vec<Option<bool>>) -> Result<Vec<Option<bool>>, Error> {
-    Ok(value)
+fn echo_flags(value: ArrayRef<'_, Option<bool>>) -> Result<Vec<Option<bool>>, Error> {
+    value.iter().collect()
 }
 
-fn echo_octets(value: Vec<u8>) -> Result<Vec<u8>, Error> {
-    Ok(value)
+fn echo_octets(value: ArrayRef<'_, u8>) -> Result<Vec<u8>, Error> {
+    value.to_owned()
 }
 
-fn echo_measurements(value: Vec<f64>) -> Result<Vec<f64>, Error> {
-    Ok(value)
+fn echo_measurements(value: ArrayRef<'_, f64>) -> Result<Vec<f64>, Error> {
+    value.to_owned()
 }
 
-fn echo_text(value: Vec<Option<String>>) -> Result<Vec<Option<String>>, Error> {
-    Ok(value)
+fn echo_text(value: ArrayRef<'_, Option<String>>) -> Result<Vec<Option<String>>, Error> {
+    value.to_owned()
 }
 
-fn echo_bytes(value: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, Error> {
-    Ok(value)
+fn echo_bytes(value: ArrayRef<'_, BytesRef<'_>>) -> Result<Vec<Vec<u8>>, Error> {
+    value.to_owned()
 }
 
 fn echo_nested(
-    mut value: Vec<(String, Vec<Option<i64>>)>,
+    value: DictRef<'_, String, ArrayRef<'_, Option<i64>>>,
     mode: i64,
 ) -> Result<Vec<(String, Vec<Option<i64>>)>, Error> {
+    // The returned snapshot is mutable; the source view is not.
+    let mut owned = value.to_owned()?;
     match mode {
-        0 => Ok(value),
+        0 => Ok(owned),
         1 => {
-            value[0].1.push(Some(99));
-            Ok(value)
+            owned[0].1.push(Some(99));
+            Ok(owned)
         }
         2 => {
-            value.push(value[0].clone());
-            Ok(value)
+            owned.push(owned[0].clone());
+            Ok(owned)
         }
         3 => Err(Error::value("invalid nested values")),
-        4 => panic!("intentional complex value panic"),
+        4 => panic!("intentional native value panic"),
         _ => Err(Error::value("unknown mode")),
     }
 }
 
-fn echo_optional(value: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, Error> {
-    Ok(value)
+fn echo_optional(value: Option<ArrayRef<'_, i64>>) -> Result<Option<Vec<i64>>, Error> {
+    value.map(|view| view.to_owned()).transpose()
 }
 
-fn echo_matrix(
-    mut value: xb_library_sdk::Array<i64, 2>,
-    bad: bool,
-) -> Result<xb_library_sdk::Array<i64, 2>, Error> {
+fn echo_matrix(value: MatrixRef<'_, i64, 2>, bad: bool) -> Result<Array<i64, 2>, Error> {
+    let shape = value.shape();
+    let mut owned = value.to_owned()?;
+    if owned.shape != shape {
+        return Err(Error::value("snapshot shape changed"));
+    }
     if bad {
         // The descriptor's product must agree with its elements.
-        value.elements.push(99);
+        owned.elements.push(99);
     }
-    Ok(value)
+    Ok(owned)
 }
 
-fn node_total(value: Option<Box<xbn_types::Node>>) -> Result<i64, Error> {
-    fn sum(node: &xbn_types::Node) -> i64 {
-        node.id
-            + node.children.iter().map(sum).sum::<i64>()
-            + node.tail.as_ref().map_or(0, |tail| sum(tail))
+fn node_total(value: Option<Box<xbn_views::Node<'_>>>) -> Result<i64, Error> {
+    fn sum(node: &xbn_views::Node<'_>) -> Result<i64, Error> {
+        let mut total = node.id;
+        for child in node.children.iter() {
+            total += sum(&child?)?;
+        }
+        if let Some(tail) = node.tail.as_ref() {
+            total += sum(tail)?;
+        }
+        Ok(total)
     }
-    Ok(value.as_ref().map_or(0, |node| sum(node)))
+    value.as_ref().map_or(Ok(0), |node| sum(node))
 }
 
-fn inspect_sample(mut value: xbn_types::Sample) -> Result<String, Error> {
-    value.data[0] = 90;
-    value.point.x += 1.0;
+fn inspect_sample(value: xbn_views::Sample<'_>) -> Result<String, Error> {
+    let mut owned = value.data.to_owned()?;
+    owned[0] = 90;
+    // Scalar fields are ordinary Rust values; only the bytes remain a view.
     Ok(format!(
         "{} {} {} {} {} {} {} {}",
         value.id,
@@ -142,8 +153,83 @@ fn inspect_sample(mut value: xbn_types::Sample) -> Result<String, Error> {
         value.valid,
         value.code,
         value.label,
-        String::from_utf8(value.data.clone()).map_err(|_| Error::value("invalid bytes"))?,
-        value.point.x,
+        String::from_utf8(owned).map_err(|_| Error::value("invalid bytes"))?,
+        value.point.x + 1.0,
         value.point.y,
     ))
+}
+
+fn peek_first(value: ArrayRef<'_, i64>) -> Result<i64, Error> {
+    value.get(0)
+}
+
+fn peek_byte(value: BytesRef<'_>, index: i64) -> Result<u8, Error> {
+    value.get(usize::try_from(index).map_err(|_| Error::value("negative index"))?)
+}
+
+fn peek_matrix(value: MatrixRef<'_, i64, 2>, row: i64, col: i64) -> Result<i64, Error> {
+    let index = [row, col].map(|i| usize::try_from(i).unwrap_or(usize::MAX));
+    value.get(index)
+}
+
+fn peek_dict(
+    value: DictRef<'_, String, ArrayRef<'_, Option<i64>>>,
+    key: String,
+) -> Result<Option<i64>, Error> {
+    match value.get(&key)? {
+        None => Ok(None),
+        Some(items) if items.len() == 0 => Ok(None),
+        Some(items) => items.get(0),
+    }
+}
+
+fn node_id(value: Option<Box<xbn_views::Node<'_>>>) -> Result<i64, Error> {
+    Ok(value.as_ref().map_or(0, |node| node.id))
+}
+
+fn node_children(value: Option<Box<xbn_views::Node<'_>>>) -> Result<i64, Error> {
+    let Some(node) = value else { return Ok(0) };
+    // A cycle is legal to inspect finitely. Never walk the complete graph
+    // while materializing the argument or following its first child.
+    Ok(node.children.get(0)?.id)
+}
+
+fn dict_order(value: DictRef<'_, String, ArrayRef<'_, Option<i64>>>) -> Result<Vec<String>, Error> {
+    value
+        .iter()
+        .map(|entry| entry.map(|(key, _)| key))
+        .collect()
+}
+
+fn node_snapshot(value: ArrayRef<'_, xbn_views::Node<'_>>) -> Result<i64, Error> {
+    fn sum(node: &xbn_types::Node) -> i64 {
+        node.id
+            + node.children.iter().map(sum).sum::<i64>()
+            + node.tail.as_ref().map_or(0, |tail| sum(tail))
+    }
+    let owned = value.to_owned()?;
+    Ok(owned.iter().map(sum).sum())
+}
+
+fn matrix_sum(value: MatrixRef<'_, i64, 2>) -> Result<i64, Error> {
+    value.iter().sum()
+}
+
+// Compiled separately by the integration runner: these must NOT type-check.
+#[cfg(feature = "read-only-negative")]
+mod negative {
+    use super::*;
+
+    fn cannot_write(mut values: ArrayRef<'_, i64>) {
+        values.set(0, 91).unwrap();
+    }
+
+    fn cannot_keep_bytes(value: BytesRef<'_>) -> BytesRef<'static> {
+        value
+    }
+
+    fn cannot_send(value: BytesRef<'_>) {
+        fn requires_send<T: Send>(_: T) {}
+        requires_send(value);
+    }
 }

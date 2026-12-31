@@ -54,7 +54,7 @@ fn encode_api(
         api.native_return_abi = Some(wire::NativeReturnAbi::RecordV1);
     }
     if native && api.has_copy_declaration() {
-        api.native_value_abi = Some(wire::NativeValueAbi::CopyV1);
+        api.native_value_abi = Some(wire::NativeValueAbi::ReadOnlyV1);
     }
     api.normalize()?;
     // Existing metadata and archives stay readable, but all newly generated

@@ -56,7 +56,7 @@ def check_pack_destinations(packer, api, archive, target, tmp):
 def check_metadata_mismatch(compiler, package, original, consume):
     """Valid, independently parseable metadata must match the linked archive."""
     package.rename(original)
-    for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI"):
+    for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI", "removed copy ABI"):
         with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
             for member in src.namelist():
                 data = src.read(member)
@@ -73,7 +73,9 @@ def check_metadata_mismatch(compiler, package, original, consume):
                         fn = next(f for f in api["functions"] if f["name"] == "echo_ints")
                         fn["result"] = {"array": ["float", 1]}
                     elif change == "unknown ABI":
-                        api["native_value_abi"] = "copy_v999"
+                        api["native_value_abi"] = "read_only_v999"
+                    elif change == "removed copy ABI":
+                        api["native_value_abi"] = "copy_v1"
                     else:
                         del api["native_value_abi"]
                     data = json.dumps(api).encode()
@@ -85,7 +87,7 @@ def check_metadata_mismatch(compiler, package, original, consume):
             assert "signature" in rejected.stderr.lower(), (change, rejected)
         else:
             assert any(word in rejected.stderr.lower() for word in
-                       ("signature", "abi", "native", "copy_v999", "unknown variant")), (change, rejected)
+                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "unknown variant")), (change, rejected)
     original.replace(package)
 
 
@@ -130,7 +132,7 @@ def main():
             if module == "words":
                 # Both extensions must coexist without changing existing exports.
                 assert api.get("native_return_abi") == "record_v1", api
-                assert api.get("native_value_abi") == "copy_v1", api
+                assert api.get("native_value_abi") == "read_only_v1", api
             else:
                 assert "native_return_abi" not in api, api
                 assert "native_value_abi" not in api, api  # Legacy scalar-only marker.
@@ -146,6 +148,17 @@ def main():
                 failed = subprocess.run([args.packer, module, "0.1.0", meta / "bad.json", libs / "bad.xbn.lib", target_arg],
                                         text=True, capture_output=True)
                 assert failed.returncode and "signature" in failed.stderr, failed
+                # One negative Rust compilation enforces the safe view API:
+                # no mutation, escaping the callback lifetime, or sending it
+                # to another thread via safe Rust.
+                rejected = subprocess.run(
+                    ["cargo", "check", "--release", "--target", args.target,
+                     "--manifest-path", manifest, "--features", "read-only-negative"],
+                    env=author_env, text=True, capture_output=True)
+                assert rejected.returncode and "no method named `set`" in rejected.stderr, rejected
+                assert "lifetime may not live long enough" in rejected.stderr, rejected
+                assert ("cannot be sent between threads safely" in rejected.stderr
+                        or "cannot be shared between threads safely" in rejected.stderr), rejected
         shutil.rmtree(author)  # Consumer builds after the publisher source/metadata disappear.
         (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\n')
         shutil.copy(FIXTURE / "main.xbn", app)

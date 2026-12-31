@@ -10,13 +10,16 @@ use xb_abi::library::copy::MAX_DEPTH;
 
 // Conservative upper estimates on the supported 64-bit targets: round small
 // scalars to a word, allow 3 words for Vec/String and a word for an Option
-// discriminant. A record is the sum of its by-value fields.
+// discriminant. A record is the sum of its by-value fields. A module
+// using the new read-only ABI is conservatively budgeted for the larger
+// of its view adapter and owned snapshot representations.
 const WORD: usize = 8;
 const FIXED: usize = 16 * 1024;
 const PATH: usize = 64 * 1024;
 
 struct Limits<'a> {
     records: HashMap<&'a str, &'a Record>,
+    readonly: bool,
     widths: HashMap<&'a str, usize>,
     active: HashSet<&'a str>,
     paths: HashMap<(&'a str, usize), usize>,
@@ -54,7 +57,11 @@ impl<'a> Limits<'a> {
                 }
             },
             Ty::Array(_, rank) => add_width(
-                WORD * 3,
+                WORD * if self.readonly {
+                    xb_abi::library::view::FIXED_VIEW_WORDS
+                } else {
+                    3
+                },
                 if *rank > 1 {
                     WORD.checked_mul(*rank)
                         .ok_or("Rust SDK array rank too large")?
@@ -62,7 +69,13 @@ impl<'a> Limits<'a> {
                     0
                 },
             )?,
-            Ty::Dict(_, _) => WORD * 3,
+            Ty::Dict(_, _) => {
+                WORD * if self.readonly {
+                    xb_abi::library::view::FIXED_VIEW_WORDS
+                } else {
+                    3
+                }
+            }
             // The generated representation for a record optional breaks
             // by-value recursion by owning a Box.
             Ty::Optional(t) => {
@@ -135,6 +148,7 @@ impl Api {
     pub(super) fn validate_native_fixed_layout(&self) -> Result<(), String> {
         let mut limits = Limits {
             records: self.structs.iter().map(|s| (s.name.as_str(), s)).collect(),
+            readonly: self.native_value_abi.is_some(),
             widths: HashMap::new(),
             active: HashSet::new(),
             paths: HashMap::new(),

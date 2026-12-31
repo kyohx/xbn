@@ -6,3 +6,6 @@ endfunc
 
 pub func fail(panic_requested: bool)
 endfunc
+
+pub func reverse_bytes(value: bytes) -> bytes
+endfunc

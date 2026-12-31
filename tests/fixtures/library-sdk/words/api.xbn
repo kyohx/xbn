@@ -63,3 +63,30 @@ endfunc
 
 pub func inspect_sample(value: Sample) -> str
 endfunc
+
+pub func peek_first(value: int[]) -> int
+endfunc
+
+pub func peek_byte(value: bytes, index: int) -> byte
+endfunc
+
+pub func peek_matrix(value: int[,], row: int, col: int) -> int
+endfunc
+
+pub func peek_dict(value: dict[str, int?[]], key: str) -> int?
+endfunc
+
+pub func node_id(value: Node?) -> int
+endfunc
+
+pub func node_children(value: Node?) -> int
+endfunc
+
+pub func dict_order(value: dict[str, int?[]]) -> str[]
+endfunc
+
+pub func node_snapshot(value: Node[]) -> int
+endfunc
+
+pub func matrix_sum(value: int[,]) -> int
+endfunc

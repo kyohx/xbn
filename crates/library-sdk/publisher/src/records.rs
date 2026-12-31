@@ -42,6 +42,56 @@ impl<'a> Records<'a> {
             None
         }
     }
+    pub fn render_views(
+        &self,
+        p: &Program,
+        copies: &super::copies::Copies<'_>,
+    ) -> Result<String, String> {
+        if !copies.enabled() {
+            return Ok(String::new());
+        }
+        let mut out = String::new();
+        for item in &p.items {
+            let Item::Struct { name, fields, .. } = item else {
+                continue;
+            };
+            if !copies.borrowed(&name.text) {
+                continue;
+            }
+            if out.is_empty() {
+                out.push_str(
+                    "#[allow(non_camel_case_types, non_snake_case)] pub mod xbn_views {\n",
+                );
+            }
+            let record = rust_name(&name.text);
+            let borrowed = copies.borrowed(&name.text);
+            let lifetime = if borrowed { "<'call>" } else { "" };
+            let method_lifetime = if borrowed { "" } else { "<'call>" };
+            writeln!(out, "pub struct {record}{lifetime} {{").unwrap();
+            let mut read = String::new();
+            for (i, field) in fields.iter().enumerate() {
+                let n = rust_name(&field.name.text);
+                writeln!(
+                    out,
+                    "pub {n}: {},",
+                    copies.view_type(&field.ty, "self::", "super::xbn_types::", "'call")?
+                )
+                .unwrap();
+                writeln!(
+                    read,
+                    "{n}: d.field({i},|d| {})?,",
+                    copies.view_decode(&field.ty, "self::", "super::xbn_types::")?
+                )
+                .unwrap();
+            }
+            writeln!(out,"}}\nimpl{lifetime} ::xb_library_sdk::ViewValue for {record}{lifetime} {{ type Owned=super::xbn_types::{record}; }}").unwrap();
+            writeln!(out,"impl{lifetime} {record}{lifetime} {{ pub(super) fn __xbn_view{method_lifetime}(d: ::xb_library_sdk::boundary::ViewDecoder<'call>) -> ::core::result::Result<Self,::xb_library_sdk::Error> {{ d.record({},|d| Ok(Self {{ {read} }})) }} }}",fields.len()).unwrap();
+        }
+        if !out.is_empty() {
+            out.push_str("}\n");
+        }
+        Ok(out)
+    }
     pub fn render(
         &self,
         p: &Program,
@@ -84,6 +134,7 @@ impl<'a> Records<'a> {
             writeln!(out, "pub struct {record} {{").unwrap();
             let mut visit = String::new();
             let mut read = String::new();
+            let mut read_view = String::new();
             writeln!(
                 visit,
                 "out.reserve({}); out.push({prefix}::record({}));",
@@ -91,7 +142,7 @@ impl<'a> Records<'a> {
                 fields.len()
             )
             .unwrap();
-            for f in fields {
+            for (i, f) in fields.iter().enumerate() {
                 if f.private || f.default.is_some() {
                     return Err(format!(
                         "{}.{}: Rust SDK fields must be public and have no default",
@@ -101,6 +152,14 @@ impl<'a> Records<'a> {
                 let n = rust_name(&f.name.text);
                 if copies.enabled() {
                     writeln!(read, "{n}: {}?,", copies.decode(&f.ty, "self::")?).unwrap();
+                    if !copies.borrowed(&name.text) {
+                        writeln!(
+                            read_view,
+                            "{n}: d.field({i},|d| {})?,",
+                            copies.view_decode(&f.ty, "super::xbn_views::", "self::")?
+                        )
+                        .unwrap();
+                    }
                 }
                 if !copies.plain(&name.text) {
                     writeln!(out, "pub {n}: {},", copies.rust_type(&f.ty, "self::")?).unwrap();
@@ -135,7 +194,17 @@ impl<'a> Records<'a> {
             if copies.enabled() {
                 writeln!(out, "pub(super) fn __xbn_read(d: &mut ::xb_library_sdk::boundary::Decoder<'_>) -> ::core::result::Result<Self, ::xb_library_sdk::Error> {{ d.record(|d| Ok(Self {{ {read} }})) }}").unwrap();
             }
+            if copies.enabled() && !copies.borrowed(&name.text) {
+                writeln!(out,"pub(super) fn __xbn_view<'call>(d: ::xb_library_sdk::boundary::ViewDecoder<'call>) -> ::core::result::Result<Self,::xb_library_sdk::Error> {{ d.record({},|d| Ok(Self {{ {read_view} }})) }}",fields.len()).unwrap();
+            }
             writeln!(out, "}}").unwrap();
+            if copies.enabled() && !copies.borrowed(&name.text) {
+                writeln!(
+                    out,
+                    "impl ::xb_library_sdk::ViewValue for {record} {{ type Owned=Self; }}"
+                )
+                .unwrap();
+            }
         }
         if !out.is_empty() {
             out.push_str("}\n");

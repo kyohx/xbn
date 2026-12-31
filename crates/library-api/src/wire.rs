@@ -12,7 +12,7 @@ pub(super) enum NativeReturnAbi {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum NativeValueAbi {
-    CopyV1,
+    ReadOnlyV1,
 }
 
 #[derive(Serialize, Deserialize)]

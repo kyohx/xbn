@@ -18,3 +18,4 @@ pub fn symbol(
 
 pub mod record;
 pub mod copy;
+pub mod view;

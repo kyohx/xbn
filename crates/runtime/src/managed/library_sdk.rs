@@ -4,6 +4,7 @@ use super::{Handle, Object, Value, Word, exceptions, object, object_at};
 use xb_abi::{EXCEPTION_SIGNAL, ExceptionKind};
 
 mod copy;
+mod view;
 
 /// # Safety
 /// `value` is a borrowed live word or zero. Output pointers are disjoint and
