@@ -96,9 +96,139 @@ impl Api {
             .any(|f| matches!(&f.result, Some(Ty::Name(n)) if names.contains(n)))
     }
 
+    pub fn has_copy_declaration(&self) -> bool {
+        let names: HashSet<_> = self.structs.iter().map(|s| s.name.as_str()).collect();
+        let compound = |t: &Ty| matches!(t, Ty::Array(..) | Ty::Dict(..) | Ty::Optional(_));
+        self.structs
+            .iter()
+            .any(|s| s.fields.iter().any(|f| compound(&f.ty)))
+            || self.functions.iter().any(|f| {
+                f.params.iter().any(|p| {
+                    compound(&p.ty) || matches!(&p.ty, Ty::Name(n) if names.contains(n.as_str()))
+                }) || f.result.as_ref().is_some_and(compound)
+            })
+    }
+
+    fn validate_native_copy(&self) -> Result<(), String> {
+        if self.native_value_abi.is_none() {
+            return Ok(());
+        }
+        if !self.has_copy_declaration()
+            || !self.aliases.is_empty()
+            || !self.enums.is_empty()
+            || !self.interfaces.is_empty()
+            || self.has_record_return() != self.native_return_abi.is_some()
+        {
+            return Err(
+                "read_only_v1 requires the matching native value and record ABI declarations".into(),
+            );
+        }
+        let records: HashMap<_, _> = self.structs.iter().map(|s| (s.name.as_str(), s)).collect();
+        fn basic(n: &str) -> bool {
+            matches!(n, "int" | "float" | "bool" | "byte" | "str" | "bytes")
+        }
+        fn copy_type(
+            t: &Ty,
+            names: &HashMap<&str, &super::wire::Record>,
+            records: bool,
+            depth: usize,
+        ) -> bool {
+            if depth >= xb_abi::library::copy::MAX_DEPTH {
+                return false;
+            }
+            let child = |t| copy_type(t, names, records, depth + 1);
+            match t {
+                Ty::Name(n) => basic(n) || records && names.contains_key(n.as_str()),
+                Ty::Array(e, rank) => {
+                    (1..=xb_abi::library::copy::MAX_DEPTH).contains(rank) && child(e)
+                }
+                Ty::Dict(k, v) => {
+                    matches!(&**k, Ty::Name(n) if matches!(n.as_str(),"int"|"bool"|"byte"|"str"))
+                        && child(v)
+                }
+                Ty::Optional(e) => !matches!(&**e, Ty::Optional(_)) && child(e),
+                _ => false,
+            }
+        }
+        // A legacy record result has the old ABI even in a read_only_v1 library.
+        // Its transitive field graph must consist of plain records only.
+        fn plain_record(
+            name: &str,
+            records: &HashMap<&str, &super::wire::Record>,
+            seen: &mut HashSet<String>,
+            path: &mut HashSet<String>,
+        ) -> bool {
+            if seen.contains(name) {
+                return true;
+            }
+            if path.len() >= MAX_TYPE_DEPTH || !path.insert(name.into()) {
+                return false;
+            }
+            let ok = records.get(name).is_some_and(|s|
+                s.fields.iter().all(|f| matches!(&f.ty, Ty::Name(n) if basic(n) || plain_record(n, records, seen, path))));
+            path.remove(name);
+            if ok {
+                seen.insert(name.into());
+            }
+            ok
+        }
+        for s in &self.structs {
+            if s.constructor.is_some() || !s.implements.is_empty() || !s.methods.is_empty() {
+                return Err(format!(
+                    "{}: native data structures cannot have constructors, methods or interfaces",
+                    s.name
+                ));
+            }
+            for f in &s.fields {
+                if f.private || f.has_default || !copy_type(&f.ty, &records, true, 0) {
+                    return Err(format!(
+                        "{}.{}: invalid native copy field (type, visibility or default)",
+                        s.name, f.name
+                    ));
+                }
+            }
+        }
+        let mut functions = HashSet::new();
+        let mut plain = HashSet::new();
+        for f in &self.functions {
+            if f.property
+                || !functions.insert(&f.name)
+                || f.params
+                    .iter()
+                    .any(|p| p.private || p.has_default || !copy_type(&p.ty, &records, true, 0))
+            {
+                return Err(format!(
+                    "{}: invalid native copy function argument or declaration",
+                    f.name
+                ));
+            }
+            if let Some(t) = &f.result {
+                if let Ty::Name(n) = t
+                    && records.contains_key(n.as_str())
+                {
+                    if !plain_record(n, &records, &mut plain, &mut HashSet::new()) {
+                        return Err(format!(
+                            "{}: structure returns require the record_v1 plain data fields",
+                            f.name
+                        ));
+                    }
+                } else if !copy_type(t, &records, false, 0) {
+                    return Err(format!(
+                        "{}: unsupported native copy return type (structs inside compound returns are not supported)",
+                        f.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Checked both while publishing and importing. Unmarked XBN APIs retain
     // their richer semantics; the signature binds the marker to the archive.
     fn validate_native_records(&self) -> Result<(), String> {
+        if self.native_value_abi.is_some() {
+            return self.validate_native_copy();
+        }
         if self.native_return_abi.is_none() {
             return Ok(());
         }

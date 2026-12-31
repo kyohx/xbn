@@ -56,7 +56,7 @@ def check_pack_destinations(packer, api, archive, target, tmp):
 def check_metadata_mismatch(compiler, package, original, consume):
     """Valid, independently parseable metadata must match the linked archive."""
     package.rename(original)
-    for change in ("scalar result", "nested field"):
+    for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI", "removed copy ABI"):
         with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
             for member in src.namelist():
                 data = src.read(member)
@@ -65,15 +65,29 @@ def check_metadata_mismatch(compiler, package, original, consume):
                     if change == "scalar result":
                         fn = next(f for f in api["functions"] if f["name"] == "decorate")
                         fn["result"] = "int"
-                    else:
+                    elif change == "nested field":
                         point = next(r for r in api["structs"] if r["name"] == "Point")
                         field = next(f for f in point["fields"] if f["name"] == "x")
                         field["type"] = "int"
+                    elif change == "complex result":
+                        fn = next(f for f in api["functions"] if f["name"] == "echo_ints")
+                        fn["result"] = {"array": ["float", 1]}
+                    elif change == "unknown ABI":
+                        api["native_value_abi"] = "read_only_v999"
+                    elif change == "removed copy ABI":
+                        api["native_value_abi"] = "copy_v1"
+                    else:
+                        del api["native_value_abi"]
                     data = json.dumps(api).encode()
                 dest.writestr(member, data)
         rejected = subprocess.run([compiler, "check", "main.xbn"], text=True,
                                   capture_output=True, **consume)
-        assert rejected.returncode and "signature" in rejected.stderr.lower(), (change, rejected)
+        assert rejected.returncode and rejected.stderr, (change, rejected)
+        if change in ("scalar result", "nested field", "complex result"):
+            assert "signature" in rejected.stderr.lower(), (change, rejected)
+        else:
+            assert any(word in rejected.stderr.lower() for word in
+                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "unknown variant")), (change, rejected)
     original.replace(package)
 
 
@@ -116,9 +130,12 @@ def main():
             packages[module] = libs / f"{module}.xbn.lib"
             api = json.loads((meta / f"{module}.api.json").read_bytes())
             if module == "words":
+                # Both extensions must coexist without changing existing exports.
                 assert api.get("native_return_abi") == "record_v1", api
+                assert api.get("native_value_abi") == "read_only_v1", api
             else:
-                assert "native_return_abi" not in api, api  # Scalar-only ABI is unchanged.
+                assert "native_return_abi" not in api, api
+                assert "native_value_abi" not in api, api  # Legacy scalar-only marker.
             run(args.packer, module, "0.1.0", meta / f"{module}.api.json", packages[module], target_arg)
             if module == "words":
                 check_pack_destinations(args.packer, meta / "words.api.json", archive,
@@ -131,6 +148,24 @@ def main():
                 failed = subprocess.run([args.packer, module, "0.1.0", meta / "bad.json", libs / "bad.xbn.lib", target_arg],
                                         text=True, capture_output=True)
                 assert failed.returncode and "signature" in failed.stderr, failed
+                # One negative Rust compilation enforces the safe view API:
+                # no mutation, escaping the callback lifetime, or sending it
+                # to another thread via safe Rust.
+                rejected = subprocess.run(
+                    ["cargo", "check", "--release", "--target", args.target,
+                     "--manifest-path", manifest, "--features", "read-only-negative"],
+                    env=author_env, text=True, capture_output=True)
+                assert rejected.returncode and "no method named `set`" in rejected.stderr, rejected
+                assert "lifetime may not live long enough" in rejected.stderr, rejected
+                assert ("cannot be sent between threads safely" in rejected.stderr
+                        or "cannot be shared between threads safely" in rejected.stderr), rejected
+                # The doc-hidden SDK helpers which transfer raw owned words
+                # must not provide a safe Rust allocation leak path.
+                assert "E0133" in rejected.stderr, rejected
+                for name in ("return_string", "return_bytes", "publish"):
+                    assert any("call to unsafe function" in line and name in line
+                               for line in rejected.stderr.splitlines()), (name, rejected)
+
         shutil.rmtree(author)  # Consumer builds after the publisher source/metadata disappear.
         (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\n')
         shutil.copy(FIXTURE / "main.xbn", app)
@@ -201,8 +236,10 @@ endfunc
         mixed = app / "mixed.xbn"
         mixed.write_text("import numbers\nimport words\nimport counts\nfunc main()\n"
                          '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\n'
-                         '    print(numbers.twice(words.sample(6).id))\nendfunc\n')
-        mixed_output = "[ok] 20\n12\n"
+                         '    print(numbers.twice(words.sample(6).id))\n'
+                         '    let copied = words.echo_ints([11, 13])\n'
+                         '    print(numbers.twice(copied[1]))\nendfunc\n')
+        mixed_output = "[ok] 20\n12\n26\n"
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
         run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)

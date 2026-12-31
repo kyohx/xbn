@@ -35,3 +35,8 @@ fn fail(panic_requested: bool) -> Result<(), Error> {
 fn finish() -> Result<(), Error> {
     hooks::record("counts.finish")
 }
+
+fn reverse_bytes(mut value: Vec<u8>) -> Result<Vec<u8>, Error> {
+    value.reverse();
+    Ok(value)
+}

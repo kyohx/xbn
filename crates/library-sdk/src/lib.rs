@@ -30,9 +30,16 @@ impl Error {
 /// Only for generated ABI wrappers. Raw words are never part of a callback's Rust signature.
 #[doc(hidden)]
 pub mod boundary {
+    mod value_copy;
+    mod views;
     use super::Error;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
+    pub use views::{
+        ArrayRef, BytesRef, DictRef, MatrixRef, ViewDecoder, ViewServices, ViewValue, with_views,
+    };
     pub use xb_abi::library::record::Field;
+    pub use xb_abi::library::view::{Info, Slot};
 
     unsafe extern "C" {
         fn xbn_sdk_v1_read_bytes(
@@ -84,10 +91,16 @@ pub mod boundary {
 
     // Only the generated wrapper publishes this reference, exactly once after
     // the callback returns. Rust allocations never cross the boundary.
-    pub fn return_string(s: String) -> i64 {
+    /// # Safety
+    /// Called by a generated wrapper on the current XBN thread during a
+    /// native invocation. The returned word is one unpublished owned share;
+    /// transfer it exactly once to the caller, or release it in that runtime.
+    pub unsafe fn return_string(s: String) -> i64 {
         unsafe { xbn_sdk_v1_new_bytes(s.as_ptr(), s.len(), 0) }
     }
-    pub fn return_bytes(bytes: Vec<u8>) -> i64 {
+    /// # Safety
+    /// Same current-thread and single owned-share contract as return_string.
+    pub unsafe fn return_bytes(bytes: Vec<u8>) -> i64 {
         unsafe { xbn_sdk_v1_new_bytes(bytes.as_ptr(), bytes.len(), 1) }
     }
 
@@ -100,7 +113,10 @@ pub mod boundary {
     }
 
     impl PendingRecord {
-        pub fn publish(self) -> i64 {
+        /// # Safety
+        /// Transfer this unpublished share exactly once from the generated
+        /// wrapper to the current XBN caller, after all fallible work.
+        pub unsafe fn publish(self) -> i64 {
             let word = self.word;
             std::mem::forget(self);
             word
@@ -160,3 +176,9 @@ pub mod boundary {
         }
     }
 }
+
+/// Owned rectangular array used by native SDK callbacks.
+pub use boundary::Array;
+
+/// Scoped read-only views for native callbacks.
+pub use boundary::{ArrayRef, BytesRef, DictRef, MatrixRef, ViewValue};

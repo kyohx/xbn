@@ -62,6 +62,51 @@ endfunc
 
 XBN の型名・フィールド名が Rust のキーワードなら、Rust 側では `r#type` のように書きます。`_`、`crate`、`self`、`Self`、`super` は例外で、SDK が `__xbn_` を前に付けます。名前が重ならないよう、もともと `__xbn_` で始まる名前にも同じ接頭辞を付けます。たとえば XBN の `crate` は Rust では `__xbn_crate` です。
 
+## 複合値を受け渡す
+
+配列、辞書、Optional を引数と戻り値に使えます。同じ `api.xbn` に宣言した公開構造体も引数にでき、フィールドにこれらの型を使えます。
+
+Rust 側で配列・辞書・バイト列を受け取るときは、原則として読み取り専用の参照を使います。元の XBN の値を参照するため、必要な要素を読むだけなら全体をコピーする必要はありません。
+
+例えば、一覧の先頭だけを取り出す関数を `api.xbn` に追加します。
+
+```xbn
+pub struct Request
+    labels: str[]
+    limit: int?
+endstruct
+
+pub func preview(request: Request) -> str[]
+endfunc
+```
+
+Rust 側では SDK が生成した `xbn_views::Request` を受け取ります。`request.labels` は読み取り専用の配列です。`limit` が `None` なら全件を取得し、それ以外は指定された件数の文字列だけを取得します。
+
+```rust
+fn preview(request: xbn_views::Request<'_>) -> Result<Vec<String>, Error> {
+    let count = match request.limit {
+        Some(limit) => usize::try_from(limit)
+            .map_err(|_| Error::value("invalid limit"))?,
+        None => request.labels.len(),
+    };
+    request.labels.iter().take(count).collect()
+}
+```
+
+この関数を words ライブラリに追加すると、利用側では次のように呼び出せます。戻り値は新しい配列です。元の配列には影響しません。
+
+```xbn
+import words
+
+func main()
+    let request = words.Request(["A", "B", "C"], 2)
+    let result = words.preview(request)
+    print(len(request.labels), len(result))
+endfunc
+```
+
+出力は `3 2` です。
+
 ## 配布ファイルを作る
 
 XBN リポジトリのルートで実行してください。この例の対象は macOS ARM64 です。
@@ -82,21 +127,78 @@ cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
 
 ## 値とエラーの扱い
 
-| XBN | Rust |
-|---|---|
-| `int` | `i64` |
-| `float` | `f64` |
-| `bool` | `bool` |
-| `byte` | `u8` |
-| `str` | `String` |
-| `bytes` | `Vec<u8>` |
-| 戻り値なし | `()` |
-| 公開構造体（戻り値のみ） | `xbn_types::構造体名` |
+| XBN | Rust の引数 | Rust の戻り値 |
+|---|---|---|
+| `int` | `i64` | `i64` |
+| `float` | `f64` | `f64` |
+| `bool` | `bool` | `bool` |
+| `byte` | `u8` | `u8` |
+| `str` | `String` | `String` |
+| `bytes` | `BytesRef<'call>` | `Vec<u8>` |
+| `T[]` | `ArrayRef<'call, T>` | `Vec<T>` |
+| `T[,]`、`T[,,]` など | `MatrixRef<'call, T, N>` | `Array<T, N>` |
+| `dict[K, V]` | `DictRef<'call, K, V>` | `Vec<(K, V)>` |
+| `T?` | `Option<T>` | `Option<T>` |
+| 構造体 `S?` | `Option<Box<S>>` | 対象外 |
+| 公開構造体 `S` | `xbn_types::S` または `xbn_views::S<'call>` | `xbn_types::S` |
+| 戻り値なし | — | `()` |
 
-- 引数の文字列とバイト列は Rust 側にコピーします。Rust の値を変更・保持しても呼び出し元には影響しません。
-- 戻り値の文字列とバイト列は、実行ファイルが持つ XBN ランタイムで新しく確保します。ライブラリに XBN ランタイムをリンクしたり、XBN の内部ポインターを保持したりしません。
-- 構造体を返すたびに、ランタイムが全フィールドをコピーして新しい XBN 構造体を作ります。入れ子の文字列やバイト列も Rust の値とは独立し、別の呼び出しの戻り値とも共有しません。失敗時は作成途中の値を解放し、呼び出し側には返しません。
-- 受け取った後は [XBN の代入規則](../../docs/XBN-LANGUAGE-SPEC.md#構造体)に従います。例えば `b = a` は構造体をコピーしますが、`bytes` フィールドの参照先は共有します。
+この表の `BytesRef` は読み取り専用参照方式のモジュールで使う型です。互換性のため、従来方式では `Vec<u8>` を使います。適用条件は[制約](#制約)を参照してください。`Array` と各参照型は `xb_library_sdk` にあります。
+
+`T`、`K`、`V` は引数・戻り値それぞれの Rust 型に置き換えます。例えば `int[][]` の引数は `ArrayRef<'call, ArrayRef<'call, i64>>`、戻り値は `Vec<Vec<i64>>` です。
+
+構造体のフィールドに配列・辞書・バイト列が含まれる場合、入れ子の構造体も含めて該当する引数の型を `xbn_views::S<'call>` とします。参照型のフィールドは読み取り専用の参照、整数や文字列などは Rust の値として受け取ります。これらの参照型を含まない構造体の引数には `xbn_types::S` を使います。
+
+Optional の `null` は `None`、値があれば `Some(value)` です。空の配列などと `None` は区別します。構造体を直接包む Optional だけは `Option<Box<S>>` を使います。`S` は対応する構造体の Rust 型です。これにより再帰的な構造体も表現できます。
+
+### 読み取り専用参照を使う
+
+各参照型の `len()` は要素数、`is_empty()` は空かどうかを返します。添字は0始まりです。
+
+| 参照型 | 要素の取得 |
+|---|---|
+| `ArrayRef<'call, T>` | `get(index: usize) -> Result<T, Error>` |
+| `MatrixRef<'call, T, N>` | `get(indices: [usize; N]) -> Result<T, Error>` |
+| `DictRef<'call, K, V>` | `get(key: &K) -> Result<Option<V>, Error>` |
+| `BytesRef<'call>` | `get(index: usize) -> Result<u8, Error>` |
+
+矩形配列の `N` は次元数です。`shape() -> [usize; N]` で各次元の長さを取得できます。`get([1, 2])` は2行目の3列目の要素を読み取ります。配列の添字が範囲外なら `ValueError` になります。
+
+辞書の `get()` は、キーがなければ `Ok(None)` を返します。例えば `dict[str, int?]` で存在するキーに `null` を格納した場合は `Ok(Some(None))` です。辞書のキーは `int`、`bool`、`byte`、`str` のいずれかです。
+
+いずれの参照型も `iter()` で要素を順に読み取れます。各要素は `Result<T, Error>`、バイト列なら `Result<u8, Error>` です。辞書では `Result<(K, V), Error>` を挿入順に返します。矩形配列では最後の次元の添字が最も速く変わる順序で反復します。
+
+### 編集・保存するためにコピーする
+
+配列、辞書、バイト列を編集したり呼び出し後も保存したりするなら、参照の `to_owned()` を呼びます。値を入れ子までコピーして、Rust が所有する値を取得できます。
+
+```rust
+let mut labels = request.labels.to_owned()?;
+labels.push("D".to_owned());
+```
+
+`to_owned()` が成功すると、一次元配列は `Vec<T>`、矩形配列は `Array<T, N>` を取得できます。辞書なら `Vec<(K, V)>`、バイト列なら `Vec<u8>` です。実際の戻り値はそれぞれ `Result<所有値の型, Error>` になります。例えば構造体の配列のコピーは `Vec<xbn_types::S>` になります。
+
+構造体の読み取り専用参照には、構造体全体をコピーする `to_owned()` はありません。必要なフィールドを選んでコピーしてください。
+
+同じ配列などを複数の場所から参照していても、コピー後はそれぞれ独立した値になります。循環参照を含む値は、必要な要素を有限回読み取ることはできますが、全体をコピーしようとすると `ValueError` になります。構造体・Optional の入れ子を一度に読み出せる深さにも上限があります。
+
+### 戻り値とエラー
+
+矩形配列の戻り値は Rust の所有値 `Array<T, N>` を使います。`shape: [usize; N]` には各次元の長さを、`elements: Vec<T>` には全要素を順に格納します。例えば、2行3列の `int[,]` は次の Rust 値で表せます。
+
+```rust
+xb_library_sdk::Array {
+    shape: [2, 3],
+    elements: vec![1_i64, 2, 3, 4, 5, 6],
+}
+```
+
+辞書では Rust 側の組の順序を XBN の挿入順とします。重複キーを含む辞書や、各次元の長さの積が要素数と一致しない矩形配列を返すと `ValueError` になります。
+
+- 文字列・バイト列・複合値の戻り値は XBN ランタイムで新しく確保します。全フィールドや要素の変換が成功した場合だけ公開します。途中で失敗した場合は確保済みの値を解放します。
+- 受け取った後に配列などの参照を共有する [XBN の代入規則](../../docs/XBN-LANGUAGE-SPEC.md#構造体)は変更しません。
+- ライブラリに XBN ランタイムをリンクしたり、XBN の内部ポインターを保持したりしません。
 - `Err(Error::value(...))` は XBN の `ValueError`、`Err(Error::new(...))` は `Error` になります。Rust の panic は呼び出し境界で捕捉し、XBN の `Error` に変換します。Rust の既定の panic フックは標準エラーに出力することがあります。プロセスの強制終了やメモリ不足は捕捉できません。
 - `Bindings::initialize` と `finalize` で、引数なしの初期化・終了関数を指定できます。初期化を始めたモジュールは、初期化の途中で失敗しても後始末の対象です。終了関数は取得済みの資源だけを解放してください。初期化していないモジュールの終了関数は呼びません。
 - 終了関数は初期化と逆の順に呼びます。終了関数に失敗しても残りの後始末は続けます。初期化・本体の例外や終了コードを優先し、それらがなければ最初に失敗した終了関数の例外を返します。
@@ -106,8 +208,17 @@ cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
 
 以下は Rust SDK の制約です。XBN 製ライブラリの構造体には適用しません。
 
-- 構造体は関数の引数にできません。
-- フィールドに使えるのは `int`、`float`、`bool`、`byte`、`str`、`bytes` と、同じ `api.xbn` に宣言した同じ条件の公開構造体です。配列や Optional、ファイルなどのハンドルは渡せません。
+- 読み取り専用参照から XBN 側の元の値を更新できません。編集したい場合はコピーを取得します。 読み取り専用なのは Rust の参照だけです。呼び出し終了後は XBN 側の元の値や別名から通常どおり編集できます。
+- 読み取り専用参照は Rust 関数の実行中、呼び出したスレッド内だけで使えます。関数の戻り値、他スレッド、呼び出し後まで残る変数に渡せません。読み取り専用参照を持つ状態で XBN のコードを呼び直すこともできません。
+- 互換性のため、`api.json` に `"native_value_abi": "read_only_v1"` がない従来方式の `bytes` 引数は `Vec<u8>` です。XBN の `bytes` は可変で参照を共有する型です。読み取り専用参照方式のモジュールでは、単独の `bytes` 引数も `BytesRef<'call>` になります。
+- 構造体の戻り値は、`int` などの基本型と入れ子の公開構造体だけで構成します。配列・辞書・Optional を含む構造体は返せません。
+- 配列・辞書・Optional の戻り値に構造体は含められません。
+- 型エイリアス、列挙型、集合、stream、資源ハンドル、関数値は受け渡せません。
+- 矩形配列の次元数は128までです。
+- 入れ子の構造体や Optional を一度に読み出す深さは128階層までです。所有値へのコピーや戻り値の変換にも同じ深さの上限を適用します。読み取り専用参照をたどる操作の回数には上限を設けません。
+- 読み取り専用参照のコピーと複合戻り値の変換1回につき、コピー用データは256 MiBまでです。共有参照を展開した値など、処理する項目の数は16,777,216個までです。超過時は `ValueError` になります。
+- 公開宣言は `api.json` の読み込み上限にも従います。深すぎる型宣言は SDK の生成時点で拒否します。
+- Rust 側の所有値と読み取り専用参照の固定サイズには宣言時の上限があります。各型と関数の引数・戻り値の合計は16 KiB、入れ子の最大経路と関数の合計は64 KiBまでです。固定サイズの見積もりに配列や辞書の要素数は含めません。スタックの過大な使用を防ぐための制約です。新規SDK生成には従来のプレーンな構造体の戻り値も含みます。発行済みの旧 `record_v1` は従来どおり読み込めます。
 - 非公開フィールド、フィールドの既定値、コンストラクター、メソッド、インターフェースの実装、ジェネリック構造体は宣言できません。
 - 公開関数ではオーバーロード、既定引数、ジェネリック、関数値を使えません。
 - Rust の既定のリリースプロファイルを使います。`panic=abort` は使用できません。フル LTO や独自のグローバルアロケーターを使うライブラリは対象外です。

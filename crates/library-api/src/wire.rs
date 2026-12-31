@@ -10,6 +10,12 @@ pub(super) enum NativeReturnAbi {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeValueAbi {
+    ReadOnlyV1,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Api {
     pub module: String,
@@ -17,6 +23,8 @@ pub(super) struct Api {
     // the extra runtime entry, preserving their exact marker and ABI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_return_abi: Option<NativeReturnAbi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_value_abi: Option<NativeValueAbi>,
     pub init: String,
     pub cleanup: String,
     #[serde(default)]
