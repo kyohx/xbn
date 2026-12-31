@@ -221,14 +221,47 @@ def files_lines(xbn, work):
         blocked.chmod(0o600)
 
 
+def test_report(suites):
+    total = sum(count for _, count in suites)
+    lines = ["==================== test session starts ====================",
+             f"collected {total} items"]
+    completed = 0
+    for path, count in sorted(suites):
+        completed += count
+        lines.append(f"{path} {'.' * count} [{completed * 100 // total:>3}%]")
+    lines.append(f"{total} passed, 0 failed, 0 errors")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def standard_library_tests(xbn, work):
+    # Keep a single-file CLI test, and check its complete report as well.
+    array = FIXTURES / "m7/test_array_order.xbn"
+    started = time.monotonic()
+    run([xbn, "test", array], stdout=test_report([(array, 3)]))
+    print(f"  standard library test single: {time.monotonic() - started:.3f}s", flush=True)
+
+    # These fixtures only import standard modules. Stage exactly these files
+    # so one directory test reuses the bundled linker without hiding a skipped
+    # fixture or a missing test function behind a successful overall status.
+    fixtures = (
+        ("test_string_operations.xbn", 3),
+        ("test_math.xbn", 5),
+        ("test_regex_matches.xbn", 4),
+        ("test_system_sleep.xbn", 3),
+        ("test_base64.xbn", 4),
+        ("test_url.xbn", 4),
+    )
+    with tempfile.TemporaryDirectory(prefix="stdlib tests ", dir=work) as directory:
+        suites = [(Path(directory) / name, count) for name, count in fixtures]
+        for path, _ in suites:
+            path.write_bytes((STDLIB / path.name).read_bytes())
+        started = time.monotonic()
+        run([xbn, "test", Path(directory)], stdout=test_report(suites))
+        print(f"  standard library test batch: {time.monotonic() - started:.3f}s", flush=True)
+
+
 def standard_library(xbn, work, http, tls, wrong_host, *, build_exit_once=False):
-    run([xbn, "test", FIXTURES / "m7/test_array_order.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_string_operations.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_math.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_regex_matches.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_system_sleep.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_base64.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_url.xbn"], stdout=None)
+    standard_library_tests(xbn, work)
     files_lines(xbn, work)
     system_exit(xbn, work, build_once=build_exit_once)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
