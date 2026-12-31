@@ -3,3 +3,24 @@ endfunc
 
 pub func reverse_bytes(value: bytes) -> bytes
 endfunc
+
+pub struct Point
+    x: float
+    y: float
+endstruct
+
+pub struct Sample
+    id: int
+    reading: float
+    valid: bool
+    code: byte
+    label: str
+    data: bytes
+    point: Point
+endstruct
+
+pub func origin() -> Point
+endfunc
+
+pub func sample(i: int) -> Sample
+endfunc

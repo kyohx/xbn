@@ -1,0 +1,64 @@
+import test
+import gc
+import words
+import counts
+
+func test_sdk()
+    test.assert_equal(words.decorate("ok"), "[ok]")
+    test.assert_equal(counts.startup_count(), 1)
+endfunc
+
+func test_record_fields_and_copies()
+    let zero: words.Point = words.origin()
+    test.assert_equal(zero.x, 0.0)
+    test.assert_equal(zero.y, 0.0)
+    let a: words.Sample = words.sample(7)
+    let b = words.sample(8)
+    let c = a
+    c.id = 90
+    c.point.x = 91.0
+    c.label = "new"
+    ' A copied XBN record shares its bytes, but another native call must not.
+    c.data[0] = byte(90)
+    gc.collect()
+    test.assert_equal(a.id, 7)
+    test.assert_equal(a.reading, 7.5)
+    test.assert(a.valid)
+    test.assert_equal(a.code, byte(42))
+    test.assert_equal(a.point.x, 7.0)
+    test.assert_equal(a.point.y, -7.0)
+    test.assert_equal(a.label, "雪")
+    test.assert_equal(decode(a.data), "ZBC")
+    test.assert_equal(b.point.x, 8.0)
+    test.assert_equal(decode(b.data), "ABC")
+    test.assert_equal(c.id, 90)
+    test.assert_equal(c.point.x, 91.0)
+    test.assert_equal(c.label, "new")
+endfunc
+
+func test_record_failure_keeps_old_value()
+    let current = words.sample(5)
+    let caught = 0
+    for i = 1 to 16
+        try
+            current = words.sample(-1)
+        catch err: ValueError
+            caught += 1
+        endtry
+    next
+    try
+        current = words.sample(-2)
+    catch err: ValueError
+        test.assert(false, "panic must not be reported as ValueError")
+    catch err: Error
+        caught += 1
+    endtry
+    gc.collect()
+    test.assert_equal(caught, 17)
+    test.assert_equal(current.id, 5)
+    test.assert_equal(current.label, "雪")
+    test.assert_equal(decode(current.data), "ABC")
+    test.assert_equal(current.point.x, 5.0)
+    current = words.sample(6)
+    test.assert_equal(current.point.x, 6.0)
+endfunc

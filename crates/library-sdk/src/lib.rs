@@ -32,6 +32,7 @@ impl Error {
 pub mod boundary {
     use super::Error;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    pub use xb_abi::library::record::Field;
 
     unsafe extern "C" {
         fn xbn_sdk_v1_read_bytes(
@@ -88,6 +89,22 @@ pub mod boundary {
     }
     pub fn return_bytes(bytes: Vec<u8>) -> i64 {
         unsafe { xbn_sdk_v1_new_bytes(bytes.as_ptr(), bytes.len(), 1) }
+    }
+
+    /// # Safety
+    /// `materialize` is the matching executable's v1 record constructor.
+    /// Passing the import from the generated wrapper keeps scalar-only
+    /// archives independent of it, including on COFF.
+    pub unsafe fn return_record(
+        fields: &[Field<'_>],
+        materialize: unsafe extern "C" fn(*const Field<'_>, usize) -> i64,
+    ) -> Result<i64, Error> {
+        let word = unsafe { materialize(fields.as_ptr(), fields.len()) };
+        if word == 0 {
+            Err(Error::value("invalid native struct result"))
+        } else {
+            Ok(word)
+        }
     }
 
     /// # Safety

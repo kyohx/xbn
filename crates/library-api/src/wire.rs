@@ -4,9 +4,19 @@ use super::ty::Ty;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeReturnAbi {
+    RecordV1,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Api {
     pub module: String,
+    // Older readers deny unknown fields. Omit on all APIs that don't need
+    // the extra runtime entry, preserving their exact marker and ABI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_return_abi: Option<NativeReturnAbi>,
     pub init: String,
     pub cleanup: String,
     #[serde(default)]

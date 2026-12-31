@@ -89,6 +89,8 @@ meter = "lib/meter.xbn.lib"
 
 `import meter` で読み込みます。従来の `import .meter` はソースファイルの隣にある `meter.xbn` を指します。`check`、`build`、`run`、`test` はエントリーファイルから最寄りの設定を探します。同じ名前の設定を作業ディレクトリに置く必要はありません。ビルド後は実行ファイルだけを配布できます。
 
+Rust 製ライブラリも同じ方法で登録し、公開関数が返す構造体を XBN から使えます。作成手順と対応する型は [Rust SDK ガイド](../crates/library-sdk/README.md#構造体を返す)を参照してください。
+
 ## ソースをその場で実行する
 
 ```sh

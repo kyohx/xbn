@@ -29,7 +29,29 @@ pub fn encode_with_thread_safety(
     root: &Program,
     safe: impl Fn(&str, &str, usize) -> bool,
 ) -> Result<Vec<u8>, String> {
+    encode_api(module, root, safe, false)
+}
+
+/// SDK producer; only packages which call the new runtime service carry its
+/// requirement. API signatures bind the requirement to each target archive.
+pub fn encode_native(
+    module: &str,
+    root: &Program,
+    safe: impl Fn(&str, &str, usize) -> bool,
+) -> Result<Vec<u8>, String> {
+    encode_api(module, root, safe, true)
+}
+
+fn encode_api(
+    module: &str,
+    root: &Program,
+    safe: impl Fn(&str, &str, usize) -> bool,
+    native: bool,
+) -> Result<Vec<u8>, String> {
     let mut api = Api::from_program(module, root, safe)?;
+    if native && api.has_record_return() {
+        api.native_return_abi = Some(wire::NativeReturnAbi::RecordV1);
+    }
     api.normalize()?;
     let (public, _) = api.declarations(module)?;
     let standard_imports: HashSet<_> = root

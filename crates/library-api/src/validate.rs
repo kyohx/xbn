@@ -86,7 +86,69 @@ impl Types<'_> {
 }
 
 impl Api {
+    pub fn has_record_return(&self) -> bool {
+        if self.structs.is_empty() {
+            return false;
+        }
+        let names: HashSet<_> = self.structs.iter().map(|s| &s.name).collect();
+        self.functions
+            .iter()
+            .any(|f| matches!(&f.result, Some(Ty::Name(n)) if names.contains(n)))
+    }
+
+    // Checked both while publishing and importing. Unmarked XBN APIs retain
+    // their richer semantics; the signature binds the marker to the archive.
+    fn validate_native_records(&self) -> Result<(), String> {
+        if self.native_return_abi.is_none() {
+            return Ok(());
+        }
+        if !self.has_record_return()
+            || !self.aliases.is_empty()
+            || !self.enums.is_empty()
+            || !self.interfaces.is_empty()
+        {
+            return Err("record_v1 requires a native API of functions and plain data structs with a struct result".into());
+        }
+        let names: HashSet<_> = self.structs.iter().map(|s| &s.name).collect();
+        let supported = |t: &Ty, allow_record: bool| {
+            matches!(t, Ty::Name(n) if
+            matches!(n.as_str(), "int" | "float" | "bool" | "byte" | "str" | "bytes") || (allow_record && names.contains(n)))
+        };
+        for s in &self.structs {
+            if s.constructor.is_some() || !s.implements.is_empty() || !s.methods.is_empty() {
+                return Err(format!(
+                    "{}: native records cannot have a constructor, interfaces or methods",
+                    s.name
+                ));
+            }
+            for f in &s.fields {
+                if f.private || f.has_default || !supported(&f.ty, true) {
+                    return Err(format!(
+                        "{}.{}: invalid native field (type, visibility or default)",
+                        s.name, f.name
+                    ));
+                }
+            }
+        }
+        let mut functions = HashSet::new();
+        for f in &self.functions {
+            if !functions.insert(&f.name)
+                || f.property
+                || f.params
+                    .iter()
+                    .any(|p| p.private || p.has_default || !supported(&p.ty, false))
+                || f.result.as_ref().is_some_and(|r| !supported(r, true))
+            {
+                return Err(format!(
+                    "{}: invalid native function (overload, property, argument or return type)",
+                    f.name
+                ));
+            }
+        }
+        Ok(())
+    }
     pub fn normalize(&mut self) -> Result<(), String> {
+        self.validate_native_records()?;
         // Preserve the original definitions while replacing references. Work
         // is bounded across the whole file, not independently per alias.
         let originals = std::mem::take(&mut self.aliases);
