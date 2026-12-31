@@ -57,7 +57,8 @@ def check_metadata_mismatch(compiler, package, original, consume):
     """Valid, independently parseable metadata must match the linked archive."""
     package.rename(original)
     for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI",
-                   "removed copy ABI", "native result", "unknown native ABI", "missing native ABI"):
+                   "removed copy ABI", "native result", "unknown native ABI", "missing native ABI",
+                   "method result", "method contract", "unknown method ABI", "missing method ABI"):
         with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
             for member in src.namelist():
                 data = src.read(member)
@@ -84,18 +85,29 @@ def check_metadata_mismatch(compiler, package, original, consume):
                         fn["result"] = "Ticket"
                     elif change == "unknown native ABI":
                         api["native_ref_abi"] = "opaque_v999"
-                    else:
+                    elif change == "missing native ABI":
                         del api["native_ref_abi"]
+                    elif change == "method result":
+                        owner = next(r for r in api["native_methods"] if r["name"] == "Counter")
+                        method = next(f for f in owner["methods"] if f["name"] == "add")
+                        method["result"] = "Ticket"
+                    elif change == "method contract":
+                        owner = next(r for r in api["native_methods"] if r["name"] == "Counter")
+                        owner["implements"] = [c for c in owner["implements"] if c["name"] != "Closeable"]
+                    elif change == "unknown method ABI":
+                        api["native_method_abi"] = "methods_v999"
+                    else:
+                        del api["native_method_abi"]
                     data = json.dumps(api).encode()
                 dest.writestr(member, data)
         rejected = subprocess.run([compiler, "check", "main.xbn"], text=True,
                                   capture_output=True, **consume)
         assert rejected.returncode and rejected.stderr, (change, rejected)
-        if change in ("scalar result", "nested field", "complex result", "native result"):
+        if change in ("scalar result", "nested field", "complex result", "native result", "method result", "method contract"):
             assert "signature" in rejected.stderr.lower(), (change, rejected)
         else:
             assert any(word in rejected.stderr.lower() for word in
-                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "opaque_v999", "unknown variant")), (change, rejected)
+                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "opaque_v999", "methods_v999", "unknown variant")), (change, rejected)
     original.replace(package)
 
 
@@ -107,6 +119,15 @@ def check_native_rejections(compiler, app, consume):
         "module": ("import words\nimport foreign", "words.counter_get(foreign.new_counter(2))"),
         "type": ("import words", "words.counter_get(words.new_ticket(3))"),
         "argument": ("import words", "words.counter_add(4, 5)"),
+        "static-method": ("import words", "words.Counter.add(1)"),
+        "foreign-method": ("import foreign", "foreign.new_counter(1).add(2)"),
+        "wrong-method-argument": ("import words", "words.new_counter(1).use_other(words.new_ticket(2))"),
+        "wrong-method-label": ("import words", "words.new_counter(1).add(value=2)"),
+        "wrong-method-arity": ("import words", "words.new_counter(1).add()"),
+        "wrong-chain": ("import words", "words.new_counter(1).value().add(2)"),
+        "native-field": ("import words", "print(words.new_counter(1).resource)"),
+        "closeable-nominal": ("import words", "is_closed(words.new_ticket(1))"),
+        "context-nominal": ("import words", "with value = words.new_close_only()\n    print(0)\nendwith"),
         "json-encode": ("import words\nimport json", "json.encode(words.new_counter(1))"),
         "json-decode": ("import words\nimport json", 'json.decode[words.Counter]("{}")'),
     }
@@ -170,10 +191,14 @@ def main():
                 assert api.get("native_return_abi") == "record_v1", api
                 assert api.get("native_value_abi") == "read_only_v1", api
                 assert api.get("native_ref_abi") == "opaque_v1", api
-                assert set(api.get("native_refs", ())) == {"Counter", "Ticket"}, api
+                assert set(api.get("native_refs", ())) == {"Counter", "Ticket", "CloseOnly", "AliasCounter"}, api
+                assert api.get("native_method_abi") == "methods_v1", api
+                assert {owner["name"] for owner in api.get("native_methods", ())} == {
+                    "Counter", "Ticket", "CloseOnly", "AliasCounter"}, api
             else:
                 assert "native_return_abi" not in api, api
                 assert "native_value_abi" not in api, api
+                assert "native_method_abi" not in api and "native_methods" not in api, api
                 if module == "foreign":
                     assert api.get("native_ref_abi") == "opaque_v1", api
                     assert api.get("native_refs") == ["Counter"], api
@@ -205,8 +230,10 @@ def main():
                 # The opaque reference itself has the same lifetime and
                 # thread confinement, even for a Rust payload of just i64s.
                 for name in ("cannot_keep_native", "requires_native_send", "requires_native_sync",
-                             "requires_owned_send", "cannot_borrow_from_callback"):
+                             "requires_owned_send", "cannot_borrow_from_callback",
+                             "cannot_keep_return", "requires_return_send", "requires_return_sync"):
                     assert name in rejected.stderr, (name, rejected)
+                assert "cannot move out of `value` because it is borrowed" in rejected.stderr, rejected
                 # The doc-hidden SDK helpers which transfer raw owned words
                 # must not provide a safe Rust allocation leak path.
                 assert "E0133" in rejected.stderr, rejected
@@ -247,8 +274,8 @@ def main():
         # of counts; even an initialization failure must destroy it once.
         (app / "held.xbn").write_text("""import words
 let retained = words.new_counter(123)
-pub func retained_id() -> int
-    return words.counter_get(retained)
+pub func retained_counter() -> words.Counter
+    return retained
 endfunc
 """)
         lifetime = app / "lifetime.xbn"
@@ -258,15 +285,17 @@ import counts
 import env
 import system
 func main()
-    if held.retained_id() != 123 then
-        throw Error("lost native owner")
-    endif
-    let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
-    if mode == "error" then
-        throw ValueError("body failed")
-    elseif mode == "exit" then
-        system.exit(7)
-    endif
+    with manager = held.retained_counter()
+        if manager.value() != 123 then
+            throw Error("lost native owner")
+        endif
+        let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
+        if mode == "error" then
+            throw ValueError("body failed")
+        elseif mode == "exit" then
+            system.exit(7)
+        endif
+    endwith
 endfunc
 """)
         lifetime_exe = app / ("life.exe" if os.name == "nt" else "life")
@@ -289,6 +318,8 @@ endfunc
                 assert any(line.endswith(error) for line in result.stderr.splitlines()), result
             drops = [line for line in result.stderr.splitlines() if line.startswith("drop:counter:")]
             assert drops == ([] if actions.startswith("words.init=error") else ["drop:counter:123"]), result
+            exits = [line for line in result.stderr.splitlines() if line.startswith("exit:counter:")]
+            assert exits == ([] if ".init=" in actions else ["exit:counter:123"]), result
             assert "生存オブジェクト" not in result.stderr, result
         # Source-backed and independently built Rust modules share one XBN runtime.
         source = app / "numbers.xbn"
@@ -304,7 +335,7 @@ endfunc
                          '    let copied = words.echo_ints([11, 13])\n'
                          '    print(numbers.twice(copied[1]))\n'
                          '    let counter = words.new_counter(10)\n'
-                         '    print(numbers.twice(words.counter_add(counter, 2)), foreign.counter_get(foreign.new_counter(8)))\nendfunc\n')
+                         '    print(numbers.twice(counter.add(amount=2).value()), foreign.counter_get(foreign.new_counter(8)))\nendfunc\n')
         mixed_output = "[ok] 20\n12\n26\n24 8\n"
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")

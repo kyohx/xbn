@@ -1398,6 +1398,102 @@ endfunc
     }
 
     #[test]
+    fn opaque_method_pins_reference_before_evaluating_explicit_arguments() {
+        use std::collections::HashMap;
+        use xb_semantic::{LibraryPlan, Module, ModuleId, analyze_linked_project};
+        let source = parse(
+            "import sdk\nfunc invoke(value: sdk.Session) -> sdk.Session\nreturn value.apply(sdk.open())\nendfunc\nfunc main()\nendfunc",
+        ).unwrap();
+        let mut sdk = parse(
+            "pub struct Session\nfunc apply(other:Session)->Session\nendfunc\nendstruct\npub func open()->Session\nendfunc",
+        ).unwrap();
+        let xb_syntax::Item::Struct {
+            name,
+            methods,
+            implements,
+            ..
+        } = &mut sdk.items[0]
+        else {
+            unreachable!()
+        };
+        sdk.items[0] = xb_syntax::Item::NativeReference {
+            name: name.clone(),
+            methods: std::mem::take(methods),
+            implements: std::mem::take(implements),
+        };
+        let (hir, _) = analyze_linked_project(
+            &[
+                Module {
+                    program: &source,
+                    imports: HashMap::from([("sdk".into(), ModuleId(1))]),
+                },
+                Module {
+                    program: &sdk,
+                    imports: HashMap::new(),
+                },
+            ],
+            &[ModuleId(1), ModuleId(0)],
+            false,
+            &LibraryPlan {
+                export: None,
+                imports: HashMap::from([(1, "sdk".into())]),
+            },
+        )
+        .unwrap();
+        let imported = |suffix: &str| {
+            let (&id, _) = hir
+                .libraries
+                .imports
+                .iter()
+                .find(|(_, s)| s.ends_with(suffix))
+                .unwrap();
+            FunctionId(id)
+        };
+        let method = imported("_m_7_Session_5_apply_0_1");
+        let open = imported("_f_0__4_open_0_0");
+        let mir = lower(&hir);
+        let caller = &mir.functions[0];
+        let receiver = caller
+            .blocks
+            .iter()
+            .find_map(|b| match &b.terminator {
+                Some(Terminator::Call {
+                    target: CallTarget::Direct(id),
+                    args,
+                    ..
+                }) if *id == method => {
+                    assert_eq!(args.len(), 2);
+                    Some(args[0])
+                }
+                _ => None,
+            })
+            .unwrap();
+        let argument_call = caller
+            .blocks
+            .iter()
+            .find(|b| {
+                matches!(
+                    b.terminator,
+                    Some(Terminator::Call { target: CallTarget::Direct(id), .. }) if id == open
+                )
+            })
+            .unwrap();
+        assert!(
+            argument_call
+                .instructions
+                .iter()
+                .any(|op| matches!(op, Instruction::Retain { value } if *value == receiver))
+        );
+        assert!(!caller.blocks.iter().any(|b| matches!(
+            b.terminator,
+            Some(Terminator::Call {
+                target: CallTarget::Runtime(Operation::CopyStruct),
+                ..
+            })
+        )));
+    }
+
+    #[test]
     fn contract_reads_are_specialized_to_the_same_pinned_direct_method_call() {
         let src = "interface Reads\nfunc read() -> int\nendinterface\n\
                    struct S implements Reads\nv:int\nfunc read() -> int\nreturn self.v\nendfunc\nendstruct\n\

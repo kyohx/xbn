@@ -945,7 +945,8 @@ fn call_result_evidence(
         target: receiver,
         name,
     } = &target.kind
-        && let Some(Type::Struct(id)) = cached_evidence(a, receiver, cache)
+        && let Some(Type::Struct(id) | Type::NativeReference(id)) =
+            cached_evidence(a, receiver, cache)
         && let Some(methods) = a.lookup_methods(&id, name).ok()?
     {
         return common_result(

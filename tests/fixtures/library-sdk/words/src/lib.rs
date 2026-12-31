@@ -1,7 +1,7 @@
 #[path = "../../hooks.rs"]
 mod hooks;
 use xb_library_sdk::{
-    Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef, NativeOwned, NativeRef,
+    Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef, NativeOwned, NativeRef, NativeReturn,
 };
 include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
 
@@ -247,19 +247,164 @@ fn cannot_return_raw_word(pending: xb_library_sdk::boundary::PendingRecord) {
 use std::sync::atomic::{AtomicI64, Ordering};
 
 static COUNTER_DROPS: AtomicI64 = AtomicI64::new(0);
+static RESOURCE_DROPS: AtomicI64 = AtomicI64::new(0);
+
+// The resource and its XBN-held object have independent lifetimes.
+struct Resource(i64);
+
+impl Drop for Resource {
+    fn drop(&mut self) {
+        RESOURCE_DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 struct Counter {
     initial: i64,
-    value: i64,
+    resource: Option<Resource>,
+    enters: i64,
+    exits: i64,
+}
+
+fn checked_add(a: i64, b: i64) -> Result<i64, Error> {
+    a.checked_add(b)
+        .ok_or_else(|| Error::value("counter overflow"))
 }
 
 impl Counter {
     fn new(initial: i64) -> Self {
         Self {
             initial,
-            value: initial,
+            resource: Some(Resource(initial)),
+            enters: 0,
+            exits: 0,
         }
     }
+
+    fn current(&self) -> Result<i64, Error> {
+        self.resource
+            .as_ref()
+            .map(|r| r.0)
+            .ok_or_else(|| Error::value("counter closed"))
+    }
+
+    fn apply(&mut self, amount: i64) -> Result<i64, Error> {
+        let resource = self
+            .resource
+            .as_mut()
+            .ok_or_else(|| Error::value("counter closed"))?;
+        resource.0 = checked_add(resource.0, amount)?;
+        Ok(resource.0)
+    }
+
+    fn value(this: NativeRef<'_, Self>) -> Result<i64, Error> {
+        this.borrow()?.current()
+    }
+
+    fn add<'call>(
+        this: NativeRef<'call, Self>,
+        amount: i64,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        this.borrow_mut()?.apply(amount)?;
+        Ok(this.into())
+    }
+
+    fn fork<'call>(
+        this: NativeRef<'call, Self>,
+        amount: i64,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        let value = checked_add(this.borrow()?.current()?, amount)?;
+        Ok(NativeOwned::new(Self::new(value)).into())
+    }
+
+    fn use_other<'call>(
+        this: NativeRef<'call, Self>,
+        other: NativeRef<'call, Self>,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        this.borrow()?.current()?;
+        other.borrow()?.current()?;
+        Ok(other.into())
+    }
+
+    fn add_values<'call>(
+        this: NativeRef<'call, Self>,
+        values: ArrayRef<'call, i64>,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        let mut amount = 0;
+        for value in values.iter() {
+            amount = checked_add(amount, value?)?;
+        }
+        this.borrow_mut()?.apply(amount)?;
+        Ok(this.into())
+    }
+
+    fn snapshot(this: NativeRef<'_, Self>) -> Result<xbn_types::Sample, Error> {
+        sample(this.borrow()?.current()?)
+    }
+
+    fn close(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        let retired = this.borrow_mut()?.resource.take();
+        drop(retired);
+        Ok(())
+    }
+
+    fn is_closed(this: NativeRef<'_, Self>) -> Result<bool, Error> {
+        Ok(this.borrow()?.resource.is_none())
+    }
+
+    fn enter<'call>(this: NativeRef<'call, Self>) -> Result<NativeReturn<'call, Self>, Error> {
+        {
+            let mut counter = this.borrow_mut()?;
+            counter.enters += 1;
+            counter.current()?;
+            if counter.initial == -70 {
+                return Err(Error::value("intentional enter failure"));
+            }
+        }
+        Ok(this.into())
+    }
+
+    fn exit(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        let initial = {
+            let mut counter = this.borrow_mut()?;
+            counter.exits += 1;
+            counter.initial
+        };
+        if std::env::var_os("XBN_TEST_SDK_DROPS").is_some() {
+            eprintln!("exit:counter:{initial}");
+        }
+        Self::close(this)?;
+        if initial == -80 {
+            return Err(Error::value("intentional exit failure"));
+        }
+        Ok(())
+    }
+
+    // Test observations remain readable after close.
+    fn enter_calls(this: NativeRef<'_, Self>) -> Result<i64, Error> {
+        Ok(this.borrow()?.enters)
+    }
+
+    fn exit_calls(this: NativeRef<'_, Self>) -> Result<i64, Error> {
+        Ok(this.borrow()?.exits)
+    }
+
+    fn cast_counter<'call>(
+        this: NativeRef<'call, Self>,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        // AliasCounter is the same Rust type but a different ABI token.
+        // The runtime must refuse returning its borrowed alias as Counter.
+        Ok(this.into())
+    }
+}
+
+fn resource_drops() -> Result<i64, Error> {
+    Ok(RESOURCE_DROPS.load(Ordering::Relaxed))
+}
+
+type AliasCounter = Counter;
+
+fn new_alias_counter(initial: i64) -> Result<NativeOwned<AliasCounter>, Error> {
+    Ok(NativeOwned::new(Counter::new(initial)))
 }
 
 impl Drop for Counter {
@@ -279,16 +424,11 @@ fn new_counter(initial: i64) -> Result<NativeOwned<Counter>, Error> {
 }
 
 fn counter_get(value: NativeRef<'_, Counter>) -> Result<i64, Error> {
-    Ok(value.borrow()?.value)
+    value.borrow()?.current()
 }
 
 fn counter_add(value: NativeRef<'_, Counter>, amount: i64) -> Result<i64, Error> {
-    let mut counter = value.borrow_mut()?;
-    counter.value = counter
-        .value
-        .checked_add(amount)
-        .ok_or_else(|| Error::value("counter overflow"))?;
-    Ok(counter.value)
+    value.borrow_mut()?.apply(amount)
 }
 
 fn counter_conflict(
@@ -299,11 +439,7 @@ fn counter_conflict(
     // before modifying either object.
     let mut first = first.borrow_mut()?;
     let second = second.borrow()?;
-    first.value = first
-        .value
-        .checked_add(second.value)
-        .ok_or_else(|| Error::value("counter overflow"))?;
-    Ok(first.value)
+    first.apply(second.current()?)
 }
 
 fn counter_read_pair(
@@ -312,10 +448,7 @@ fn counter_read_pair(
 ) -> Result<i64, Error> {
     let first = first.borrow()?;
     let second = second.borrow()?;
-    first
-        .value
-        .checked_add(second.value)
-        .ok_or_else(|| Error::value("counter overflow"))
+    checked_add(first.current()?, second.current()?)
 }
 
 fn counter_drops() -> Result<i64, Error> {
@@ -337,10 +470,63 @@ fn counter_panic(value: NativeRef<'_, Counter>) -> Result<(), Error> {
 
 struct Ticket {
     serial: i64,
+    closed: bool,
+}
+
+impl Ticket {
+    fn enter<'call>(this: NativeRef<'call, Self>) -> Result<NativeReturn<'call, Counter>, Error> {
+        let ticket = this.borrow()?;
+        if ticket.closed {
+            return Err(Error::value("ticket closed"));
+        }
+        Ok(NativeOwned::new(Counter::new(ticket.serial)).into())
+    }
+
+    fn exit(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        Self::close(this)
+    }
+
+    fn close(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        this.borrow_mut()?.closed = true;
+        Ok(())
+    }
+
+    fn is_closed(this: NativeRef<'_, Self>) -> Result<bool, Error> {
+        Ok(this.borrow()?.closed)
+    }
 }
 
 fn new_ticket(serial: i64) -> Result<NativeOwned<Ticket>, Error> {
-    Ok(NativeOwned::new(Ticket { serial }))
+    Ok(NativeOwned::new(Ticket {
+        serial,
+        closed: false,
+    }))
+}
+
+// Context-manager-shaped methods do not imply the nominal interface.
+struct CloseOnly(bool);
+
+impl CloseOnly {
+    fn close(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        this.borrow_mut()?.0 = true;
+        Ok(())
+    }
+
+    fn is_closed(this: NativeRef<'_, Self>) -> Result<bool, Error> {
+        Ok(this.borrow()?.0)
+    }
+
+    fn enter<'call>(this: NativeRef<'call, Self>) -> Result<NativeReturn<'call, Self>, Error> {
+        Ok(this.into())
+    }
+
+    fn exit(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        Self::close(this)
+    }
+}
+
+fn new_close_only() -> Result<NativeOwned<CloseOnly>, Error> {
+    Ok(NativeOwned::new(CloseOnly(false)))
 }
 
 fn ticket_get(value: NativeRef<'_, Ticket>) -> Result<i64, Error> {
@@ -350,6 +536,29 @@ fn ticket_get(value: NativeRef<'_, Ticket>) -> Result<i64, Error> {
 #[cfg(feature = "read-only-negative")]
 mod negative_native {
     use super::*;
+
+    fn cannot_keep_return(value: NativeRef<'_, Counter>) -> NativeReturn<'static, Counter> {
+        value.into()
+    }
+
+    fn cannot_send_return(value: NativeReturn<'_, Counter>) {
+        fn requires_return_send<T: Send>(_: T) {}
+        requires_return_send(value);
+    }
+
+    fn cannot_share_return(value: NativeReturn<'_, Counter>) {
+        fn requires_return_sync<T: Sync>(_: T) {}
+        requires_return_sync(value);
+    }
+
+    fn cannot_return_while_borrowed<'call>(
+        value: NativeRef<'call, Counter>,
+    ) -> Result<NativeReturn<'call, Counter>, Error> {
+        let guard = value.borrow_mut()?;
+        let result = value.into();
+        drop(guard);
+        Ok(result)
+    }
 
     fn cannot_keep_native(value: NativeRef<'_, Counter>) -> NativeRef<'static, Counter> {
         value

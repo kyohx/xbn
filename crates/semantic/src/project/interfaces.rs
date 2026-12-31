@@ -121,7 +121,7 @@ impl<'a> World<'a> {
                 Ok::<_, std::convert::Infallible>(qualify(world, caller, t))
             })
             .unwrap();
-            if let Type::Struct(n) | Type::Enum(n) = &mut copy
+            if let Type::Struct(n) | Type::Enum(n) | Type::NativeReference(n) = &mut copy
                 && n.module != caller.0
             {
                 let qualifier = world.modules[caller.0]

@@ -483,3 +483,208 @@ func test_native_reference_cleanup()
     test.assert_equal(words.counter_get(words.new_counter(3)), 3)
     test.assert_equal(words.counter_drops(), before + 19)
 endfunc
+
+func replace_counter_slot(items: words.Counter[]) -> int
+    items[0] = words.new_counter(90)
+    return 3
+endfunc
+
+func test_native_methods_chain()
+    let counter = words.new_counter(10)
+    let retained = counter.add(amount=2).add_values(values=[3, 4])
+    test.assert_equal(counter.value(), 19)
+    test.assert_equal(retained.value(), 19)
+    test.assert_equal(counter.snapshot().id, 19)
+    test.assert_equal(counter.fork(amount=1).value(), 20)
+    test.assert_equal(counter.value(), 19)
+
+    let other = words.new_counter(8)
+    let returned = counter.use_other(other=other).add(5)
+    test.assert_equal(other.value(), 13)
+    test.assert_equal(returned.value(), 13)
+    test.assert_equal(counter.value(), 19)
+
+    let before = words.counter_drops()
+    let temporary = words.new_counter(4).add(3)
+    test.assert_equal(words.counter_drops(), before)
+    test.assert_equal(temporary.value(), 7)
+
+    ' The original receiver must survive an argument's replacement of its
+    ' only stored owner, and the alias result refers to the original.
+    let slots = [words.new_counter(11)]
+    let previous = slots[0].add(replace_counter_slot(slots))
+    test.assert_equal(previous.value(), 14)
+    test.assert_equal(slots[0].value(), 90)
+endfunc
+
+func close_through[T: Closeable](resource: T) -> bool
+    resource.close()
+    return is_closed(resource)
+endfunc
+
+func native_enter_and_return[R, M: ContextManager[R]](manager: M) -> R
+    with result = manager
+        return result
+    endwith
+endfunc
+
+func test_native_method_interfaces()
+    let resource = words.new_counter(21)
+    let shared = resource
+    test.assert(not is_closed(resource))
+    test.assert(close_through(shared))
+    test.assert(is_closed(resource))
+    try
+        resource.add(1)
+        test.assert(false, "closed resources reject normal operations")
+    catch err: ValueError
+    endtry
+    try
+        resource.value()
+        test.assert(false, "closed resources reject reads")
+    catch err: ValueError
+    endtry
+
+    let close_only = words.new_close_only()
+    test.assert(close_through(close_only))
+
+    ' Ticket's enter returns a different type and an independent object.
+    ' Its exit must operate on Ticket, not the returned Counter.
+    let ticket = words.new_ticket(31)
+    let opened = native_enter_and_return(ticket)
+    test.assert(ticket.is_closed())
+    test.assert(not is_closed(opened))
+    test.assert_equal(opened.value(), 31)
+    test.assert_equal(opened.add(2).value(), 33)
+
+    let manager = words.new_counter(40)
+    let kept = native_enter_and_return(manager)
+    test.assert(is_closed(kept))
+    test.assert(is_closed(manager))
+    test.assert_equal(manager.enter_calls(), 1)
+    test.assert_equal(manager.exit_calls(), 1)
+endfunc
+
+func test_native_with_control_flow()
+    let manager = words.new_counter(10)
+    with session = manager
+        test.assert_equal(session.add(1).value(), 11)
+        test.assert_equal(manager.value(), 11)
+        session.close()
+        test.assert(is_closed(manager))
+    endwith
+    test.assert_equal(manager.enter_calls(), 1)
+    test.assert_equal(manager.exit_calls(), 1)
+
+    let first = words.new_counter(1)
+    let second = words.new_counter(2)
+    let items = [first, second]
+    for i = 0 to 1
+        with session = items[i]
+            test.assert_equal(session.value(), i + 1)
+            if i == 0 then
+                continue
+            endif
+            break
+        endwith
+    next
+    test.assert(is_closed(first) and is_closed(second))
+    test.assert_equal(first.exit_calls(), 1)
+    test.assert_equal(second.exit_calls(), 1)
+
+    let exception_manager = words.new_counter(3)
+    try
+        with session = exception_manager
+            throw IndexError("body")
+        endwith
+        test.assert(false, "body exception was lost")
+    catch err: IndexError
+    endtry
+    test.assert(is_closed(exception_manager))
+    test.assert_equal(exception_manager.exit_calls(), 1)
+endfunc
+
+func test_native_with_failures()
+    let bad_enter = words.new_counter(-70)
+    try
+        with session = bad_enter
+            test.assert(false, "failed enter must not execute body")
+        endwith
+        test.assert(false, "enter failure was lost")
+    catch err: ValueError
+    endtry
+    test.assert(not is_closed(bad_enter))
+    test.assert_equal(bad_enter.enter_calls(), 1)
+    test.assert_equal(bad_enter.exit_calls(), 0)
+    bad_enter.close()
+
+    let outer = words.new_counter(4)
+    let bad_exit = words.new_counter(-80)
+    try
+        with first = outer
+            with second = bad_exit
+                throw IndexError("body")
+            endwith
+        endwith
+        test.assert(false, "exit failure was lost")
+    catch err: ValueError
+        ' The exit failure replaces the body's IndexError.
+        test.assert(is_closed(bad_exit))
+    endtry
+    test.assert(is_closed(outer))
+    test.assert_equal(outer.exit_calls(), 1)
+    test.assert_equal(bad_exit.exit_calls(), 1)
+
+    let returning = words.new_counter(-80)
+    try
+        let discarded = native_enter_and_return(returning)
+        test.assert(false, "exit failure must cancel a pending return")
+    catch err: ValueError
+    endtry
+    test.assert(is_closed(returning))
+    test.assert_equal(returning.exit_calls(), 1)
+endfunc
+
+func reject_native_alias_token()
+    let value = words.new_alias_counter(5)
+    let before = words.counter_drops()
+    for i = 1 to 2
+        try
+            value.cast_counter()
+            test.assert(false, "Rust type aliases must not bypass XBN nominal identity")
+        catch err: ValueError
+        endtry
+        test.assert_equal(words.counter_drops(), before)
+    next
+endfunc
+
+func make_closed_native_cycle()
+    let links: CounterCycle[] = []
+    let manager = words.new_counter(9)
+    manager.close()
+    manager.close()
+    manager.exit()
+    let node = CounterCycle(links, manager)
+    append(links, node)
+    test.assert(is_closed(links[0].value))
+endfunc
+
+func test_native_method_cleanup()
+    let before = words.counter_drops()
+    let resources = words.resource_drops()
+    reject_native_alias_token()
+    test.assert_equal(words.counter_drops(), before + 1)
+    test.assert_equal(words.resource_drops(), resources + 1)
+
+    for i = 1 to 16
+        make_closed_native_cycle()
+    next
+    let steps = 0
+    while gc.pending()
+        gc.collect()
+        steps += 1
+        test.assert(steps < 20000)
+    endwhile
+    test.assert_equal(words.counter_drops(), before + 17)
+    test.assert_equal(words.resource_drops(), resources + 17)
+endfunc

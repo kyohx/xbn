@@ -14,6 +14,7 @@ use xb_abi::library::copy::OK;
 type Dispose = unsafe extern "C" fn(*mut c_void);
 type Create = unsafe extern "C" fn(*mut c_void, *const c_void, Dispose, *mut i64) -> i32;
 type Read = unsafe extern "C" fn(i64, *const c_void, *mut *mut c_void) -> i32;
+type Share = unsafe extern "C" fn(i64, *const c_void, *mut i64) -> i32;
 
 /// An owned Rust result that can be transferred to the XBN runtime. The
 /// payload must be owned Rust data, not a call-scoped XBN reference.
@@ -99,6 +100,8 @@ unsafe extern "C" fn dispose<T: 'static>(ptr: *mut c_void) {
 /// ```
 pub struct NativeRef<'call, T: 'static> {
     cell: &'call RefCell<T>,
+    // Only the generated alias-return adapter uses this compiler-rooted word.
+    word: i64,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -165,6 +168,7 @@ impl NativeScope {
         }
         Ok(NativeRef {
             cell: unsafe { &*ptr.cast::<RefCell<T>>() },
+            word,
             _thread: PhantomData,
         })
     }
@@ -211,6 +215,78 @@ pub unsafe fn return_native<T: 'static>(
     })
 }
 
+/// The result of a method returning a Rust-managed XBN reference. An owned
+/// result registers a fresh Rust object; an alias returns another XBN share
+/// of an object borrowed in this call. Neither form exposes an ABI word.
+///
+/// ```compile_fail
+/// use xb_library_sdk::NativeReturn;
+/// fn require_send<T: Send>() {}
+/// require_send::<NativeReturn<'static, i32>>();
+/// ```
+/// ```compile_fail
+/// use xb_library_sdk::NativeReturn;
+/// fn require_sync<T: Sync>() {}
+/// require_sync::<NativeReturn<'static, i32>>();
+/// ```
+/// ```compile_fail
+/// use xb_library_sdk::{NativeRef, NativeReturn};
+/// fn escape<'call>(value: NativeRef<'call, i32>) -> NativeReturn<'static, i32> {
+///     value.into()
+/// }
+/// ```
+pub enum NativeReturn<'call, T: 'static> {
+    Owned(NativeOwned<T>),
+    Alias(NativeRef<'call, T>),
+}
+
+impl<'call, T: 'static> From<NativeOwned<T>> for NativeReturn<'call, T> {
+    fn from(value: NativeOwned<T>) -> Self {
+        Self::Owned(value)
+    }
+}
+
+impl<'call, T: 'static> From<NativeRef<'call, T>> for NativeReturn<'call, T> {
+    fn from(value: NativeRef<'call, T>) -> Self {
+        Self::Alias(value)
+    }
+}
+
+/// # Safety
+/// The token identifies the declared return type T of this publisher. All
+/// alias arguments remain compiler-rooted until this wrapper returns. The
+/// create/share/discard services belong to the caller's runtime. Share
+/// validates the alias's owner/type and acquires exactly one owned XBN share;
+/// discard releases it if the result is not published.
+pub unsafe fn return_native_result<T: 'static>(
+    value: NativeReturn<'_, T>,
+    token: *const c_void,
+    create: Create,
+    share: Share,
+    discard: unsafe extern "C" fn(i64),
+) -> Result<PendingRecord, Error> {
+    match value {
+        NativeReturn::Owned(owned) => unsafe { return_native(owned, token, create, discard) },
+        NativeReturn::Alias(alias) => {
+            if token.is_null() {
+                return Err(Error::value("invalid native reference result"));
+            }
+            let mut word = 0;
+            let status = unsafe { share(alias.word, token, &mut word) };
+            if status != OK || word == 0 {
+                return Err(Error::value(
+                    "invalid native reference result (type or owner)",
+                ));
+            }
+            Ok(PendingRecord {
+                word,
+                discard,
+                _thread: PhantomData,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +311,7 @@ mod tests {
         ptr: *mut c_void,
         token: *const c_void,
         dispose: Dispose,
+        shares: usize,
     }
 
     thread_local! {
@@ -258,6 +335,7 @@ mod tests {
                 ptr,
                 token,
                 dispose,
+                shares: 1,
             });
             unsafe { out.write(WORD) };
             OK
@@ -289,11 +367,37 @@ mod tests {
         })
     }
 
+    unsafe extern "C" fn share(word: i64, token: *const c_void, out: *mut i64) -> i32 {
+        REG.with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                return INVALID;
+            };
+            let Some(reg) = slot.as_mut() else {
+                return INVALID;
+            };
+            if word != WORD || reg.token != token || out.is_null() {
+                return INVALID;
+            }
+            reg.shares += 1;
+            unsafe { out.write(word) };
+            OK
+        })
+    }
+
     unsafe extern "C" fn discard(word: i64) {
         if word != WORD {
             return;
         }
-        let reg = REG.with(|cell| cell.borrow_mut().take());
+        let reg = REG.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let current = slot.as_mut()?;
+            current.shares -= 1;
+            if current.shares == 0 {
+                slot.take()
+            } else {
+                None
+            }
+        });
         if let Some(reg) = reg {
             unsafe { (reg.dispose)(reg.ptr) };
         }
@@ -430,5 +534,83 @@ mod tests {
         assert_eq!(drops.get(), 6);
         assert_eq!(Rc::strong_count(&drops), 1);
         REG.with(|cell| assert!(cell.borrow().is_none()));
+    }
+
+    #[test]
+    fn method_result_owned_and_alias_transfer_exactly_one_share() {
+        let drops = Rc::new(Cell::new(0));
+
+        // The owned arm uses the same factory registration contract.
+        let pending = unsafe {
+            return_native_result(owner(&drops, false).into(), a(), create, share, discard)
+        }
+        .unwrap();
+        let word = unsafe { pending.publish() };
+        assert_eq!(word, WORD);
+        let shares = || REG.with(|cell| cell.borrow().as_ref().map_or(0, |r| r.shares));
+        assert_eq!(shares(), 1);
+
+        let alias = unsafe {
+            with_native_refs(|scope| {
+                let reference = scope.read_native::<Probe>(word, a(), read)?;
+                reference.borrow_mut()?.value += 1;
+                let pending = return_native_result(reference.into(), a(), create, share, discard)?;
+                Ok(pending.publish())
+            })
+        }
+        .unwrap();
+        assert_eq!(word, alias);
+        assert_eq!(shares(), 2);
+
+        // Distinct nominal declarations may use the same Rust payload type.
+        // A mismatched result token must not transfer the existing owner.
+        unsafe {
+            with_native_refs(|scope| {
+                let reference = scope.read_native::<Probe>(word, a(), read)?;
+                let wrong = return_native_result(reference.into(), b(), create, share, discard)
+                    .err()
+                    .unwrap();
+                assert_eq!(wrong.kind, 1);
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert_eq!(shares(), 2);
+        assert_eq!(drops.get(), 0);
+
+        // A pending alias is rolled back if the wrapper unwinds.
+        let caught = catch_unwind(AssertUnwindSafe(|| unsafe {
+            let _: Result<(), Error> = with_native_refs(|scope| {
+                let reference = scope.read_native::<Probe>(word, a(), read)?;
+                let _pending = return_native_result(reference.into(), a(), create, share, discard)?;
+                assert_eq!(shares(), 3);
+                panic!("after acquiring share");
+            });
+        }));
+        assert!(caught.is_err());
+        assert_eq!(shares(), 2);
+
+        // Removing the original owner doesn't invalidate the method result.
+        unsafe {
+            discard(word);
+            assert_eq!(shares(), 1);
+            with_native_refs(|scope| {
+                let result = scope.read_native::<Probe>(alias, a(), read)?;
+                assert_eq!(result.borrow()?.value, 8);
+                Ok(())
+            })
+            .unwrap();
+            discard(alias);
+        }
+        assert_eq!(shares(), 0);
+        assert_eq!(drops.get(), 1);
+        assert_eq!(Rc::strong_count(&drops), 1);
+    }
+
+    #[test]
+    fn native_method_view_sizes_fit_metadata_budget() {
+        let word = std::mem::size_of::<usize>();
+        assert_eq!(std::mem::size_of::<NativeRef<'static, i32>>(), 2 * word);
+        assert!(std::mem::size_of::<NativeReturn<'static, i32>>() <= 4 * word);
     }
 }

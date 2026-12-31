@@ -34,7 +34,9 @@ pub mod boundary {
     mod value_copy;
     mod views;
     use super::Error;
-    pub use native::{NativeOwned, NativeRef, NativeScope, return_native, with_native_refs};
+    pub use native::{
+        NativeOwned, NativeRef, NativeReturn, NativeScope, return_native, return_native_result, with_native_refs,
+    };
     use std::panic::{AssertUnwindSafe, catch_unwind};
     pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
     pub use views::{
@@ -186,4 +188,4 @@ pub use boundary::Array;
 pub use boundary::{ArrayRef, BytesRef, DictRef, MatrixRef, ViewValue};
 
 /// Typed, thread-confined Rust-owned results and call-scoped shared references.
-pub use boundary::{NativeOwned, NativeRef};
+pub use boundary::{NativeOwned, NativeRef, NativeReturn};

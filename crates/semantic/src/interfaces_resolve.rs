@@ -68,7 +68,7 @@ impl InterfaceContracts {
                 .as_ref()
                 .filter(|c| c.decl == context_manager::ID)
                 .cloned(),
-            Type::Struct(n) => self
+            Type::Struct(n) | Type::NativeReference(n) => self
                 .implements
                 .get(&(n.module, n.item))?
                 .iter()
@@ -115,7 +115,7 @@ impl InterfaceContracts {
                 Type::Param(slot) => {
                     caller_bounds.get(*slot).and_then(Option::as_ref) == Some(&bound)
                 }
-                Type::Struct(id) => self
+                Type::Struct(id) | Type::NativeReference(id) => self
                     .implements
                     .get(&(id.module, id.item))
                     .is_some_and(|ids| ids.contains(&bound)),
@@ -298,66 +298,77 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
         };
         for (index, item) in input.program.items.iter().enumerate() {
             let id = (module, index);
-            let (constraints, params, public) = match item {
+            let native = matches!(item, Item::NativeReference { .. });
+            let (type_params, implements, constraints, public): (
+                &[Name],
+                &[ContractRef],
+                &[Option<ContractRef>],
+                bool,
+            ) = match item {
                 Item::Struct {
                     type_params,
                     implements,
                     constraints,
                     public,
                     ..
-                } => {
-                    if let Some(first) = implements.first() {
-                        if !type_params.is_empty() {
-                            return Err(report(Diagnostic::new(
-                                first.name.span,
-                                "ジェネリック構造体では implements を宣言できません".into(),
-                            )));
-                        }
-                        let mut declarations = Vec::with_capacity(implements.len());
-                        let mut seen = HashSet::with_capacity(implements.len());
-                        for reference in implements {
-                            let decl = resolve_reference(r, module, reference, &[], false)
-                                .map_err(report)?;
-                            if *public
-                                && (decl.decl == context_manager::ID
-                                    || r.modules.get(decl.decl.0).is_some_and(|input| {
-                                        matches!(
-                                            input.program.items[decl.decl.1],
-                                            Item::Interface { public: true, .. }
-                                        )
-                                    }))
-                                && let Some(hidden) =
-                                    decl.arguments.iter().find_map(|ty| private_nominal(r, ty))
-                            {
-                                return Err(report(Diagnostic::new(
-                                    reference.name.span,
-                                    format!(
-                                        "公開構造体が公開インターフェースを実装する型引数に非公開型 `{hidden}` は使えません"
-                                    ),
-                                )));
-                            }
-                            if !seen.insert(decl.clone()) {
-                                return Err(report(Diagnostic::new(
-                                    reference.name.span,
-                                    format!(
-                                        "implements に同じインターフェースが重複しています: {}",
-                                        reference.name.text
-                                    ),
-                                )));
-                            }
-                            declarations.push(decl);
-                        }
-                        result.implements.insert(id, declarations);
-                    }
-                    (constraints, type_params.as_slice(), *public)
-                }
-                Item::Function(f) => (&f.constraints, f.type_params.as_slice(), f.public),
+                } => (type_params, implements, constraints, *public),
+                Item::NativeReference { implements, .. } => (&[], implements, &[], true),
+                Item::Function(f) => (&f.type_params, &[], &f.constraints, f.public),
                 Item::Interface { name, .. } => {
                     result.names.insert(id, name.text.clone());
                     continue;
                 }
                 _ => continue,
             };
+            if let Some(first) = implements.first() {
+                if !type_params.is_empty() {
+                    return Err(report(Diagnostic::new(
+                        first.name.span,
+                        "ジェネリック構造体では implements を宣言できません".into(),
+                    )));
+                }
+                let mut declarations = Vec::with_capacity(implements.len());
+                let mut seen = HashSet::with_capacity(implements.len());
+                for reference in implements {
+                    let decl =
+                        resolve_reference(r, module, reference, &[], false).map_err(report)?;
+                    if native && !matches!(decl.decl, closeable::ID | context_manager::ID) {
+                        return Err(report(Diagnostic::new(
+                            reference.name.span,
+                            "Rust 管理型は組み込みのインターフェースだけを実装できます".into(),
+                        )));
+                    }
+                    if public
+                        && (decl.decl == context_manager::ID
+                            || r.modules.get(decl.decl.0).is_some_and(|input| {
+                                matches!(
+                                    input.program.items[decl.decl.1],
+                                    Item::Interface { public: true, .. }
+                                )
+                            }))
+                        && let Some(hidden) =
+                            decl.arguments.iter().find_map(|ty| private_nominal(r, ty))
+                    {
+                        return Err(report(Diagnostic::new(
+                            reference.name.span,
+                            format!(
+                                "公開構造体が公開インターフェースを実装する型引数に非公開型 `{hidden}` は使えません"
+                            ),
+                        )));
+                    }
+                    if !seen.insert(decl.clone()) {
+                        return Err(report(Diagnostic::new(
+                            reference.name.span,
+                            format!(
+                                "implements に同じインターフェースが重複しています: {}",
+                                reference.name.text
+                            ),
+                        )));
+                    }
+                    declarations.push(decl);
+                }
+                result.implements.insert(id, declarations);
+            }
             if constraints.iter().any(Option::is_some) {
                 let bounds = constraints
                     .iter()
@@ -365,7 +376,7 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                         reference
                             .as_ref()
                             .map(|reference| {
-                                resolve_reference(r, module, reference, params, public)
+                                resolve_reference(r, module, reference, type_params, public)
                             })
                             .transpose()
                     })
@@ -414,26 +425,25 @@ pub(super) fn collect(r: &Resolver<'_, '_>) -> Result<InterfaceContracts, Projec
                 diagnostic,
             };
             let bounds = result.bounds.get(&id).map_or(&[][..], Vec::as_slice);
-            let references = match item {
+            let (references, implements): (&[Option<ContractRef>], &[ContractRef]) = match item {
                 Item::Struct {
                     constraints,
                     implements,
                     ..
-                } => {
-                    if let Some(contracts) = result.implements.get(&id) {
-                        for (contract, reference) in contracts.iter().zip(implements) {
-                            for arg in &contract.arguments {
-                                result
-                                    .check_type(arg, &[], reference.name.span)
-                                    .map_err(report)?;
-                            }
-                        }
-                    }
-                    constraints
-                }
-                Item::Function(f) => &f.constraints,
+                } => (constraints, implements),
+                Item::NativeReference { implements, .. } => (&[], implements),
+                Item::Function(f) => (&f.constraints, &[]),
                 _ => continue,
             };
+            if let Some(contracts) = result.implements.get(&id) {
+                for (contract, reference) in contracts.iter().zip(implements) {
+                    for arg in &contract.arguments {
+                        result
+                            .check_type(arg, &[], reference.name.span)
+                            .map_err(report)?;
+                    }
+                }
+            }
             for (bound, reference) in bounds.iter().zip(references) {
                 if let (Some(bound), Some(reference)) = (bound, reference) {
                     for arg in &bound.arguments {
@@ -592,12 +602,17 @@ pub(super) fn check_implementations(
             let Some(required) = contracts.implements.get(&owner) else {
                 continue;
             };
-            let Item::Struct {
+            let (Item::Struct {
                 name: struct_name,
                 methods,
                 implements,
                 ..
-            } = item
+            }
+            | Item::NativeReference {
+                name: struct_name,
+                methods,
+                implements,
+            }) = item
             else {
                 unreachable!()
             };

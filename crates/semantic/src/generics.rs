@@ -241,7 +241,7 @@ pub(super) fn complete_contract_inference(
                     continue;
                 };
                 let candidates: &[types::Contract] = match receiver {
-                    Type::Struct(n) => self
+                    Type::Struct(n) | Type::NativeReference(n) => self
                         .contracts
                         .implements
                         .get(&(n.module, n.item))

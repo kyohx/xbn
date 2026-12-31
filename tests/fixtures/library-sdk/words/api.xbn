@@ -120,3 +120,84 @@ endfunc
 
 pub func ticket_get(value: Ticket) -> int
 endfunc
+
+
+pub struct Counter implements Closeable, ContextManager[Counter]
+    func value() -> int
+    endfunc
+
+    func add(amount: int) -> Counter
+    endfunc
+
+    func fork(amount: int) -> Counter
+    endfunc
+
+    func use_other(other: Counter) -> Counter
+    endfunc
+
+    func add_values(values: int[]) -> Counter
+    endfunc
+
+    func snapshot() -> Sample
+    endfunc
+
+    func close()
+    endfunc
+
+    func is_closed() -> bool
+    endfunc
+
+    func enter() -> Counter
+    endfunc
+
+    func exit()
+    endfunc
+
+    func enter_calls() -> int
+    endfunc
+
+    func exit_calls() -> int
+    endfunc
+endstruct
+
+pub struct Ticket implements ContextManager[Counter]
+    func enter() -> Counter
+    endfunc
+
+    func exit()
+    endfunc
+
+    func close()
+    endfunc
+
+    func is_closed() -> bool
+    endfunc
+endstruct
+
+pub struct CloseOnly implements Closeable
+    func close()
+    endfunc
+
+    func is_closed() -> bool
+    endfunc
+
+    func enter() -> CloseOnly
+    endfunc
+
+    func exit()
+    endfunc
+endstruct
+
+pub struct AliasCounter
+    func cast_counter() -> Counter
+    endfunc
+endstruct
+
+pub func new_close_only() -> CloseOnly
+endfunc
+
+pub func new_alias_counter(initial: int) -> AliasCounter
+endfunc
+
+pub func resource_drops() -> int
+endfunc

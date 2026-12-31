@@ -3,6 +3,8 @@ fn main() {
         .thread_safe("decorate")
         .reference_type("Counter")
         .reference_type("Ticket")
+        .reference_type("CloseOnly")
+        .reference_type("AliasCounter")
         .initialize("start")
         .finalize("finish")
         .generate("api.xbn")

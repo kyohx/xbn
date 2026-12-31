@@ -61,8 +61,20 @@ impl Api {
         }
         let mut items = Vec::new();
         for n in &self.native_refs {
+            let (methods, implements) =
+                if let Ok(i) = self.native_methods.binary_search_by(|s| s.name.cmp(n)) {
+                    let declaration = &self.native_methods[i];
+                    (
+                        ctx.functions(n, &declaration.methods, "m", &HashSet::new())?,
+                        ctx.contracts(&declaration.implements)?,
+                    )
+                } else {
+                    (vec![], vec![])
+                };
             items.push(Item::NativeReference {
                 name: ctx.spans.name(n)?,
+                methods,
+                implements,
             });
         }
         for a in &self.aliases {
@@ -275,9 +287,22 @@ impl Decode<'_> {
             .flatten()
             .map(|n| symbol(module, "c", &r.name, "", 0, n));
         self.check_symbols(&r.constructor_symbols, expected)?;
+        let implements = self.contracts(&r.implements)?;
+        Ok(Item::Struct {
+            name,
+            public: true,
+            fields,
+            methods,
+            constructor,
+            implements,
+            type_params: vec![],
+            constraints: vec![],
+        })
+    }
+
+    fn contracts(&mut self, values: &[Contract]) -> Result<Vec<ContractRef>, String> {
         let mut seen = HashSet::new();
-        let implements = r
-            .implements
+        values
             .iter()
             .map(|c| {
                 let arity =
@@ -300,17 +325,7 @@ impl Decode<'_> {
                         .collect::<Result<_, _>>()?,
                 })
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Item::Struct {
-            name,
-            public: true,
-            fields,
-            methods,
-            constructor,
-            implements,
-            type_params: vec![],
-            constraints: vec![],
-        })
+            .collect()
     }
 
     fn check_symbols(

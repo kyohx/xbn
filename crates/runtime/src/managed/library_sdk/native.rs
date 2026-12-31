@@ -83,6 +83,40 @@ pub unsafe extern "C" fn xbn_sdk_v1_native_ptr(
     OK
 }
 
+/// # Safety
+/// A nonzero word is a live managed allocation rooted by this invocation.
+/// The token is the return type/owner identity and the output is writable.
+/// On success this transfers exactly one *additional* owned XBN share to
+/// the output. It never clones or re-registers the Rust allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xbn_sdk_v1_share_native(
+    word: Word,
+    token: *const c_void,
+    out: *mut Word,
+) -> i32 {
+    if word == 0 || token.is_null() || out.is_null() {
+        return INVALID;
+    }
+    {
+        let Ok(object) = unsafe { object_at(&word) }.try_borrow() else {
+            return INVALID;
+        };
+        let Object::OpaqueNative(native) = &*object else {
+            return INVALID;
+        };
+        if native.token != token {
+            return INVALID;
+        }
+    }
+    // The compiler still owns the root, even after closing the object
+    // borrow. Acquire a distinct reference before publishing the result.
+    let Some(owner) = (unsafe { Handle::acquire(word) }) else {
+        return INVALID;
+    };
+    unsafe { out.write(owner.into_word()) };
+    OK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +284,88 @@ mod tests {
             3 * std::mem::size_of::<usize>()
         );
         eprintln!("Object size: {}", std::mem::size_of::<Object>());
+    }
+
+    #[test]
+    fn sharing_checks_identity_and_acquires_one_owner() {
+        use crate::managed::ownership::observe;
+        let counter = Rc::new(Cell::new(0));
+        let (root, ptr) = native(&counter);
+        let word = root.borrowed_word();
+        let shares = || {
+            let rc = unsafe { observe(word) };
+            Rc::strong_count(&rc)
+        };
+        assert_eq!(shares(), 1);
+        let mut out = -21;
+        for token in [b(), other_owner(), std::ptr::null()] {
+            assert_eq!(
+                unsafe { xbn_sdk_v1_share_native(word, token, &mut out) },
+                INVALID
+            );
+            assert_eq!(out, -21);
+            assert_eq!(shares(), 1);
+        }
+        assert_eq!(
+            unsafe { xbn_sdk_v1_share_native(0, a(), &mut out) },
+            INVALID
+        );
+        assert_eq!(
+            unsafe { xbn_sdk_v1_share_native(word, a(), std::ptr::null_mut()) },
+            INVALID
+        );
+        assert_eq!(out, -21);
+        let text = Handle::new(Object::Text("wrong kind".into()));
+        assert_eq!(
+            unsafe { xbn_sdk_v1_share_native(text.borrowed_word(), a(), &mut out) },
+            INVALID
+        );
+        assert_eq!(out, -21);
+        drop(text);
+        let object = root.borrow_mut();
+        assert_eq!(
+            unsafe { xbn_sdk_v1_share_native(word, a(), &mut out) },
+            INVALID
+        );
+        assert_eq!(out, -21);
+        drop(object);
+        assert_eq!(shares(), 1);
+
+        assert_eq!(unsafe { xbn_sdk_v1_share_native(word, a(), &mut out) }, OK);
+        assert_eq!(out, word);
+        assert_eq!(shares(), 2);
+        // Failure after the wrapper acquires an unpublished share releases
+        // only that share, leaving the original live.
+        unsafe { xb_release(out) };
+        assert_eq!(shares(), 1);
+        assert_eq!(lookup(word, a()), (OK, ptr));
+
+        assert_eq!(unsafe { xbn_sdk_v1_share_native(word, a(), &mut out) }, OK);
+        let alias = unsafe { Handle::from_owned_word(out) }.unwrap();
+        drop(root);
+        assert_eq!(lookup(alias.borrowed_word(), a()), (OK, ptr));
+        assert_eq!(counter.get(), 0);
+
+        // A collected cycle can hold another share of the same leaf without
+        // reclaiming the still-rooted method result.
+        let cycle = Handle::new_classified(
+            Object::Record(vec![Value::Ref(alias.clone()), Value::Nullable(None)]),
+            true,
+        );
+        {
+            let back = Handle::new(Object::Optional(Value::Record(cycle.clone())));
+            let mut object = cycle.borrow_mut();
+            let Object::Record(fields) = &mut *object else {
+                panic!("record")
+            };
+            fields[1] = Value::Nullable(Some(back));
+        }
+        drop(cycle);
+        gc::collect().unwrap();
+        assert_eq!(counter.get(), 0);
+        assert_eq!(lookup(alias.borrowed_word(), a()), (OK, ptr));
+        drop(alias);
+        assert_eq!(counter.get(), 1);
+        assert_eq!(xb_check_allocations(), 0);
     }
 }
