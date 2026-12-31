@@ -57,6 +57,7 @@ fn object(value: Object) -> Word {
 impl Object {
     // Published containers change their owned slots through this boundary. Literal
     // builders fill their slots before creating the object.
+    #[inline]
     fn edit_container(
         cell: &ownership::Allocation,
         edit: impl FnOnce(&mut Self) -> Result<bool, i32>,
