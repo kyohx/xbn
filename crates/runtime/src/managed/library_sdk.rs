@@ -1,6 +1,6 @@
 //! Versioned services for Rust-native library wrappers. Only C scalars and
 //! opaque, runtime-owned words cross the boundary; never transfer an allocator.
-use super::{Handle, Object, Word, exceptions, object, object_at};
+use super::{Handle, Object, Value, Word, exceptions, object, object_at};
 use xb_abi::{EXCEPTION_SIGNAL, ExceptionKind};
 
 /// # Safety
@@ -45,6 +45,90 @@ pub unsafe extern "C" fn xbn_sdk_v1_new_bytes(ptr: *const u8, len: usize, kind: 
         1 => object(Object::Bytes(bytes.to_vec())),
         _ => 0,
     }
+}
+
+/// # Safety
+/// `ptr` describes `len` readable C descriptors. Pointers of nonempty
+/// string/bytes fields must be readable for their declared lengths. The SDK
+/// keeps the whole Rust result alive during this call. Nothing is retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xbn_sdk_v1_new_record(
+    ptr: *const xb_abi::library::record::Field<'_>,
+    len: usize,
+) -> Word {
+    use xb_abi::library::record::{Field, RECORD};
+    if ptr.is_null() || len == 0 || len > isize::MAX as usize / size_of::<Field>() {
+        return 0;
+    }
+    let fields = unsafe { std::slice::from_raw_parts(ptr, len) };
+    if fields[0].kind() != RECORD {
+        return 0;
+    }
+    let mut it = fields.iter();
+    // Local owners clean up on all failures, including a trailing descriptor.
+    match unsafe { native_value(&mut it, 0) } {
+        Some(Value::Record(handle)) if it.len() == 0 => handle.into_word(),
+        _ => 0,
+    }
+}
+
+/// # Safety
+/// All descriptors satisfy the foreign pointer lifetime contract above.
+unsafe fn native_value<'a>(
+    it: &mut std::slice::Iter<'a, xb_abi::library::record::Field<'a>>,
+    depth: usize,
+) -> Option<Value> {
+    use xb_abi::library::record::*;
+    let f = it.next()?;
+    match f.kind() {
+        INT | FLOAT => Some(Value::Word(f.bits() as i64)),
+        BOOL if f.bits() <= 1 => Some(Value::Word(f.bits() as i64)),
+        BYTE if f.bits() <= 255 => Some(Value::Word(f.bits() as i64)),
+        TEXT | BYTES => {
+            let n = usize::try_from(f.bits()).ok()?;
+            let bytes = if n == 0 {
+                &[][..]
+            } else {
+                if f.ptr().is_null() || n > isize::MAX as usize {
+                    return None;
+                }
+                unsafe { std::slice::from_raw_parts(f.ptr(), n) }
+            };
+            let object = if f.kind() == TEXT {
+                Object::Text(std::str::from_utf8(bytes).ok()?.into())
+            } else {
+                Object::Bytes(bytes.to_vec())
+            };
+            Some(Value::Ref(Handle::new(object)))
+        }
+        RECORD if depth < 128 => {
+            let count = usize::try_from(f.bits()).ok()?;
+            if count > it.len() {
+                return None;
+            }
+            let mut fields = Vec::new();
+            fields.try_reserve_exact(count).ok()?;
+            for _ in 0..count {
+                fields.push(unsafe { native_value(it, depth + 1) }?);
+            }
+            // This SDK subset has a fixed, acyclic layout of scalar and byte
+            // leaves. No later well-typed field update can introduce a cycle.
+            Some(Value::Record(Handle::new_classified(
+                Object::Record(fields),
+                false,
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// Roll back a native return if dropping its Rust source unwinds.
+///
+/// # Safety
+/// `word` is the unique, unpublished share from `xbn_sdk_v1_new_record`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xbn_sdk_v1_drop_record(word: Word) {
+    drop(unsafe { Handle::from_owned_word(word) });
 }
 
 /// # Safety
@@ -108,6 +192,79 @@ mod tests {
         drop(unsafe { Handle::from_owned_word(empty) });
         assert_eq!(unsafe { xbn_sdk_v1_new_bytes([0xff].as_ptr(), 1, 0) }, 0);
         assert_eq!(unsafe { xbn_sdk_v1_new_bytes(ptr::null(), 0, 2) }, 0);
+    }
+
+    #[test]
+    fn record_copies_rust_buffers_and_preserves_owned_nested_values() {
+        use xb_abi::library::record::Field;
+        let make = || {
+            let text = String::from("雪\0");
+            let data = vec![0, 255, 1];
+            let frame = [
+                Field::record(3),
+                Field::text(&text),
+                Field::record(1),
+                Field::bytes(&data),
+                Field::float(-0.0),
+            ];
+            let word = unsafe { xbn_sdk_v1_new_record(frame.as_ptr(), frame.len()) };
+            unsafe { Handle::from_owned_word(word) }.unwrap()
+        };
+        for _ in 0..32 {
+            let value = make();
+            assert!(!value.tracked);
+            let object = value.borrow();
+            let Object::Record(fields) = &*object else {
+                panic!("record")
+            };
+            let [Value::Ref(text), Value::Record(inner), Value::Word(n)] = fields.as_slice() else {
+                panic!("fields")
+            };
+            assert!(matches!(&*text.borrow(), Object::Text(t) if t.as_str()=="雪\0"));
+            let inner = inner.borrow();
+            let Object::Record(fields) = &*inner else {
+                panic!("nested record")
+            };
+            assert!(
+                matches!(&fields[0], Value::Ref(data) if matches!(&*data.borrow(), Object::Bytes(b) if b==&[0,255,1]))
+            );
+            assert_eq!(*n as u64, (-0.0f64).to_bits());
+        }
+        assert_eq!(super::super::ownership::xb_check_allocations(), 0);
+    }
+
+    #[test]
+    fn invalid_or_incomplete_frames_publish_nothing_and_drop_staged_fields() {
+        use xb_abi::library::record::*;
+        let call = |v: &[Field<'_>]| unsafe { xbn_sdk_v1_new_record(v.as_ptr(), v.len()) };
+        let failure = |v: &[Field<'_>]| {
+            assert_eq!(call(v), 0);
+            assert_eq!(super::super::ownership::xb_check_allocations(), 0);
+        };
+        failure(&[]);
+        failure(&[Field::int(5)]);
+        failure(&[Field::record(2), Field::text("x"), Field::record(1)]);
+        failure(&[Field::record(1), Field::bytes(b"a"), Field::int(4)]);
+        for (kind, bits) in [
+            (BOOL, 2),
+            (BYTE, 256),
+            (TEXT, 1),
+            (BYTES, u64::MAX),
+            (RECORD, u64::MAX),
+            (88, 0),
+        ] {
+            failure(&[
+                Field::record(2),
+                Field::text("already owned"),
+                Field::scalar(kind, bits),
+            ]);
+        }
+        // Exactly the depth accepted by metadata may be materialized.
+        let mut deep: Vec<_> = (0..127).map(|_| Field::record(1)).collect();
+        deep.push(Field::record(0));
+        drop(unsafe { Handle::from_owned_word(call(&deep)) }.unwrap());
+        deep.insert(0, Field::record(1));
+        failure(&deep);
     }
 
     #[test]

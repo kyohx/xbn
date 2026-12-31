@@ -1,6 +1,7 @@
 //! Host-side generators for library authors. Not a dependency of an XBN program.
 use std::{collections::BTreeSet, env, fmt::Write, fs, path::Path};
 use xb_syntax::{Item, Type};
+mod records;
 
 /// Generate the C wrappers and their metadata from one declaration file.
 #[derive(Default)]
@@ -63,17 +64,26 @@ impl Bindings {
             .map_err(|e| format!("byte {}: {}", e.span.start, e.message))?;
         // Validation of XBN module names/lengths and serialized ABI declarations
         // belongs to the same encoder/decoder used by the consumer compiler.
-        let api =
-            xb_library_api::encode_with_thread_safety(&self.module, &program, |owner, name, _| {
-                owner.is_empty() && self.thread_safe.contains(name)
-            })?;
+        let api = xb_library_api::encode_native(&self.module, &program, |owner, name, _| {
+            owner.is_empty() && self.thread_safe.contains(name)
+        })?;
         let mut declared = BTreeSet::new();
         let mut wrappers = String::from(
             "#[cfg(panic = \"abort\")] compile_error!(\"XBN native libraries require panic=unwind\");\nmod __xbn_generated_exports {\nuse ::xb_library_sdk::boundary as abi;\n",
         );
+        let records = records::Records::new(&program);
+        let types = records.render(&program)?;
+        if !types.is_empty() {
+            wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_new_record(fields: *const abi::Field<'_>, len: usize) -> i64; fn xbn_sdk_v1_drop_record(word: i64); }\n");
+        }
         for (index, item) in program.items.iter().enumerate() {
+            if matches!(item, Item::Struct { .. }) {
+                continue;
+            }
             let Item::Function(f) = item else {
-                return Err("Rust SDK: expected a public function declaration".into());
+                return Err(
+                    "Rust SDK: expected a public function or data struct declaration".into(),
+                );
             };
             let name = &f.name.text;
             let callback = rust_name(name)?;
@@ -110,6 +120,7 @@ impl Bindings {
                     ty => return Err(format!("{name}: unsupported native argument type {ty}")),
                 });
             }
+            let record_ty;
             let (rust, output) = match f.result.as_ref().unwrap_or(&Type::Void) {
                 Type::Int => ("i64", "value"),
                 Type::Byte => ("u8", "i64::from(value)"),
@@ -118,6 +129,13 @@ impl Bindings {
                 Type::String => ("String", "abi::return_string(value)"),
                 Type::Bytes => ("Vec<u8>", "abi::return_bytes(value)"),
                 Type::Void => ("()", "{ let () = value; 0 }"),
+                ty if let Some(record) = records.name(ty) => {
+                    record_ty = format!("super::xbn_types::{}", records::rust_name(record));
+                    (
+                        &*record_ty,
+                        "{ let pending = { let mut fields = ::std::vec::Vec::new(); value.__xbn_fields(&mut fields); unsafe { abi::return_record(&fields, xbn_sdk_v1_new_record, xbn_sdk_v1_drop_record)? } }; ::std::mem::drop(value); pending.publish() }",
+                    )
+                }
                 ty => return Err(format!("{name}: unsupported native return type {ty}")),
             };
             let symbol = xb_abi::library::symbol(&self.module, "f", "", name, 0, f.params.len());
@@ -142,6 +160,7 @@ impl Bindings {
             "#[unsafe(export_name = {marker:?})] pub extern \"C\" fn signature() {{}}\n}}"
         )
         .unwrap();
+        wrappers.push_str(&types);
         Ok((wrappers, api))
     }
 }
@@ -183,6 +202,86 @@ mod tests {
         );
         assert!(wrappers.contains("let value: String"));
     }
+    fn data_api() -> &'static str {
+        "pub struct Sample\nlabel: str\npoint: Point\nendstruct\npub struct Point\nx: float\nendstruct\npub func sample() -> Sample\nendfunc"
+    }
+
+    #[test]
+    fn record_returns_bind_types_fields_and_runtime_requirement_to_the_api() {
+        let sdk = Bindings::new("demo");
+        let (generated, metadata) = sdk.render(data_api()).unwrap();
+        assert!(generated.contains("let value: super::xbn_types::r#Sample"));
+        assert!(generated.contains("pub r#point: self::r#Point"));
+        assert!(generated.contains("::text(&self.r#label)"));
+        let mut info: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        assert_eq!(info["native_return_abi"], "record_v1");
+        let invalid = |edit: fn(&mut serde_json::Value)| {
+            let mut wrong = info.clone();
+            edit(&mut wrong);
+            let bytes = serde_json::to_vec(&wrong).unwrap();
+            assert!(xb_library_api::decode("demo", &bytes).is_err());
+        };
+        invalid(|v| v["native_return_abi"] = "unknown".into());
+        invalid(|v| v["structs"][0]["fields"][0]["private"] = true.into());
+        invalid(|v| v["structs"][0]["fields"][0]["type"] = serde_json::json!({"optional":"str"}));
+        invalid(|v| v["functions"][0]["result"] = "int".into());
+        info.as_object_mut().unwrap().remove("native_return_abi");
+        assert_ne!(
+            signature_marker("demo", &metadata),
+            signature_marker("demo", &serde_json::to_vec(&info).unwrap())
+        );
+        // Old Rust scalar API and ordinary XBN aggregate returns stay byte-identical.
+        for s in ["pub func f() -> str\nendfunc", data_api()] {
+            let p = xb_syntax::parse(s).unwrap();
+            let bytes = xb_library_api::encode("demo", &p).unwrap();
+            assert!(
+                !std::str::from_utf8(&bytes)
+                    .unwrap()
+                    .contains("native_return_abi")
+            );
+            if !s.contains("struct") {
+                assert_eq!(bytes, sdk.render(s).unwrap().1);
+            }
+        }
+    }
+
+    #[test]
+    fn legal_xbn_names_have_distinct_rust_spellings() {
+        let src = "pub struct crate\nsuper: int\nSelf: int\n__xbn_super: int\ntype: int\nendstruct\npub func read() -> crate\nendfunc";
+        let (wrappers, _) = Bindings::new("demo").render(src).unwrap();
+        for name in [
+            "struct r#__xbn_crate",
+            "pub r#__xbn_super:",
+            "pub r#__xbn_Self:",
+            "pub r#__xbn___xbn_super:",
+            "pub r#type:",
+            "super::xbn_types::r#__xbn_crate",
+        ] {
+            assert!(wrappers.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn reject_non_data_declarations_and_struct_arguments() {
+        let sdk = Bindings::new("demo");
+        for source in [
+            "struct P\nx:int\nendstruct",
+            "pub struct P\nprivate x:int\nendstruct",
+            "pub struct P\nx:int=1\nendstruct",
+            "pub struct P[T]\nx:T\nendstruct",
+            "pub struct P\nx:int[]\nendstruct",
+            "pub struct P\nx:int?\nendstruct",
+            "pub struct P\nx:P\nendstruct",
+            "pub struct P\nx:int\ninit()\nself.x=1\nendinit\nendstruct",
+            "pub struct P\nx:int\nfunc get() -> int\nreturn self.x\nendfunc\nendstruct",
+            "pub struct P\nx:int\nendstruct\npub func f(p:P) -> P\nendfunc",
+            "pub struct P\nx:int\nendstruct\npub func f(p:P) -> int\nendfunc",
+        ] {
+            let err = sdk.render(source).expect_err(source);
+            assert!(!err.is_empty());
+        }
+    }
+
     #[test]
     fn reject_unsupported_rust_boundary_at_build_time() {
         for source in [

@@ -1618,6 +1618,9 @@ dependencies = [
 [[package]]
 name = "xb-library-sdk"
 version = "0.2.4"
+dependencies = [
+ "xb-abi",
+]
 
 [[package]]
 name = "xb-library-sdk-publisher"

@@ -53,6 +53,30 @@ def check_pack_destinations(packer, api, archive, target, tmp):
     assert zipfile.is_zipfile(out)
 
 
+def check_metadata_mismatch(compiler, package, original, consume):
+    """Valid, independently parseable metadata must match the linked archive."""
+    package.rename(original)
+    for change in ("scalar result", "nested field"):
+        with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
+            for member in src.namelist():
+                data = src.read(member)
+                if member == "api.json":
+                    api = json.loads(data)
+                    if change == "scalar result":
+                        fn = next(f for f in api["functions"] if f["name"] == "decorate")
+                        fn["result"] = "int"
+                    else:
+                        point = next(r for r in api["structs"] if r["name"] == "Point")
+                        field = next(f for f in point["fields"] if f["name"] == "x")
+                        field["type"] = "int"
+                    data = json.dumps(api).encode()
+                dest.writestr(member, data)
+        rejected = subprocess.run([compiler, "check", "main.xbn"], text=True,
+                                  capture_output=True, **consume)
+        assert rejected.returncode and "signature" in rejected.stderr.lower(), (change, rejected)
+    original.replace(package)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("xbn", type=lambda p: Path(p).resolve())
@@ -90,6 +114,11 @@ def main():
             archive = cargo_target / args.target / "release" / filename
             target_arg = f"{args.target}={archive}"
             packages[module] = libs / f"{module}.xbn.lib"
+            api = json.loads((meta / f"{module}.api.json").read_bytes())
+            if module == "words":
+                assert api.get("native_return_abi") == "record_v1", api
+            else:
+                assert "native_return_abi" not in api, api  # Scalar-only ABI is unchanged.
             run(args.packer, module, "0.1.0", meta / f"{module}.api.json", packages[module], target_arg)
             if module == "words":
                 check_pack_destinations(args.packer, meta / "words.api.json", archive,
@@ -105,14 +134,7 @@ def main():
         shutil.rmtree(author)  # Consumer builds after the publisher source/metadata disappear.
         (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\n')
         shutil.copy(FIXTURE / "main.xbn", app)
-        (app / "test_native.xbn").write_text("""import test
-import words
-import counts
-func test_sdk()
-    test.assert_equal(words.decorate("ok"), "[ok]")
-    test.assert_equal(counts.startup_count(), 1)
-endfunc
-""")
+        shutil.copy(FIXTURE / "test_native.xbn", app)
         expected = (FIXTURE / "expected.txt").read_text()
         consume = dict(env=os.environ.copy(), cwd=app)
         if args.no_tools:
@@ -121,23 +143,8 @@ endfunc
             consume["env"]["PATH"] = str(empty)
             for key in ("XBN_RUNTIME", "LIB", "LIBPATH"):
                 consume["env"].pop(key, None)
-        # Late mix-up (after packing): use a valid ZIP and an unchanged native
-        # archive. Names/arity and target still match, but the return type does
-        # not. The consumer must reject it at check time, before any call.
-        original = base / "original-words.lib"
-        packages["words"].rename(original)
-        with zipfile.ZipFile(original) as src, zipfile.ZipFile(packages["words"], "w") as dest:
-            for member in src.namelist():
-                data = src.read(member)
-                if member == "api.json":
-                    api = json.loads(data)
-                    fn = next(f for f in api["functions"] if f["name"] == "decorate")
-                    fn["result"] = "int"
-                    data = json.dumps(api).encode()
-                dest.writestr(member, data)
-        rejected = subprocess.run([args.xbn, "check", "main.xbn"], text=True, capture_output=True, **consume)
-        assert rejected.returncode and "signature" in rejected.stderr.lower(), rejected
-        original.replace(packages["words"])
+        # A stale field layout must be rejected before the first native call.
+        check_metadata_mismatch(args.xbn, packages["words"], base / "original-words.lib", consume)
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
         # Archive ownership validation must be independent of import order.
@@ -146,7 +153,8 @@ endfunc
             "import words\nimport counts", "import counts\nimport words", 1))
         run(args.xbn, "check", reverse.name, **consume)
         assert run(args.xbn, "run", reverse.name, capture_output=True, **consume).stdout == expected
-        run(args.xbn, "test", "--quiet", "test_native.xbn", **consume)
+        records = run(args.xbn, "test", "--quiet", "test_native.xbn", capture_output=True, **consume)
+        assert "生存オブジェクト" not in records.stderr, records
         exe = app / ("app.exe" if os.name == "nt" else "app")
         run(args.xbn, "build", "main.xbn", "-o", exe, **consume)
         # Initialization includes both native libraries even if main never uses
@@ -192,12 +200,14 @@ endfunc
             manifest.write('\nnumbers = "lib/numbers.xbn.lib"\n')
         mixed = app / "mixed.xbn"
         mixed.write_text("import numbers\nimport words\nimport counts\nfunc main()\n"
-                         '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\nendfunc\n')
-        assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == "[ok] 20\n"
+                         '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\n'
+                         '    print(numbers.twice(words.sample(6).id))\nendfunc\n')
+        mixed_output = "[ok] 20\n12\n"
+        assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
         run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)
         shutil.rmtree(libs)
-        assert run(mixed_exe, capture_output=True, **consume).stdout == "[ok] 20\n"
+        assert run(mixed_exe, capture_output=True, **consume).stdout == mixed_output
         assert run(exe, capture_output=True, **consume).stdout == expected
     print("SDK: two native libraries, metadata, exceptions and standalone execution passed")
 
