@@ -768,6 +768,19 @@ func test_native_stream_lazy_and_independent()
     test.assert_equal(words.stream_drops(), drops + 6)
 endfunc
 
+func optional_stream_values[T](source: stream[T?]) -> T?[]
+    let values: T?[] = []
+    for value in source
+        append(values, value)
+    next
+    test.assert_equal(len(values), 3)
+    test.assert(values[0] == null)
+    test.assert(values[1] != null)
+    test.assert(values[2] == null)
+    test.assert(is_closed(source))
+    return values
+endfunc
+
 func test_native_stream_values()
     let optional: int?[] = []
     for value in words.stream_optional()
@@ -778,6 +791,40 @@ func test_native_stream_values()
     test.assert_equal(optional[1] ?? -1, 0)
     test.assert_equal(optional[2] ?? -1, 7)
     test.assert(optional[3] == null)
+
+    ' A None item is yielded without constructing an Optional object. Check
+    ' all supported owned value shapes, including Some(empty) and scalar zero.
+    let opt_flags = optional_stream_values(words.stream_optional_flags())
+    test.assert_equal(opt_flags[1] ?? true, false)
+    let opt_octets = optional_stream_values(words.stream_optional_octets())
+    test.assert_equal(opt_octets[1] ?? byte(0), byte(255))
+    let opt_floats = optional_stream_values(words.stream_optional_floats())
+    test.assert_equal(opt_floats[1] ?? 0.0, 1.5)
+    let opt_texts = optional_stream_values(words.stream_optional_texts())
+    test.assert_equal(opt_texts[1] ?? "not empty", "")
+    let opt_buffers = optional_stream_values(words.stream_optional_buffers())
+    let buffer = opt_buffers[1] ?? b"x"
+    test.assert_equal(len(buffer), 0)
+    let opt_arrays = optional_stream_values(words.stream_optional_arrays())
+    let items = opt_arrays[1] ?? [0]
+    test.assert_equal(len(items), 2)
+    test.assert_equal(items[1], 9)
+    let opt_matrices = optional_stream_values(words.stream_optional_matrices())
+    let matrix = opt_matrices[1]
+    if matrix != null then
+        test.assert_equal(len(matrix, 0), 1)
+        test.assert_equal(len(matrix, 1), 2)
+        test.assert_equal(matrix[0, 1], 9)
+    else
+        test.assert(false, "missing optional matrix")
+    endif
+    let opt_dicts = optional_stream_values(words.stream_optional_dicts())
+    let entry = opt_dicts[1]
+    if entry != null then
+        test.assert_equal(entry["key"], 7)
+    else
+        test.assert(false, "missing optional dictionary")
+    endif
 
     let texts: str[] = []
     for value in words.stream_text()

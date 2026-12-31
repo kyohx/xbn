@@ -33,6 +33,12 @@ pub(super) fn result(
         Type::Float => "value.to_bits() as i64".into(),
         Type::String => "unsafe { abi::return_string(value) }".into(),
         Type::Bytes => "unsafe { abi::return_bytes(value) }".into(),
+        // Optional null has no payload or owned runtime reference. A zero
+        // word is still a yielded item because poll reports its own status.
+        Type::Optional(_) => format!(
+            "if value.is_none() {{ 0 }} else {{ {} }}",
+            copies.result_adapter(element)?
+        ),
         t if copies.result(t) => copies.result_adapter(t)?,
         _ => return Err(format!("unsupported native stream element {element}")),
     };

@@ -691,6 +691,7 @@ mod tests {
         assert!(generated.contains("NativeStream<::core::option::Option<::core::primitive::i64>>"));
         assert!(generated.contains("abi::poll_stream::<"));
         assert!(generated.contains("abi::copy_result"));
+        assert!(generated.contains("if value.is_none() { 0 } else {"));
         assert!(generated.contains("pull_0, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 0"));
         assert!(generated.contains("pull_1, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 3"));
         assert!(generated.contains("pull_2, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 1"));

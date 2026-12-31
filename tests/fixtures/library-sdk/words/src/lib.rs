@@ -745,6 +745,48 @@ fn stream_matrices(bad: bool) -> Result<NativeStream<Array<i64, 2>>, Error> {
     Ok(tracked(source, 209, false))
 }
 
+// Empty/zero owned values remain distinct from an optional null and EOF.
+fn optional_value<T: 'static>(value: T) -> Result<NativeStream<Option<T>>, Error> {
+    Ok(NativeStream::new(
+        [None, Some(value), None].into_iter().map(Ok),
+    ))
+}
+
+fn stream_optional_flags() -> Result<NativeStream<Option<bool>>, Error> {
+    optional_value(false)
+}
+
+fn stream_optional_octets() -> Result<NativeStream<Option<u8>>, Error> {
+    optional_value(255)
+}
+
+fn stream_optional_floats() -> Result<NativeStream<Option<f64>>, Error> {
+    optional_value(1.5)
+}
+
+fn stream_optional_texts() -> Result<NativeStream<Option<String>>, Error> {
+    optional_value(String::new())
+}
+
+fn stream_optional_buffers() -> Result<NativeStream<Option<Vec<u8>>>, Error> {
+    optional_value(vec![])
+}
+
+fn stream_optional_arrays() -> Result<NativeStream<Option<Vec<i64>>>, Error> {
+    optional_value(vec![7, 9])
+}
+
+fn stream_optional_matrices() -> Result<NativeStream<Option<Array<i64, 2>>>, Error> {
+    optional_value(Array {
+        shape: [1, 2],
+        elements: vec![7, 9],
+    })
+}
+
+fn stream_optional_dicts() -> Result<NativeStream<Option<Vec<(String, i64)>>>, Error> {
+    optional_value(vec![("key".into(), 7)])
+}
+
 #[cfg(feature = "read-only-negative")]
 mod negative_stream {
     use super::*;

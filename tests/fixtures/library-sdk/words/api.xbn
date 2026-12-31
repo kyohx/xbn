@@ -246,3 +246,27 @@ endfunc
 
 pub func stream_matrices(bad: bool) -> stream[int[,]]
 endfunc
+
+pub func stream_optional_flags() -> stream[bool?]
+endfunc
+
+pub func stream_optional_octets() -> stream[byte?]
+endfunc
+
+pub func stream_optional_floats() -> stream[float?]
+endfunc
+
+pub func stream_optional_texts() -> stream[str?]
+endfunc
+
+pub func stream_optional_buffers() -> stream[bytes?]
+endfunc
+
+pub func stream_optional_arrays() -> stream[int[]?]
+endfunc
+
+pub func stream_optional_matrices() -> stream[int[,]?]
+endfunc
+
+pub func stream_optional_dicts() -> stream[dict[str,int]?]
+endfunc
