@@ -647,4 +647,169 @@ mod tests {
         failed(&boolean, w.as_bytes(), LIMIT);
         assert_eq!(xb_check_allocations(), 0);
     }
+
+    #[test]
+    fn recursive_record_depth_boundary_and_decoder_limit() {
+        let s = Schema {
+            records: vec![vec![optional(Type::Record(0))]],
+            root: Type::Record(0),
+        };
+        let mut record = Handle::new_classified(Object::Record(vec![Value::Nullable(None)]), true);
+        for _ in 1..MAX_DEPTH / 2 {
+            let wrapped = Handle::new(Object::Optional(Value::Record(record)));
+            record =
+                Handle::new_classified(Object::Record(vec![Value::Nullable(Some(wrapped))]), true);
+        }
+        let mut flags = vec![1; MAX_DEPTH / 2 - 1];
+        flags.push(0);
+        // Each record/optional pair consumes two levels, including the final
+        // null optional. A recursive schema is finite even for this value.
+        assert_eq!(encode(&s, record.borrowed_word()), (OK, flags));
+        let over = Handle::new(Object::Optional(Value::Record(record)));
+        let s = Schema {
+            root: optional(s.root),
+            records: s.records,
+        };
+        assert_eq!(encode(&s, over.borrowed_word()), (LIMIT, vec![]));
+        drop(over);
+        assert_eq!(xb_check_allocations(), 0);
+
+        // A nonrecursive return schema at depth 128 is supported; a schema
+        // one level deeper is not. The decoder itself has the same guard.
+        let mut ty = Type::Text;
+        let mut wire = Writer::default();
+        for _ in 1..MAX_DEPTH {
+            ty = array(ty, 1);
+            wire.len(1).unwrap();
+        }
+        wire.buffer(b"leaf").unwrap();
+        let s = schema(ty.clone());
+        let word = roundtrip(&s, wire.as_bytes());
+        unsafe { xb_release(word) };
+        let over = array(ty, 1);
+        assert!(schema(over.clone()).encode().is_err());
+        let mut w = Writer::default();
+        w.len(1).unwrap();
+        w.put(wire.as_bytes()).unwrap();
+        let mut decode = Decode {
+            wire: Reader::new(w.as_bytes()),
+            remaining: MAX_COPY_NODES,
+        };
+        assert_eq!(decode.value(&over, 0).err(), Some(LIMIT));
+        assert_eq!(xb_check_allocations(), 0);
+    }
+
+    #[test]
+    fn bounded_dag_expansion_and_partial_tree_cleanup() {
+        // Ten actual objects expand to 1,023 copied value nodes. Use a
+        // small budget to exercise the same limit without huge allocations.
+        let mut value = Handle::new(Object::Bytes(b"leaf".to_vec()));
+        let mut ty = Type::Bytes;
+        let mut nodes = 1;
+        for _ in 0..9 {
+            value = Handle::new(Object::Array(Array {
+                elements: vec![Value::Ref(value.clone()), Value::Ref(value)],
+                shape: vec![2],
+                element_storage: result_storage(&ty),
+            }));
+            ty = array(ty, 1);
+            nodes = 1 + 2 * nodes;
+        }
+        assert_eq!(nodes, 1023);
+        let s = schema(ty);
+        let mut successful = Vec::new();
+        for budget in [nodes - 1, nodes, nodes + 1] {
+            let mut encode = Encode {
+                schema: &s,
+                wire: Writer::default(),
+                active: [0; MAX_DEPTH],
+                remaining: budget,
+            };
+            let result = unsafe { encode.word(&s.root, value.borrowed_word(), 0) };
+            if budget < nodes {
+                // Sharing is not a cycle, but expanding the copies exceeded
+                // the node budget. A partial producer packet remains private.
+                assert_eq!(result, Err(LIMIT));
+                assert!(!encode.wire.as_bytes().is_empty());
+            } else {
+                assert_eq!(result, Ok(()));
+                assert_eq!(encode.remaining, budget - nodes);
+                if successful.is_empty() {
+                    successful.extend_from_slice(encode.wire.as_bytes());
+                } else {
+                    assert_eq!(encode.wire.as_bytes(), successful);
+                }
+            }
+        }
+        drop(value);
+        assert_eq!(xb_check_allocations(), 0);
+        for budget in [nodes - 1, nodes, nodes + 1] {
+            let mut decode = Decode {
+                wire: Reader::new(&successful),
+                remaining: budget,
+            };
+            let result = decode.value(&s.root, 0);
+            if budget < nodes {
+                // The late failure leaves already materialized siblings
+                // owned by the staged Vec, which must drop them all.
+                assert_eq!(result.err(), Some(LIMIT));
+                assert!(decode.wire.remaining() < successful.len() / 2);
+            } else {
+                let value = result.ok().expect("within budget");
+                assert_eq!(decode.remaining, budget - nodes);
+                assert_eq!(decode.wire.remaining(), 0);
+                drop(value);
+            }
+            assert_eq!(xb_check_allocations(), 0);
+        }
+    }
+
+    #[test]
+    fn length_limits_reject_headers_before_allocating() {
+        // The raw slice guard rejects null even at the admitted limit and
+        // rejects larger lengths first. No large input buffer is needed.
+        for len in [MAX_COPY_BYTES - 1, MAX_COPY_BYTES, MAX_COPY_BYTES + 1] {
+            let status = if len > MAX_COPY_BYTES { LIMIT } else { INVALID };
+            assert_eq!(unsafe { input(std::ptr::null(), len) }, Err(status));
+        }
+        let s = schema(Type::Bytes);
+        for len in [MAX_COPY_BYTES as u64, MAX_COPY_BYTES as u64 + 1, u64::MAX] {
+            let mut w = Writer::default();
+            w.word(len).unwrap();
+            // The header claims bytes that aren't in the packet.
+            failed(
+                &s,
+                w.as_bytes(),
+                if len == u64::MAX { LIMIT } else { INVALID },
+            );
+        }
+
+        let s = schema(array(Type::Bool, 1));
+        for count in [MAX_COPY_NODES - 1, MAX_COPY_NODES, MAX_COPY_NODES + 1] {
+            let mut w = Writer::default();
+            w.len(count).unwrap();
+            // Root costs one node. The first count fits that budget but
+            // is still an incomplete packet; the other two exceed it.
+            failed(
+                &s,
+                w.as_bytes(),
+                if count < MAX_COPY_NODES {
+                    INVALID
+                } else {
+                    LIMIT
+                },
+            );
+        }
+
+        let rectangular = schema(array(Type::Int, 2));
+        let mut w = Writer::default();
+        w.word(i64::MAX as u64).unwrap();
+        w.len(2).unwrap();
+        failed(&rectangular, w.as_bytes(), LIMIT);
+
+        let pairs = schema(dict(Type::Int, Type::Bytes));
+        let mut w = Writer::default();
+        w.len(MAX_COPY_NODES / 2 + 1).unwrap();
+        failed(&pairs, w.as_bytes(), LIMIT);
+    }
 }

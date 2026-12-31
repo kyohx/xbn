@@ -330,6 +330,87 @@ mod tests {
         );
     }
 
+    fn doubling_records(n: usize) -> String {
+        let mut declarations = "pub struct D0\nx:int\nendstruct\n".to_owned();
+        for i in 1..=n {
+            use std::fmt::Write;
+            writeln!(
+                declarations,
+                "pub struct D{i}\na:D{}\nb:D{}\nendstruct",
+                i - 1,
+                i - 1
+            )
+            .unwrap();
+        }
+        declarations
+    }
+
+    #[test]
+    fn native_fixed_size_limits_cover_arguments_results_and_recursive_paths() {
+        let sdk = Bindings::new("demo");
+        let d11 = doubling_records(11);
+        assert!(
+            sdk.render(&format!("{d11}pub func f(v:D11)\nendfunc"))
+                .is_ok()
+        );
+        assert!(
+            sdk.render(&format!("{d11}pub func f(v:D11) -> int\nendfunc"))
+                .unwrap_err()
+                .contains("fixed-size")
+        );
+        assert!(
+            sdk.render(&format!("{d11}pub func f(v:D10,w:D10)\nendfunc"))
+                .is_ok()
+        );
+        assert!(
+            sdk.render(&format!("{d11}pub func f(v:D10,w:D10) -> int\nendfunc"))
+                .unwrap_err()
+                .contains("fixed-size")
+        );
+        assert!(
+            sdk.render(&format!("{d11}pub func f() -> D11\nendfunc"))
+                .is_ok()
+        );
+        let large = doubling_records(12);
+        assert!(
+            sdk.render(&format!("{large}pub func f() -> D12\nendfunc"))
+                .unwrap_err()
+                .contains("fixed-size")
+        );
+        let repeated = format!(
+            "{}pub struct Node\npayload:D9\nchildren:Node[]\nendstruct\npub func f(v:Node)\nendfunc",
+            doubling_records(9)
+        );
+        assert!(
+            sdk.render(&repeated)
+                .unwrap_err()
+                .contains("fixed-size value path")
+        );
+        let small = "pub struct Node\nx:int\nchildren:Node[]\ntail:Node?\nendstruct\npub func f(v:Node) -> int[]\nendfunc";
+        sdk.render(small).unwrap();
+
+        // Previously published record_v1 archives remain readable and use
+        // the original ABI marker even if their source could no longer be
+        // published by the SDK.
+        let old = xb_syntax::parse(&format!("{large}pub func f() -> D12\nendfunc")).unwrap();
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&xb_library_api::encode("demo", &old).unwrap()).unwrap();
+        metadata["native_return_abi"] = "record_v1".into();
+        assert!(xb_library_api::decode("demo", &serde_json::to_vec(&metadata).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn copy_metadata_must_round_trip_through_the_bounded_consumer() {
+        let sdk = Bindings::new("demo");
+        // Each array in api.json nests a map and a sequence; the metadata
+        // JSON limit can be reached before the runtime's value-depth limit.
+        let declaration = |n| format!("pub func f(source: int{}) -> int\nendfunc", "[]".repeat(n));
+        let (_, ordinary) = sdk.render(&declaration(40)).unwrap();
+        assert!(xb_library_api::decode("demo", &ordinary).is_ok());
+        let excessive = sdk.render(&declaration(70)).unwrap_err();
+        assert!(excessive.contains("recursion limit"), "{excessive}");
+    }
+
     #[test]
     fn reject_non_data_declarations_and_unsupported_returns() {
         let sdk = Bindings::new("demo");

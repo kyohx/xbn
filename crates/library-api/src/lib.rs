@@ -4,6 +4,7 @@
 mod decode;
 mod encode;
 mod fingerprint;
+mod native_limits;
 pub use fingerprint::{signature_marker, verify_signature};
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,11 @@ fn encode_api(
         api.native_value_abi = Some(wire::NativeValueAbi::CopyV1);
     }
     api.normalize()?;
+    // Existing metadata and archives stay readable, but all newly generated
+    // SDK wrappers must keep their by-value Rust declarations bounded.
+    if native {
+        api.validate_native_fixed_layout()?;
+    }
     let (public, _) = api.declarations(module)?;
     let standard_imports: HashSet<_> = root
         .items
@@ -81,6 +87,11 @@ fn encode_api(
     if bytes.len() > MAX_BYTES {
         return Err("api.json exceeds 8 MiB".into());
     }
+    // The wire decoder's JSON recursion bound also applies to the published
+    // signature. Reject at generation, not the eventual consumer's linker.
+    if native && api.native_value_abi.is_some() {
+        read(&bytes)?;
+    }
     Ok(bytes)
 }
 
@@ -91,6 +102,9 @@ fn read(json: &[u8]) -> Result<Api, String> {
     let mut api: Api =
         serde_json::from_slice(json).map_err(|e| format!("invalid api.json: {e}"))?;
     api.normalize()?;
+    if api.native_value_abi.is_some() {
+        api.validate_native_fixed_layout()?;
+    }
     Ok(api)
 }
 
