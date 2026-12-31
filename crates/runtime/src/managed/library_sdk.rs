@@ -72,7 +72,7 @@ pub unsafe extern "C" fn xbn_sdk_v1_fail(env: Word, kind: u32, msg: *const u8, l
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::exceptions::xb_pending_kind;
+    use crate::managed::exceptions::xb_pending_kind;
     use std::ptr;
 
     #[test]

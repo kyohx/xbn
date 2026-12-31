@@ -1,4 +1,4 @@
-mod collections;
+mod managed;
 
 use std::io::{self, Write};
 

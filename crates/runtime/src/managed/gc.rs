@@ -618,7 +618,7 @@ pub extern "C" fn xb_gc_exit_step() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::{Array, Handle, Object, StorageKind, Value};
+    use crate::managed::{Array, Handle, Object, StorageKind, Value};
 
     fn arr() -> Handle {
         Handle::new(Object::Array(Array {
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn reversing_slots_invalidates_the_incremental_edge_cursor() {
-        use crate::collections::array_order;
+        use crate::managed::collections::reorder;
         start();
         let a = arr();
         let b = arr();
@@ -738,7 +738,7 @@ mod tests {
         drop(a.clone());
         slice(4).unwrap();
         assert_eq!(STATE.with_borrow(|s| s.slot), 2);
-        array_order::reorder(&a, xb_abi::Operation::ArrayReverse).unwrap();
+        reorder(&a, xb_abi::Operation::ArrayReverse).unwrap();
         assert_eq!(slice(1), Ok(0));
         assert!(STATE.with_borrow(|s| s.phase == Phase::Retry));
         let other = weak(&b);
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(w.strong_count(), 0);
         assert!(METRICS.get().slices - before >= 500);
         #[cfg(feature = "track-allocations")]
-        assert_eq!(crate::collections::ownership::xb_check_allocations(), 0);
+        assert_eq!(crate::managed::ownership::xb_check_allocations(), 0);
     }
     #[test]
     fn shared_leaf_aliases_do_not_restart_a_dead_cycle_trial() {

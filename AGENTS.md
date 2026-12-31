@@ -19,7 +19,9 @@ HIR の型は [hir.rs](crates/semantic/src/hir.rs)、文の意味解析は [anal
 
 意味解析の入口は [semantic/src/project.rs](crates/semantic/src/project.rs) です。宣言の登録は [declarations.rs](crates/semantic/src/project/declarations.rs)、登録した名前・型・メソッドの検索は [resolve.rs](crates/semantic/src/project/resolve.rs) を確認してください。関数本体と既定引数の解析は [functions.rs](crates/semantic/src/project/functions.rs)、ジェネリック関数の具体化と生成待ち関数の処理は [specialization.rs](crates/semantic/src/project/specialization.rs) が担当します。
 
-構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/collections/standard)を照合してください。
+ランタイムの値表現は [managed.rs](crates/runtime/src/managed.rs)、所有参照は [ownership.rs](crates/runtime/src/managed/ownership.rs)、循環参照の回収は [gc.rs](crates/runtime/src/managed/gc.rs) が担当します。生成コードの操作番号は [dispatch.rs](crates/runtime/src/managed/dispatch.rs) で振り分けます。配列・辞書・集合の実装は [collections.rs](crates/runtime/src/managed/collections.rs) からたどれます。
+
+構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/managed/standard)を照合してください。
 
 ## 仕様の参照先
 

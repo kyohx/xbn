@@ -188,6 +188,18 @@ pub extern "C" fn xb_check_allocations() -> i32 {
     0
 }
 
+/// The pointer must be null or an already owned live reference of the generated program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_retain(value: Word) {
+    unsafe { retain(value) };
+}
+
+/// The pointer must be null or an owned live reference. Consumes one ownership share.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xb_release(value: Word) {
+    unsafe { release(value) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,9 +220,9 @@ mod tests {
         let acquired = unsafe { Handle::acquire(word) }.unwrap();
         assert_eq!(weak.strong_count(), 3);
 
-        unsafe { super::super::xb_retain(word) };
+        unsafe { xb_retain(word) };
         assert_eq!(weak.strong_count(), 4);
-        unsafe { super::super::xb_release(word) };
+        unsafe { xb_release(word) };
         drop((owner, copy));
         assert_eq!(weak.strong_count(), 1);
         drop(acquired);
@@ -218,6 +230,6 @@ mod tests {
 
         assert!(unsafe { Handle::acquire(0) }.is_none());
         assert!(unsafe { Handle::from_owned_word(0) }.is_none());
-        unsafe { super::super::xb_release(0) };
+        unsafe { xb_release(0) };
     }
 }
