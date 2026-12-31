@@ -527,15 +527,93 @@ impl BytesRef<'_> {
         (0..self.len()).map(|i| self.get(i))
     }
     pub fn to_owned(&self) -> Result<Vec<u8>, Error> {
-        // Empty record table, Bytes root.
-        self.ctx
-            .snapshot(self.word, &[0, 0, 0, 0, 5], |d| d.bytes())
+        // A byte buffer has no child values or cycles. The compiler keeps
+        // its root alive and the call scope forbids mutation or reentry.
+        // Copy the existing runtime view once rather than making a packet.
+        unsafe { copy_byte_buffer(self.word, self.len, super::xbn_sdk_v1_read_bytes) }
     }
+}
+
+/// # Safety
+/// word is a live bytes value retained for this call. read returns a valid
+/// runtime-owned byte view for that word; no mutation or reentry may occur
+/// before the bytes are copied. The pointer never leaves this function.
+unsafe fn copy_byte_buffer(
+    word: i64,
+    expected_len: usize,
+    read: unsafe extern "C" fn(i64, u32, *mut *const u8, *mut usize) -> i32,
+) -> Result<Vec<u8>, Error> {
+    // Preserve the previous snapshot limit, including its 64-bit length.
+    let limit = || Error::value("Rust SDK value copy exceeds its size or depth limit");
+    if expected_len > copy::MAX_COPY_BYTES - size_of::<u64>() {
+        return Err(limit());
+    }
+    let mut ptr = std::ptr::null();
+    let mut len = 0;
+    if unsafe { read(word, 1, &mut ptr, &mut len) } != 0
+        || len != expected_len
+        || (len != 0 && ptr.is_null())
+    {
+        return Err(invalid());
+    }
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(len).map_err(|_| limit())?;
+    if len != 0 {
+        owned.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr, len) });
+    }
+    Ok(owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_snapshot_uses_one_owned_copy_and_keeps_wire_limits() {
+        static BYTES: [u8; 3] = [0, 255, 1];
+        unsafe extern "C" fn read(
+            word: i64,
+            kind: u32,
+            ptr: *mut *const u8,
+            len: *mut usize,
+        ) -> i32 {
+            assert_eq!(kind, 1);
+            let (data, size) = match word {
+                0 => return 1,
+                1 => (BYTES.as_ptr(), BYTES.len()),
+                2 => (std::ptr::null(), 0),
+                3 => (std::ptr::null(), 3),
+                _ => return 1,
+            };
+            unsafe {
+                ptr.write(data);
+                len.write(size);
+            }
+            0
+        }
+        let copy = |word, len| unsafe { copy_byte_buffer(word, len, read) };
+        let mut owned = copy(1, 3).unwrap();
+        owned[0] = 9;
+        assert_eq!(copy(1, 3).unwrap(), BYTES);
+        assert!(copy(2, 0).unwrap().is_empty());
+        assert!(copy(1, 2).is_err());
+        assert!(copy(3, 3).is_err());
+        assert!(copy(0, 0).is_err());
+        // A large length is rejected before reading any runtime buffer.
+        let cap = copy::MAX_COPY_BYTES - size_of::<u64>();
+        assert!(
+            copy(1, cap + 1)
+                .unwrap_err()
+                .message
+                .contains("size or depth limit")
+        );
+        assert!(
+            !copy(1, cap)
+                .unwrap_err()
+                .message
+                .contains("size or depth limit")
+        );
+    }
 
     #[test]
     fn declaration_budget_bounds_the_view_handles() {
