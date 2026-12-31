@@ -64,6 +64,7 @@ pub(super) enum Dispatch {
     Exception(ExceptionKind),
     Contract,
     Record(xb_syntax::Nominal),
+    NativeReference,
     // An unqualified name with no source function: try builtins before reporting unknown.
     BuiltinFallback,
     Function,
@@ -97,8 +98,10 @@ impl NamedCall<'_> {
         if a.world.contract_named(a.module, self.module, self.name) {
             return Dispatch::Contract;
         }
-        if let Some(id) = self.record(a) {
-            return Dispatch::Record(id);
+        match a.world.type_named(a.module, self.module, self.name) {
+            Some(Type::Struct(id)) => return Dispatch::Record(id),
+            Some(Type::NativeReference(_)) => return Dispatch::NativeReference,
+            _ => {}
         }
         if self.module.is_none() && !a.world.has_function(a.module, self.name) {
             Dispatch::BuiltinFallback

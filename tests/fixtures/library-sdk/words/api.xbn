@@ -90,3 +90,33 @@ endfunc
 
 pub func matrix_sum(value: int[,]) -> int
 endfunc
+
+pub func new_counter(initial: int) -> Counter
+endfunc
+
+pub func counter_get(value: Counter) -> int
+endfunc
+
+pub func counter_add(value: Counter, amount: int) -> int
+endfunc
+
+pub func counter_conflict(first: Counter, second: Counter) -> int
+endfunc
+
+pub func counter_read_pair(first: Counter, second: Counter) -> int
+endfunc
+
+pub func counter_drops() -> int
+endfunc
+
+pub func fail_counter(initial: int, panic_requested: bool) -> Counter
+endfunc
+
+pub func counter_panic(value: Counter)
+endfunc
+
+pub func new_ticket(serial: int) -> Ticket
+endfunc
+
+pub func ticket_get(value: Ticket) -> int
+endfunc

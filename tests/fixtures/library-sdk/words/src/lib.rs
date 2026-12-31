@@ -1,6 +1,8 @@
 #[path = "../../hooks.rs"]
 mod hooks;
-use xb_library_sdk::{Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef};
+use xb_library_sdk::{
+    Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef, NativeOwned, NativeRef,
+};
 include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
 
 fn decorate(value: String) -> Result<String, Error> {
@@ -240,4 +242,135 @@ fn cannot_return_raw_word(pending: xb_library_sdk::boundary::PendingRecord) {
     let _ = xb_library_sdk::boundary::return_string("leak".to_owned());
     let _ = xb_library_sdk::boundary::return_bytes(vec![1]);
     let _ = pending.publish();
+}
+
+use std::sync::atomic::{AtomicI64, Ordering};
+
+static COUNTER_DROPS: AtomicI64 = AtomicI64::new(0);
+
+struct Counter {
+    initial: i64,
+    value: i64,
+}
+
+impl Counter {
+    fn new(initial: i64) -> Self {
+        Self {
+            initial,
+            value: initial,
+        }
+    }
+}
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        COUNTER_DROPS.fetch_add(1, Ordering::Relaxed);
+        if std::env::var_os("XBN_TEST_SDK_DROPS").is_some() {
+            eprintln!("drop:counter:{}", self.initial);
+        }
+        if self.initial == -999 {
+            panic!("intentional native destructor panic");
+        }
+    }
+}
+
+fn new_counter(initial: i64) -> Result<NativeOwned<Counter>, Error> {
+    Ok(NativeOwned::new(Counter::new(initial)))
+}
+
+fn counter_get(value: NativeRef<'_, Counter>) -> Result<i64, Error> {
+    Ok(value.borrow()?.value)
+}
+
+fn counter_add(value: NativeRef<'_, Counter>, amount: i64) -> Result<i64, Error> {
+    let mut counter = value.borrow_mut()?;
+    counter.value = counter
+        .value
+        .checked_add(amount)
+        .ok_or_else(|| Error::value("counter overflow"))?;
+    Ok(counter.value)
+}
+
+fn counter_conflict(
+    first: NativeRef<'_, Counter>,
+    second: NativeRef<'_, Counter>,
+) -> Result<i64, Error> {
+    // Two aliases may point to the same native object. Validate the borrow
+    // before modifying either object.
+    let mut first = first.borrow_mut()?;
+    let second = second.borrow()?;
+    first.value = first
+        .value
+        .checked_add(second.value)
+        .ok_or_else(|| Error::value("counter overflow"))?;
+    Ok(first.value)
+}
+
+fn counter_read_pair(
+    first: NativeRef<'_, Counter>,
+    second: NativeRef<'_, Counter>,
+) -> Result<i64, Error> {
+    let first = first.borrow()?;
+    let second = second.borrow()?;
+    first
+        .value
+        .checked_add(second.value)
+        .ok_or_else(|| Error::value("counter overflow"))
+}
+
+fn counter_drops() -> Result<i64, Error> {
+    Ok(COUNTER_DROPS.load(Ordering::Relaxed))
+}
+
+fn fail_counter(initial: i64, panic_requested: bool) -> Result<NativeOwned<Counter>, Error> {
+    let _pending = NativeOwned::new(Counter::new(initial));
+    if panic_requested {
+        panic!("intentional factory panic");
+    }
+    Err(Error::value("intentional factory failure"))
+}
+
+fn counter_panic(value: NativeRef<'_, Counter>) -> Result<(), Error> {
+    let _borrow = value.borrow_mut()?;
+    panic!("intentional borrowed counter panic");
+}
+
+struct Ticket {
+    serial: i64,
+}
+
+fn new_ticket(serial: i64) -> Result<NativeOwned<Ticket>, Error> {
+    Ok(NativeOwned::new(Ticket { serial }))
+}
+
+fn ticket_get(value: NativeRef<'_, Ticket>) -> Result<i64, Error> {
+    Ok(value.borrow()?.serial)
+}
+
+#[cfg(feature = "read-only-negative")]
+mod negative_native {
+    use super::*;
+
+    fn cannot_keep_native(value: NativeRef<'_, Counter>) -> NativeRef<'static, Counter> {
+        value
+    }
+
+    fn cannot_send_native(value: NativeRef<'_, Counter>) {
+        fn requires_native_send<T: Send>(_: T) {}
+        requires_native_send(value);
+    }
+
+    fn cannot_share_native(value: NativeRef<'_, Counter>) {
+        fn requires_native_sync<T: Sync>(_: T) {}
+        requires_native_sync(value);
+    }
+
+    fn cannot_send_owner(value: NativeOwned<Counter>) {
+        fn requires_owned_send<T: Send>(_: T) {}
+        requires_owned_send(value);
+    }
+
+    fn cannot_borrow_from_callback(value: &i64) {
+        let _owned = NativeOwned::new(value);
+    }
 }

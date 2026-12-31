@@ -1,0 +1,5 @@
+pub func new_counter(initial: int) -> Counter
+endfunc
+
+pub func counter_get(value: Counter) -> int
+endfunc

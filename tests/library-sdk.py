@@ -56,7 +56,8 @@ def check_pack_destinations(packer, api, archive, target, tmp):
 def check_metadata_mismatch(compiler, package, original, consume):
     """Valid, independently parseable metadata must match the linked archive."""
     package.rename(original)
-    for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI", "removed copy ABI"):
+    for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI",
+                   "removed copy ABI", "native result", "unknown native ABI", "missing native ABI"):
         with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
             for member in src.namelist():
                 data = src.read(member)
@@ -76,19 +77,54 @@ def check_metadata_mismatch(compiler, package, original, consume):
                         api["native_value_abi"] = "read_only_v999"
                     elif change == "removed copy ABI":
                         api["native_value_abi"] = "copy_v1"
-                    else:
+                    elif change == "missing ABI":
                         del api["native_value_abi"]
+                    elif change == "native result":
+                        fn = next(f for f in api["functions"] if f["name"] == "new_counter")
+                        fn["result"] = "Ticket"
+                    elif change == "unknown native ABI":
+                        api["native_ref_abi"] = "opaque_v999"
+                    else:
+                        del api["native_ref_abi"]
                     data = json.dumps(api).encode()
                 dest.writestr(member, data)
         rejected = subprocess.run([compiler, "check", "main.xbn"], text=True,
                                   capture_output=True, **consume)
         assert rejected.returncode and rejected.stderr, (change, rejected)
-        if change in ("scalar result", "nested field", "complex result"):
+        if change in ("scalar result", "nested field", "complex result", "native result"):
             assert "signature" in rejected.stderr.lower(), (change, rejected)
         else:
             assert any(word in rejected.stderr.lower() for word in
-                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "unknown variant")), (change, rejected)
+                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "opaque_v999", "unknown variant")), (change, rejected)
     original.replace(package)
+
+
+def check_native_rejections(compiler, app, consume):
+    """Opaque nominal types cannot be synthesized, serialized, or forged."""
+    cases = {
+        "construct": ("import words", "let value = words.Counter()"),
+        "integer": ("import words", "let value = int(words.new_counter(1))"),
+        "module": ("import words\nimport foreign", "words.counter_get(foreign.new_counter(2))"),
+        "type": ("import words", "words.counter_get(words.new_ticket(3))"),
+        "argument": ("import words", "words.counter_add(4, 5)"),
+        "json-encode": ("import words\nimport json", "json.encode(words.new_counter(1))"),
+        "json-decode": ("import words\nimport json", 'json.decode[words.Counter]("{}")'),
+    }
+    source = app / "invalid_ref.xbn"
+    for name, (imports, statement) in cases.items():
+        source.write_text(imports + "\nfunc main()\n    " + statement + "\nendfunc\n")
+        rejected = subprocess.run([compiler, "check", source.name], capture_output=True,
+                                  text=True, **consume)
+        assert rejected.returncode and rejected.stderr, (name, rejected)
+    # Crossing a second public library ABI with a native reference is not
+    # supported in this issue. Local XBN variables/functions/containers can
+    # still hold it (test_native.xbn exercises these paths).
+    source.write_text("import words\npub func exported() -> words.Counter\n"
+                      "    return words.new_counter(1)\nendfunc\n")
+    rejected = subprocess.run([compiler, "build", "--emit=lib", source.name,
+                               "-o", app / "invalid_ref.xbn.lib"], capture_output=True, text=True, **consume)
+    assert rejected.returncode and rejected.stderr, ("re-export", rejected)
+    source.unlink()
 
 
 def main():
@@ -111,7 +147,7 @@ def main():
         cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", base / "target")).resolve()
         author_env = {**os.environ, "XBN_SDK_METADATA_DIR": str(meta), "CARGO_TARGET_DIR": str(cargo_target)}
         packages = {}
-        for module in ("words", "counts"):
+        for module in ("words", "counts", "foreign"):
             crate = author / module
             shutil.copytree(FIXTURE / module, crate, ignore=shutil.ignore_patterns("target", "Cargo.lock"))
             manifest = crate / "Cargo.toml"
@@ -130,12 +166,19 @@ def main():
             packages[module] = libs / f"{module}.xbn.lib"
             api = json.loads((meta / f"{module}.api.json").read_bytes())
             if module == "words":
-                # Both extensions must coexist without changing existing exports.
+                # All SDK extensions must coexist without changing existing exports.
                 assert api.get("native_return_abi") == "record_v1", api
                 assert api.get("native_value_abi") == "read_only_v1", api
+                assert api.get("native_ref_abi") == "opaque_v1", api
+                assert set(api.get("native_refs", ())) == {"Counter", "Ticket"}, api
             else:
                 assert "native_return_abi" not in api, api
-                assert "native_value_abi" not in api, api  # Legacy scalar-only marker.
+                assert "native_value_abi" not in api, api
+                if module == "foreign":
+                    assert api.get("native_ref_abi") == "opaque_v1", api
+                    assert api.get("native_refs") == ["Counter"], api
+                else:
+                    assert "native_ref_abi" not in api and "native_refs" not in api, api
             run(args.packer, module, "0.1.0", meta / f"{module}.api.json", packages[module], target_arg)
             if module == "words":
                 check_pack_destinations(args.packer, meta / "words.api.json", archive,
@@ -159,6 +202,11 @@ def main():
                 assert "lifetime may not live long enough" in rejected.stderr, rejected
                 assert ("cannot be sent between threads safely" in rejected.stderr
                         or "cannot be shared between threads safely" in rejected.stderr), rejected
+                # The opaque reference itself has the same lifetime and
+                # thread confinement, even for a Rust payload of just i64s.
+                for name in ("cannot_keep_native", "requires_native_send", "requires_native_sync",
+                             "requires_owned_send", "cannot_borrow_from_callback"):
+                    assert name in rejected.stderr, (name, rejected)
                 # The doc-hidden SDK helpers which transfer raw owned words
                 # must not provide a safe Rust allocation leak path.
                 assert "E0133" in rejected.stderr, rejected
@@ -167,7 +215,7 @@ def main():
                                for line in rejected.stderr.splitlines()), (name, rejected)
 
         shutil.rmtree(author)  # Consumer builds after the publisher source/metadata disappear.
-        (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\n')
+        (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\nforeign = "lib/foreign.xbn.lib"\n')
         shutil.copy(FIXTURE / "main.xbn", app)
         shutil.copy(FIXTURE / "test_native.xbn", app)
         expected = (FIXTURE / "expected.txt").read_text()
@@ -180,6 +228,7 @@ def main():
                 consume["env"].pop(key, None)
         # A stale field layout must be rejected before the first native call.
         check_metadata_mismatch(args.xbn, packages["words"], base / "original-words.lib", consume)
+        check_native_rejections(args.xbn, app, consume)
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
         # Archive ownership validation must be independent of import order.
@@ -194,12 +243,24 @@ def main():
         run(args.xbn, "build", "main.xbn", "-o", exe, **consume)
         # Initialization includes both native libraries even if main never uses
         # their exports. Test the exact cleanup order, status, and primary error.
+        # An earlier XBN module keeps a native owner across initialization
+        # of counts; even an initialization failure must destroy it once.
+        (app / "held.xbn").write_text("""import words
+let retained = words.new_counter(123)
+pub func retained_id() -> int
+    return words.counter_get(retained)
+endfunc
+""")
         lifetime = app / "lifetime.xbn"
         lifetime.write_text("""import words
+import .held
 import counts
 import env
 import system
 func main()
+    if held.retained_id() != 123 then
+        throw Error("lost native owner")
+    endif
     let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
     if mode == "error" then
         throw ValueError("body failed")
@@ -219,12 +280,15 @@ endfunc
             ("counts.finish=error,words.finish=panic", "error", 1, "ValueError: body failed", all_hooks),
             ("counts.finish=panic", "exit", 7, None, all_hooks),
         ]:
-            child_env = {**consume["env"], "XBN_TEST_SDK_HOOKS": actions, "XBN_TEST_SDK_BODY": body}
+            child_env = {**consume["env"], "XBN_TEST_SDK_HOOKS": actions, "XBN_TEST_SDK_BODY": body,
+                         "XBN_TEST_SDK_DROPS": "1"}
             result = subprocess.run([lifetime_exe], cwd=app, env=child_env, text=True, capture_output=True)
             assert result.returncode == code, result
             assert [line[5:] for line in result.stderr.splitlines() if line.startswith("hook:")] == hooks, result
             if error:
                 assert any(line.endswith(error) for line in result.stderr.splitlines()), result
+            drops = [line for line in result.stderr.splitlines() if line.startswith("drop:counter:")]
+            assert drops == ([] if actions.startswith("words.init=error") else ["drop:counter:123"]), result
             assert "生存オブジェクト" not in result.stderr, result
         # Source-backed and independently built Rust modules share one XBN runtime.
         source = app / "numbers.xbn"
@@ -234,19 +298,21 @@ endfunc
         with (app / "xbn.toml").open("a") as manifest:
             manifest.write('\nnumbers = "lib/numbers.xbn.lib"\n')
         mixed = app / "mixed.xbn"
-        mixed.write_text("import numbers\nimport words\nimport counts\nfunc main()\n"
+        mixed.write_text("import numbers\nimport words\nimport counts\nimport foreign\nfunc main()\n"
                          '    print(words.decorate("ok"), numbers.twice(counts.sum_values("3,7")))\n'
                          '    print(numbers.twice(words.sample(6).id))\n'
                          '    let copied = words.echo_ints([11, 13])\n'
-                         '    print(numbers.twice(copied[1]))\nendfunc\n')
-        mixed_output = "[ok] 20\n12\n26\n"
+                         '    print(numbers.twice(copied[1]))\n'
+                         '    let counter = words.new_counter(10)\n'
+                         '    print(numbers.twice(words.counter_add(counter, 2)), foreign.counter_get(foreign.new_counter(8)))\nendfunc\n')
+        mixed_output = "[ok] 20\n12\n26\n24 8\n"
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
         run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)
         shutil.rmtree(libs)
         assert run(mixed_exe, capture_output=True, **consume).stdout == mixed_output
         assert run(exe, capture_output=True, **consume).stdout == expected
-    print("SDK: two native libraries, metadata, exceptions and standalone execution passed")
+    print("SDK: native libraries, metadata, shared references, exceptions and standalone execution passed")
 
 
 if __name__ == "__main__":

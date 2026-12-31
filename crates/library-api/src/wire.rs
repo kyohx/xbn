@@ -16,6 +16,12 @@ pub(super) enum NativeValueAbi {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeRefAbi {
+    OpaqueV1,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Api {
     pub module: String,
@@ -25,6 +31,10 @@ pub(super) struct Api {
     pub native_return_abi: Option<NativeReturnAbi>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_value_abi: Option<NativeValueAbi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_ref_abi: Option<NativeRefAbi>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_refs: Vec<String>,
     pub init: String,
     pub cleanup: String,
     #[serde(default)]

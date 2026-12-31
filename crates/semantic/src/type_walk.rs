@@ -43,6 +43,7 @@ pub(super) fn map_children<E>(
         | Type::Standard(_)
         | Type::Exception(_)
         | Type::Param(_)
+        | Type::NativeReference(_)
         | Type::Enum(_) => ty.clone(),
     })
 }
@@ -67,6 +68,7 @@ pub(super) fn children(ty: &Type) -> impl Iterator<Item = &Type> {
         | Type::Standard(_)
         | Type::Exception(_)
         | Type::Param(_)
+        | Type::NativeReference(_)
         | Type::Enum(_) => (&[], None),
     };
     first.iter().chain(last)

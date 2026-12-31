@@ -2,6 +2,7 @@ import test
 import gc
 import words
 import counts
+import foreign
 
 func test_sdk()
     test.assert_equal(words.decorate("ok"), "[ok]")
@@ -312,4 +313,173 @@ func test_xbn_owner_remains_mutable()
     test.assert_equal(words.peek_byte(data, 0), byte(90))
     gc.collect()
     test.assert_equal(words.peek_first(numbers), 7)
+endfunc
+
+
+struct CounterBox
+    value: words.Counter
+endstruct
+
+struct CounterCycle
+    links: CounterCycle[]
+    value: words.Counter
+endstruct
+
+func keep_counter(value: words.Counter) -> words.Counter
+    return value
+endfunc
+
+func exercise_counter_owners()
+    let first = words.new_counter(10)
+    let shared = keep_counter(first)
+    let boxed = CounterBox(first)
+    let copied = boxed
+    let entries: dict[str, words.Counter] = {"first": first}
+    let items: words.Counter[] = [first]
+    let optional: words.Counter? = first
+
+    test.assert_equal(words.counter_add(shared, 2), 12)
+    test.assert_equal(words.counter_get(first), 12)
+    test.assert_equal(words.counter_add(copied.value, 3), 15)
+    test.assert_equal(words.counter_get(boxed.value), 15)
+    test.assert_equal(words.counter_get(entries["first"]), 15)
+    test.assert_equal(words.counter_get(items[0]), 15)
+    if optional != null then
+        test.assert_equal(words.counter_get(optional), 15)
+    else
+        test.assert(false, "reference was lost")
+    endif
+
+    let before = words.counter_drops()
+    first = words.new_counter(80)
+    test.assert_equal(words.counter_drops(), before)
+    test.assert_equal(words.counter_get(shared), 15)
+    test.assert_equal(words.counter_get(first), 80)
+    test.assert_equal(words.counter_conflict(first, entries["first"]), 95)
+    test.assert_equal(words.counter_read_pair(shared, boxed.value), 30)
+    try
+        words.counter_conflict(shared, boxed.value)
+        test.assert(false, "mutable borrow must exclude an aliased read")
+    catch err: ValueError
+    endtry
+    test.assert_equal(words.counter_add(shared, 1), 16)
+    test.assert_equal(words.counter_get(items[0]), 16)
+    test.assert_equal(words.counter_get(first), 95)
+endfunc
+
+func test_native_reference_owners()
+    let before = words.counter_drops()
+    exercise_counter_owners()
+    test.assert_equal(words.counter_drops(), before + 2)
+
+    ' Removing one collection owner must not destroy the object.
+    let items: words.Counter[] = []
+    append(items, words.new_counter(23))
+    let entries: dict[str, words.Counter] = {"keep": items[0]}
+    remove_at(items, 0)
+    test.assert_equal(words.counter_drops(), before + 2)
+    test.assert_equal(words.counter_get(entries["keep"]), 23)
+    remove(entries, "keep")
+    test.assert_equal(words.counter_drops(), before + 3)
+
+    let a = words.new_counter(5)
+    let b = a
+    a = words.new_counter(6)
+    test.assert_equal(words.counter_drops(), before + 3)
+    test.assert_equal(words.counter_get(b), 5)
+    b = a
+    test.assert_equal(words.counter_drops(), before + 4)
+    test.assert_equal(words.counter_get(b), 6)
+endfunc
+
+func test_native_reference_nominal_types()
+    let word_counter: words.Counter = words.new_counter(11)
+    let other_counter: foreign.Counter = foreign.new_counter(22)
+    let ticket: words.Ticket = words.new_ticket(33)
+    test.assert_equal(words.counter_get(word_counter), 11)
+    test.assert_equal(foreign.counter_get(other_counter), 22)
+    test.assert_equal(words.ticket_get(ticket), 33)
+endfunc
+
+func test_native_reference_failures()
+    let before = words.counter_drops()
+    let held = words.new_counter(9)
+    try
+        held = words.fail_counter(50, false)
+        test.assert(false, "failed factory must not publish a replacement")
+    catch err: ValueError
+    endtry
+    try
+        held = words.fail_counter(51, true)
+        test.assert(false, "panicking factory must not publish a replacement")
+    catch err: ValueError
+        test.assert(false, "panic is not ValueError")
+    catch err: Error
+    endtry
+    test.assert_equal(words.counter_drops(), before + 2)
+    ' A destructor panic while a factory is already unwinding is contained.
+    try
+        held = words.fail_counter(-999, false)
+        test.assert(false, "failed factory must not publish")
+    catch err: ValueError
+    endtry
+    try
+        held = words.fail_counter(-999, true)
+        test.assert(false, "panic must not publish")
+    catch err: ValueError
+        test.assert(false, "factory panic is not ValueError")
+    catch err: Error
+    endtry
+    test.assert_equal(words.counter_drops(), before + 4)
+    test.assert_equal(words.counter_get(held), 9)
+    try
+        words.counter_panic(held)
+        test.assert(false, "panic must be caught")
+    catch err: Error
+    endtry
+    test.assert_equal(words.counter_add(held, 1), 10)
+    test.assert_equal(words.counter_drops(), before + 4)
+endfunc
+
+func make_counter_cycle()
+    let links: CounterCycle[] = []
+    let node = CounterCycle(links, words.new_counter(7))
+    append(links, node)
+    test.assert_equal(words.counter_get(links[0].value), 7)
+endfunc
+
+func discard_panicking_counter()
+    let value = words.new_counter(-999)
+    test.assert_equal(words.counter_get(value), -999)
+endfunc
+
+func discard_counter_early()
+    let value = words.new_counter(100)
+    for i = 1 to 2
+        let kept = value
+        if words.counter_get(kept) == 100 then
+            return
+        endif
+    next
+endfunc
+
+func test_native_reference_cleanup()
+    let before = words.counter_drops()
+    for i = 1 to 16
+        make_counter_cycle()
+    next
+    let steps = 0
+    while gc.pending()
+        gc.collect()
+        steps += 1
+        test.assert(steps < 20000)
+    endwhile
+    test.assert_equal(words.counter_drops(), before + 16)
+
+    discard_panicking_counter()
+    test.assert_equal(words.counter_drops(), before + 17)
+    discard_counter_early()
+    test.assert_equal(words.counter_drops(), before + 18)
+    test.assert_equal(words.counter_get(words.new_counter(3)), 3)
+    test.assert_equal(words.counter_drops(), before + 19)
 endfunc

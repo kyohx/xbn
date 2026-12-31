@@ -199,6 +199,8 @@ impl<'a> World<'a> {
                 path.pop();
                 leaf
             }
+            // Native payloads cannot retain XBN-managed values.
+            Type::NativeReference(_) => true,
             Type::Standard(id) => id.gc_leaf(),
             Type::Named { .. } | Type::Param(_) => false,
             _ => !ty.is_managed(),

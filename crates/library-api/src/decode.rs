@@ -35,6 +35,7 @@ impl Api {
             .map(|s| s.name.as_str())
             .chain(self.enums.iter().map(|s| s.name.as_str()))
             .chain(self.structs.iter().map(|s| s.name.as_str()))
+            .chain(self.native_refs.iter().map(String::as_str))
         {
             if !names.types.insert(n) || xb_syntax::ExceptionKind::named(n).is_some() {
                 return Err(format!("duplicate or reserved public type: {n}"));
@@ -59,6 +60,11 @@ impl Api {
             ctx.symbols.push(actual.clone());
         }
         let mut items = Vec::new();
+        for n in &self.native_refs {
+            items.push(Item::NativeReference {
+                name: ctx.spans.name(n)?,
+            });
+        }
         for a in &self.aliases {
             items.push(Item::Alias {
                 name: ctx.spans.name(&a.name)?,

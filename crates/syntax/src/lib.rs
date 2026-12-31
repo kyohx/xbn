@@ -115,6 +115,11 @@ pub enum Item {
         methods: Vec<Function>,
         constructor: Option<Box<Constructor>>,
     },
+    /// Internal declaration reconstructed from a Rust-native library manifest.
+    /// The source parser never creates this item.
+    NativeReference {
+        name: Name,
+    },
     Enum {
         name: Name,
         public: bool,
@@ -270,6 +275,8 @@ pub enum Type {
     },
     Param(usize),
     Struct(Nominal),
+    /// Resolved nominal reference to an opaque Rust-managed object.
+    NativeReference(Nominal),
     Enum(Nominal),
     Array(Box<Type>, usize),
     Dict(Box<Type>, Box<Type>),
@@ -299,7 +306,8 @@ impl Type {
             | Self::Stream(..)
             | Self::String
             | Self::Bytes
-            | Self::Exception(_) => StorageKind::Reference,
+            | Self::Exception(_)
+            | Self::NativeReference(_) => StorageKind::Reference,
             Self::Struct(..) => StorageKind::Record,
             Self::Standard(ty) => {
                 if ty.fields().is_empty() {
@@ -325,7 +333,7 @@ impl std::fmt::Display for Type {
             Self::Null => f.write_str("null"),
             Self::Exception(kind) => f.write_str(kind.name()),
             Self::Optional(ty) => write!(f, "{ty}?"),
-            Self::Struct(id) | Self::Enum(id) => {
+            Self::Struct(id) | Self::Enum(id) | Self::NativeReference(id) => {
                 f.write_str(&id.name)?;
                 fmt_arguments(f, &id.arguments)
             }
