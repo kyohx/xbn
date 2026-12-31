@@ -122,6 +122,15 @@ unsafe fn native_value<'a>(
     }
 }
 
+/// Roll back a native return if dropping its Rust source unwinds.
+///
+/// # Safety
+/// `word` is the unique, unpublished share from `xbn_sdk_v1_new_record`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xbn_sdk_v1_drop_record(word: Word) {
+    drop(unsafe { Handle::from_owned_word(word) });
+}
+
 /// # Safety
 /// `env` points to a live initialized pending slot. The message is borrowed
 /// bytes for this call only. Replacing pending consumes its previous owner.

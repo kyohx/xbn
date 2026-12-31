@@ -53,8 +53,15 @@ func test_record_failure_keeps_old_value()
     catch err: Error
         caught += 1
     endtry
+    for i = -4 to -3
+        try
+            current = words.sample(i)
+        catch err: Error
+            caught += 1
+        endtry
+    next
     gc.collect()
-    test.assert_equal(caught, 17)
+    test.assert_equal(caught, 19)
     test.assert_equal(current.id, 5)
     test.assert_equal(current.label, "雪")
     test.assert_equal(decode(current.data), "ABC")

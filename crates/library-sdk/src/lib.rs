@@ -91,19 +91,47 @@ pub mod boundary {
         unsafe { xbn_sdk_v1_new_bytes(bytes.as_ptr(), bytes.len(), 1) }
     }
 
+    // Keep ownership while dropping the Rust value. A library author can
+    // implement Drop (including on nested generated structs) and panic there.
+    pub struct PendingRecord {
+        word: i64,
+        discard: unsafe extern "C" fn(i64),
+        _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    impl PendingRecord {
+        pub fn publish(self) -> i64 {
+            let word = self.word;
+            std::mem::forget(self);
+            word
+        }
+    }
+
+    impl Drop for PendingRecord {
+        fn drop(&mut self) {
+            unsafe { (self.discard)(self.word) }
+        }
+    }
+
     /// # Safety
     /// `materialize` is the matching executable's v1 record constructor.
+    /// `discard` releases the returned share in that same runtime.
     /// Passing the import from the generated wrapper keeps scalar-only
     /// archives independent of it, including on COFF.
     pub unsafe fn return_record(
         fields: &[Field<'_>],
         materialize: unsafe extern "C" fn(*const Field<'_>, usize) -> i64,
-    ) -> Result<i64, Error> {
+        discard: unsafe extern "C" fn(i64),
+    ) -> Result<PendingRecord, Error> {
         let word = unsafe { materialize(fields.as_ptr(), fields.len()) };
         if word == 0 {
             Err(Error::value("invalid native struct result"))
         } else {
-            Ok(word)
+            Ok(PendingRecord {
+                word,
+                discard,
+                _thread: std::marker::PhantomData,
+            })
         }
     }
 

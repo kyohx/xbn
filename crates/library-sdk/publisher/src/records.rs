@@ -1,7 +1,17 @@
 //! Derive Rust-owned data and the borrowed ABI projection from the same fields.
-use super::rust_name;
 use std::{collections::HashSet, fmt::Write};
 use xb_syntax::{Item, Program, Type};
+
+const ESCAPE: &str = "__xbn_";
+/// XBN names are ASCII identifiers. Rust's non-raw names need a reversible
+/// spelling; escape the escape prefix too, so two distinct fields never alias.
+pub(super) fn rust_name(name: &str) -> String {
+    if matches!(name, "_" | "crate" | "self" | "Self" | "super") || name.starts_with(ESCAPE) {
+        format!("r#{ESCAPE}{name}")
+    } else {
+        format!("r#{name}")
+    }
+}
 
 pub(super) struct Records<'a>(HashSet<&'a str>);
 impl<'a> Records<'a> {
@@ -61,7 +71,7 @@ impl<'a> Records<'a> {
                     name.text
                 ));
             }
-            let record = rust_name(&name.text)?;
+            let record = rust_name(&name.text);
             if out.is_empty() {
                 out.push_str(
                     "#[allow(non_camel_case_types, non_snake_case)] pub mod xbn_types {\n",
@@ -83,9 +93,9 @@ impl<'a> Records<'a> {
                         name.text, f.name.text
                     ));
                 }
-                let n = rust_name(&f.name.text)?;
+                let n = rust_name(&f.name.text);
                 if let Some(child) = self.name(&f.ty) {
-                    writeln!(out, "pub {n}: self::{},", rust_name(child)?).unwrap();
+                    writeln!(out, "pub {n}: self::{},", rust_name(child)).unwrap();
                     writeln!(visit, "self.{n}.__xbn_fields(out);").unwrap();
                     continue;
                 }

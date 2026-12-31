@@ -60,6 +60,8 @@ endfunc
 
 [`words.sample(i: int) -> Sample` の宣言](../../tests/fixtures/library-sdk/words/api.xbn)は、入れ子の構造体の例です。[Rust 実装](../../tests/fixtures/library-sdk/words/src/lib.rs)は `xbn_types::Sample` に `xbn_types::Point`、文字列、バイト列などを入れて返します。
 
+XBN の型名・フィールド名が Rust のキーワードなら、Rust 側では `r#type` のように書きます。`_`、`crate`、`self`、`Self`、`super` は例外で、SDK が `__xbn_` を前に付けます。名前が重ならないよう、もともと `__xbn_` で始まる名前にも同じ接頭辞を付けます。たとえば XBN の `crate` は Rust では `__xbn_crate` です。
+
 ## 配布ファイルを作る
 
 XBN リポジトリのルートで実行してください。この例の対象は macOS ARM64 です。

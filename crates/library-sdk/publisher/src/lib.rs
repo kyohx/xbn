@@ -74,7 +74,7 @@ impl Bindings {
         let records = records::Records::new(&program);
         let types = records.render(&program)?;
         if !types.is_empty() {
-            wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_new_record(fields: *const abi::Field<'_>, len: usize) -> i64; }\n");
+            wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_new_record(fields: *const abi::Field<'_>, len: usize) -> i64; fn xbn_sdk_v1_drop_record(word: i64); }\n");
         }
         for (index, item) in program.items.iter().enumerate() {
             if matches!(item, Item::Struct { .. }) {
@@ -130,10 +130,10 @@ impl Bindings {
                 Type::Bytes => ("Vec<u8>", "abi::return_bytes(value)"),
                 Type::Void => ("()", "{ let () = value; 0 }"),
                 ty if let Some(record) = records.name(ty) => {
-                    record_ty = format!("super::xbn_types::{}", rust_name(record)?);
+                    record_ty = format!("super::xbn_types::{}", records::rust_name(record));
                     (
                         &*record_ty,
-                        "{ let mut fields = ::std::vec::Vec::new(); value.__xbn_fields(&mut fields); unsafe { abi::return_record(&fields, xbn_sdk_v1_new_record)? } }",
+                        "{ let pending = { let mut fields = ::std::vec::Vec::new(); value.__xbn_fields(&mut fields); unsafe { abi::return_record(&fields, xbn_sdk_v1_new_record, xbn_sdk_v1_drop_record)? } }; ::std::mem::drop(value); pending.publish() }",
                     )
                 }
                 ty => return Err(format!("{name}: unsupported native return type {ty}")),
@@ -242,6 +242,22 @@ mod tests {
             if !s.contains("struct") {
                 assert_eq!(bytes, sdk.render(s).unwrap().1);
             }
+        }
+    }
+
+    #[test]
+    fn legal_xbn_names_have_distinct_rust_spellings() {
+        let src = "pub struct crate\nsuper: int\nSelf: int\n__xbn_super: int\ntype: int\nendstruct\npub func read() -> crate\nendfunc";
+        let (wrappers, _) = Bindings::new("demo").render(src).unwrap();
+        for name in [
+            "struct r#__xbn_crate",
+            "pub r#__xbn_super:",
+            "pub r#__xbn_Self:",
+            "pub r#__xbn___xbn_super:",
+            "pub r#type:",
+            "super::xbn_types::r#__xbn_crate",
+        ] {
+            assert!(wrappers.contains(name), "{name}");
         }
     }
 
