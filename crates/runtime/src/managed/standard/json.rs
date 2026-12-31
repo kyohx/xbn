@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[derive(Clone)]
-pub(in crate::collections) enum Json {
+pub(in crate::managed) enum Json {
     Null,
     Bool(bool),
     Int(i64),
@@ -16,20 +16,20 @@ pub(in crate::collections) enum Json {
 // The detached child leaves a vacant slot in its parent. Store the previous
 // parent in that slot; no stack, recursion, or new allocation is needed. Only
 // unreachable native JSON trees ever temporarily take this representation.
-pub(in crate::collections) struct JsonDrain {
+pub(in crate::managed) struct JsonDrain {
     current: Json,
     parent: Json,
 }
 
 impl JsonDrain {
-    pub(in crate::collections) fn new(current: Json) -> Self {
+    pub(in crate::managed) fn new(current: Json) -> Self {
         Self {
             current,
             parent: Json::Null,
         }
     }
 
-    pub(in crate::collections) fn step(&mut self) -> bool {
+    pub(in crate::managed) fn step(&mut self) -> bool {
         use std::mem::replace;
         let child = match &mut self.current {
             Json::Array(items) => items.last_mut(),
@@ -58,7 +58,7 @@ impl JsonDrain {
 }
 
 impl Json {
-    pub(in crate::collections) fn has_children(&self) -> bool {
+    pub(in crate::managed) fn has_children(&self) -> bool {
         matches!(self, Self::Array(a) if !a.is_empty())
             || matches!(self, Self::Object(o) if !o.is_empty())
     }

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::collections) fn display_float(value: f64) -> String {
+pub(in crate::managed) fn display_float(value: f64) -> String {
     let mut display = value.to_string();
     if value.is_finite() && !display.contains('.') {
         display.push_str(".0");

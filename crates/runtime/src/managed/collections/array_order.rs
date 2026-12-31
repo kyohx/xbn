@@ -24,7 +24,7 @@ fn text(value: &Value) -> Ref<'_, str> {
     })
 }
 
-pub(super) fn reorder(receiver: &ownership::Allocation, operation: Operation) -> Result<Word, i32> {
+pub(in crate::managed) fn reorder(receiver: &ownership::Allocation, operation: Operation) -> Result<Word, i32> {
     Object::edit_container(receiver, |object| {
         let Object::Array(array) = object else {
             return Err(VALUE_ERROR);
@@ -59,7 +59,7 @@ impl Array {
         Ok(())
     }
 
-    pub(super) fn contains_value(&self, operation: Operation, needle: &Value) -> bool {
+    pub(in crate::managed) fn contains_value(&self, operation: Operation, needle: &Value) -> bool {
         use Operation::*;
         match operation {
             ArrayContainsWord => self.elements.iter().any(|v| word(v) == word(needle)),

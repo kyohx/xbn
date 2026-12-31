@@ -94,7 +94,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         let result = into_record(response)?;
         if started.elapsed() >= timeout {
             // The constructed record owns its references even if the deadline wins.
-            unsafe { xb_release(result) };
+            unsafe { ownership::xb_release(result) };
             return Err(NETWORK_ERROR);
         }
         return Ok(result);

@@ -7,7 +7,7 @@ use std::{
 
 mod operations;
 
-pub(in crate::collections) enum OpenFile {
+pub(in crate::managed) enum OpenFile {
     Reader(File),
     Buffered(Box<BufReader<File>>),
     Writer(File),
@@ -56,7 +56,7 @@ fn next_line(reader: &mut impl BufRead) -> Result<Option<String>, i32> {
 }
 
 // No XBN handles are retained. Dropping any state releases its path or file.
-pub(in crate::collections) enum FileLines {
+pub(in crate::managed) enum FileLines {
     Fresh(String),
     Started(String),
     Reading(BufReader<File>),
@@ -64,11 +64,11 @@ pub(in crate::collections) enum FileLines {
 }
 
 impl FileLines {
-    pub(in crate::collections) fn is_closed(&self) -> bool {
+    pub(in crate::managed) fn is_closed(&self) -> bool {
         matches!(self, Self::Closed)
     }
 
-    pub(in crate::collections) fn operation(&mut self, op: Option<Operation>) -> (i32, Word) {
+    pub(in crate::managed) fn operation(&mut self, op: Option<Operation>) -> (i32, Word) {
         use Operation::*;
         match op {
             Some(StreamBegin) => match self {

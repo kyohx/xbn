@@ -13,7 +13,7 @@ struct Index {
 }
 
 #[derive(Clone)]
-pub(super) struct Dict {
+pub(in crate::managed) struct Dict {
     entries: Vec<(Value, Value)>,
     index: Option<Box<Index>>,
     key_storage: ElementStorage,
@@ -21,8 +21,8 @@ pub(super) struct Dict {
 }
 
 #[derive(Clone)]
-pub(super) struct Set {
-    pub(super) items: Vec<Value>,
+pub(in crate::managed) struct Set {
+    pub(in crate::managed) items: Vec<Value>,
     index: Option<Box<Index>>,
     key_storage: ElementStorage,
 }
@@ -85,7 +85,7 @@ fn key(value: &Value) -> Key<'_> {
     }
 }
 
-pub(super) fn equal(lhs: &Value, rhs: &Value) -> bool {
+pub(in crate::managed) fn equal(lhs: &Value, rhs: &Value) -> bool {
     match lhs {
         Value::Word(_) | Value::Ref(_) => key(lhs).matches(rhs),
         _ => false,
@@ -208,7 +208,7 @@ fn literal<T>(count: usize) -> Result<Vec<T>, i32> {
 }
 
 impl Dict {
-    pub(super) fn strings(entries: Vec<(Value, Value)>) -> Self {
+    pub(in crate::managed) fn strings(entries: Vec<(Value, Value)>) -> Self {
         let index = if entries.len() > LINEAR_LIMIT {
             Index::build(&entries).ok()
         } else {
@@ -222,34 +222,34 @@ impl Dict {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(in crate::managed) fn len(&self) -> usize {
         self.index
             .as_ref()
             .map_or(self.entries.len(), |index| index.positions.len())
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+    pub(in crate::managed) fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
         self.entries
             .iter()
             .filter(|(k, _)| !matches!(k, Value::Nullable(None)))
     }
 
-    pub(super) fn slot(&self, index: usize) -> Option<&Value> {
+    pub(in crate::managed) fn slot(&self, index: usize) -> Option<&Value> {
         self.entries
             .get(index / 2)
             .map(|(key, value)| if index % 2 == 0 { key } else { value })
     }
 
-    pub(super) fn has_managed_slots(&self) -> bool {
+    pub(in crate::managed) fn has_managed_slots(&self) -> bool {
         self.key_storage.is_managed() || self.value_storage.is_managed()
     }
 
-    pub(super) fn gc_candidate(&self) -> bool {
+    pub(in crate::managed) fn gc_candidate(&self) -> bool {
         // Managed keys are strings, so only the value can complete a cycle.
         self.value_storage.can_hold_cycle()
     }
 
-    pub(super) fn gc_pop(&mut self) -> Option<Word> {
+    pub(in crate::managed) fn gc_pop(&mut self) -> Option<Word> {
         let (_, value) = self.entries.last_mut()?;
         if value.owned_handle().is_some() {
             return Some(std::mem::replace(value, Value::Word(0)).into_edge());
@@ -266,7 +266,7 @@ impl Dict {
         })
     }
 
-    pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
+    pub(in crate::managed) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut dict = Self {
             entries: literal((args.len() - 2) / 2)?,
             index: None,
@@ -279,13 +279,13 @@ impl Dict {
         Ok(object(Object::Dict(dict)))
     }
 
-    pub(super) unsafe fn get(&self, key: Word, alias: bool) -> Result<Word, i32> {
+    pub(in crate::managed) unsafe fn get(&self, key: Word, alias: bool) -> Result<Word, i32> {
         let index = unsafe { self.find(key) }.ok_or(KEY_ERROR)?;
         let value = &self.entries[index].1;
         Ok(if alias { value.alias() } else { value.clone() }.into_word())
     }
 
-    pub(super) unsafe fn get_optional(&self, key: Word) -> Word {
+    pub(in crate::managed) unsafe fn get_optional(&self, key: Word) -> Word {
         let Some(index) = (unsafe { self.find(key) }) else {
             return 0;
         };
@@ -298,7 +298,7 @@ impl Dict {
     }
 
     #[inline]
-    pub(super) unsafe fn set(&mut self, key: Word, value: Word) -> Result<bool, i32> {
+    pub(in crate::managed) unsafe fn set(&mut self, key: Word, value: Word) -> Result<bool, i32> {
         let value = unsafe { Value::copy_from(value, self.value_storage) };
         if let Some(index) = unsafe { self.find(key) } {
             self.entries[index].1 = value;
@@ -310,11 +310,11 @@ impl Dict {
         }
     }
 
-    pub(super) unsafe fn contains(&self, key: Word) -> Word {
+    pub(in crate::managed) unsafe fn contains(&self, key: Word) -> Word {
         Word::from(unsafe { self.find(key) }.is_some())
     }
 
-    pub(super) unsafe fn remove(&mut self, word: Word) -> bool {
+    pub(in crate::managed) unsafe fn remove(&mut self, word: Word) -> bool {
         let needle = unsafe { Key::from_arg(&word, self.key_storage) };
         let Some(index) = &mut self.index else {
             if let Some(i) = find(&self.entries, None, needle) {
@@ -347,7 +347,7 @@ impl Dict {
         self.has_managed_slots()
     }
 
-    pub(super) fn snapshot(&self, keys: bool) -> Word {
+    pub(in crate::managed) fn snapshot(&self, keys: bool) -> Word {
         let mut selected = Vec::with_capacity(self.len());
         selected.extend(
             self.iter()
@@ -367,11 +367,11 @@ impl Dict {
 }
 
 impl Set {
-    pub(super) fn has_managed_slots(&self) -> bool {
+    pub(in crate::managed) fn has_managed_slots(&self) -> bool {
         self.key_storage.is_managed()
     }
 
-    pub(super) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
+    pub(in crate::managed) unsafe fn create(args: &[Word]) -> Result<Word, i32> {
         let mut set = Self {
             items: literal(args.len() - 1)?,
             index: None,
@@ -389,7 +389,7 @@ impl Set {
     }
 
     #[inline]
-    pub(super) unsafe fn add(&mut self, value: Word) -> Result<bool, i32> {
+    pub(in crate::managed) unsafe fn add(&mut self, value: Word) -> Result<bool, i32> {
         if !self.has(unsafe { Key::from_arg(&value, self.key_storage) }) {
             let item = unsafe { own_key(value, self.key_storage) };
             push(&mut self.items, &mut self.index, item)?;
@@ -398,11 +398,11 @@ impl Set {
         Ok(false)
     }
 
-    pub(super) unsafe fn contains(&self, value: Word) -> Word {
+    pub(in crate::managed) unsafe fn contains(&self, value: Word) -> Word {
         Word::from(self.has(unsafe { Key::from_arg(&value, self.key_storage) }))
     }
 
-    pub(super) fn combine(&self, other: &Self, union: bool) -> Result<Word, i32> {
+    pub(in crate::managed) fn combine(&self, other: &Self, union: bool) -> Result<Word, i32> {
         let mut result = if union {
             self.clone()
         } else {
@@ -428,7 +428,7 @@ impl Set {
         Ok(object(Object::Set(result)))
     }
 
-    pub(super) fn snapshot(&self) -> Word {
+    pub(in crate::managed) fn snapshot(&self) -> Word {
         Array::from_elements(
             self.items.clone(),
             vec![self.items.len()],
