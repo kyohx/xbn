@@ -35,6 +35,47 @@ class SmokeRunnerTest(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises(AssertionError):
                 SMOKE.run([sys.executable, "-c", code])
 
+    def test_exit_matrix_reuses_only_the_build_not_the_process_or_assertions(self):
+        source = SMOKE.FIXTURES / "m8/exit-now.xbn"
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            cli = ["xbn", "run", source, "--"]
+            program = work / ("exit-now.exe" if os.name == "nt" else "exit-now")
+
+            def matrix(build_once, external_runtime=False):
+                with patch.dict(os.environ), patch.object(SMOKE, "run") as checked:
+                    os.environ.pop("XBN_RUNTIME", None)
+                    if external_runtime:
+                        os.environ["XBN_RUNTIME"] = "custom runtime"
+                    SMOKE.system_exit("xbn", work, build_once=build_once)
+                return [(c.args[0], c.kwargs) for c in checked.call_args_list]
+
+            baseline = matrix(False)
+            self.assertEqual(matrix(True, external_runtime=True), baseline)
+            candidate = matrix(True)
+            self.assertEqual(candidate[:3], baseline[:3])  # ContextManager via CLI.
+            self.assertEqual(candidate[3], (["xbn", "build", source, "-o", program], {}))
+            self.assertEqual(len(baseline[3:]), 18)
+            self.assertEqual(len(candidate[4:]), 18)
+            propagated = []
+            for (old, old_checks), (new, new_checks) in zip(baseline[3:], candidate[4:]):
+                self.assertEqual(old[:4], cli)
+                self.assertEqual(new_checks, old_checks)
+                if new[:4] == cli:
+                    propagated.append((new[4], new_checks.get("status", 0)))
+                    self.assertEqual(new, old)
+                else:
+                    self.assertEqual(new, [program, *old[4:]])
+            self.assertEqual(propagated, [("immediate", 0), ("immediate", 12), ("immediate", 255)])
+
+    def test_failed_exit_fixture_build_prevents_all_cases_from_running(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ),              patch.object(SMOKE, "run", side_effect=[b"", b"", b"", AssertionError("build failed")]) as checked:
+            os.environ.pop("XBN_RUNTIME", None)
+            with self.assertRaisesRegex(AssertionError, "build failed"):
+                SMOKE.system_exit("xbn", Path(directory), build_once=True)
+            self.assertEqual(checked.call_count, 4)
+            self.assertEqual(checked.call_args.args[0][1], "build")
+
     def test_timeout_stops_descendants(self):
         with tempfile.TemporaryDirectory(prefix="xbn runner ") as directory:
             marker = Path(directory) / "heartbeat"

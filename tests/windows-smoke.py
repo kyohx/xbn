@@ -34,7 +34,7 @@ def run_suite(xbn, pwsh, work):
             trust_attempted = True
             certificate_step(pwsh, work, "Trust")
             SMOKE.windows_native(xbn, work)
-            SMOKE.standard_library(xbn, work, *urls)
+            SMOKE.standard_library(xbn, work, *urls, build_exit_once=True)
     finally:
         if trust_attempted:
             certificate_step(pwsh, work, "Cleanup")
