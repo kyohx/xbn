@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import re
+import random
 from pathlib import Path
 import shutil
 import subprocess
@@ -484,9 +485,174 @@ class CacheAdmissionTest(unittest.TestCase):
                 self.api.caches.assert_not_called()
                 os.environ["RUST_MATCH"] = ""
                 probe.side_effect = ValueError("unable to measure")
-                with patch("sys.argv", ["ci-cache.py", "prepare-save"]), contextlib.redirect_stderr(io.StringIO()):
+                with patch("sys.argv", ["ci-cache.py", "prepare-save"]), \
+                     patch.object(CACHE, "GitHub", return_value=self.api), contextlib.redirect_stderr(io.StringIO()):
                     self.assertIsNone(CACHE.main())
+                probe.assert_called_once()
+                self.api.caches.assert_called_once_with(repository_wide=True)
+                self.api.request.assert_not_called()
                 self.assertFalse(output.exists())
+
+    def test_preflight_capacity_reproduces_windows_main_only_inventory(self):
+        target = ("windows", "x86_64")
+        old, current, pending = (self.keys(target, version) for version in (1, 2, 3))
+        self.put(old["rust"], 677765209)
+        self.put(old["smoke"], 238518318)
+        self.put(old["standalone"], 281239374)
+        self.put(current["rust"], 703882004)
+        self.put(current["smoke"], 238533464)
+        matched = {**current, "standalone": old["standalone"]}
+        capacity = 210061631
+        # On a branch, no main archive can be removed, even an old one.
+        ref = "refs/heads/feature"
+        self.assertEqual(CACHE.measurement_limit(self.api, ref, pending, matched), capacity)
+        # Main may replace its older generations but not the restored entries.
+        self.assertEqual(CACHE.measurement_limit(self.api, CACHE.MAIN, pending, matched),
+                         capacity + 677765209 + 238518318)
+        env = {"GITHUB_REF": ref, "STANDALONE_CACHE_ENABLED": "true"}
+        for k in CACHE.KINDS:
+            env.update({k.upper()+"_KEY": pending[k], k.upper()+"_MATCH": matched[k],
+                        k.upper()+"_PATHS": k})
+        self.api.reset_mock()
+        with patch.dict(os.environ, env), patch.object(CACHE, "upload_bytes", return_value=None) as probe:
+            self.assertEqual(CACHE.prepare_save(self.api), {})
+        self.assertEqual(len(probe.call_args_list), 3)
+        self.assertEqual([c.args for c in probe.call_args_list],
+                         [(k, capacity) for k in CACHE.KINDS])
+        self.api.caches.assert_called_once_with(repository_wide=True)
+        self.api.request.assert_not_called()
+        self.assertEqual(self.deleted, [])
+        # A main writer may retire the older rust and smoke cache. Its
+        # capacity for the last archive is what remains after prior sizes.
+        env["GITHUB_REF"] = CACHE.MAIN
+        rust_size, smoke_size = 794977991, 263433133
+        main_limit = capacity + 677765209 + 238518318
+        self.api.reset_mock()
+        with patch.dict(os.environ, env), patch.object(
+                CACHE, "upload_bytes", side_effect=[rust_size, smoke_size, None]) as probe:
+            self.assertEqual(list(CACHE.prepare_save(self.api)), ["rust", "smoke"])
+        self.assertEqual([c.args for c in probe.call_args_list],
+                         [("rust", main_limit), ("smoke", main_limit-rust_size),
+                          ("standalone", main_limit-rust_size-smoke_size)])
+        self.assertEqual(self.api.caches.call_count, 2)
+        self.assertEqual(self.deleted, [1, 2])
+
+    def test_preflight_uses_possible_victims_but_final_admission_requires_live_inventory(self):
+        target = ("windows", "x86_64")
+        old = self.keys(target, 1)
+        keys = self.keys(target, 2)
+        self.put(old["rust"], 700*self.MB, "refs/heads/live")
+        self.put(old["smoke"], 1640*self.MB, CACHE.MAIN)
+        ref = "refs/heads/feature"
+        self.assertEqual(CACHE.measurement_limit(self.api, ref, keys, {}), 10*self.MB)
+        self.assertEqual(self.plan(target, 2, ref=ref, sizes={"rust": 100*self.MB}), [])
+        self.assertEqual(self.deleted, [])
+        # An inventory change between the probe and admission cannot authorize
+        # an upload based solely on an older, more generous snapshot.
+        env = {"GITHUB_REF": CACHE.MAIN, "STANDALONE_CACHE_ENABLED": "false"}
+        for k in CACHE.KINDS:
+            env.update({k.upper()+"_KEY": keys[k], k.upper()+"_MATCH": keys[k],
+                        k.upper()+"_PATHS": k})
+        env["RUST_MATCH"] = old["rust"]
+        full = [dict(e, ref=CACHE.MAIN) for e in self.entries]
+        self.api.caches.side_effect = [[], full]
+        with patch.dict(os.environ, env), patch.object(CACHE, "upload_bytes", return_value=100*self.MB) as probe:
+            self.assertEqual(CACHE.prepare_save(self.api), {})
+        probe.assert_called_once()
+        self.assertEqual(self.deleted, [])
+
+    def test_bounded_measurement_preserves_admission_and_retirement_for_same_inventory(self):
+        rng = random.Random(302)
+        refs = [CACHE.MAIN, "refs/heads/feature", "refs/heads/live", "refs/heads/deleted",
+                "refs/pull/123/merge", "refs/pull/456/merge", "refs/tags/v1"]
+        for case in range(192):
+            target = self.TARGETS[case % len(self.TARGETS)]
+            ref = "refs/heads/feature" if case % 3 == 0 else CACHE.MAIN
+            standalone = case % 5 != 0
+            with self.subTest(case=case, target=target, ref=ref), contextlib.redirect_stdout(io.StringIO()):
+                self.entries.clear()
+                self.deleted.clear()
+                self.api.reset_mock()
+                self.api.caches.side_effect = lambda **kw: list(self.entries)
+                keys = self.keys(target, 99)
+                if not standalone:
+                    del keys["standalone"]
+                for generation in range(1, 6):
+                    older = self.keys(target, generation, rng.choice(["default", "old toolchain"]))
+                    for k in older:
+                        if rng.random() < 0.65:
+                            self.put(older[k], rng.randint(1, 800)*self.MB, rng.choice(refs))
+                foreign = self.TARGETS[(case+1) % len(self.TARGETS)]
+                self.put(self.keys(foreign, 1)["rust"], rng.randint(1, 2750)*self.MB)
+                self.put("unmanaged", rng.randint(1, 500)*self.MB)
+                matched = {}
+                sizes = {}
+                env = {"GITHUB_REF": ref, "STANDALONE_CACHE_ENABLED": str(standalone).lower()}
+                for k, key in keys.items():
+                    match = rng.choice(["", key, self.keys(target, 1)[k]])
+                    matched[k] = match
+                    if match != key:
+                        sizes[k] = rng.randint(1, 1200)*self.MB
+                    env.update({k.upper()+"_KEY": key, k.upper()+"_MATCH": match,
+                                k.upper()+"_PATHS": k})
+                snapshot = [dict(e) for e in self.entries]
+                original = CACHE.admission(self.api, ref, keys, sizes, matched)
+                retired = list(self.deleted)
+                self.entries[:] = snapshot
+                self.deleted.clear()
+                def measure(kind, limit):
+                    size = sizes[kind]
+                    return size if size <= limit else None
+                with patch.dict(os.environ, env), patch.object(CACHE, "upload_bytes", side_effect=measure):
+                    bounded = CACHE.prepare_save(self.api)
+                self.assertEqual(bounded, original)
+                self.assertEqual(self.deleted, retired)
+
+    def test_capacity_cutoff_and_pipeline_errors_reap_both_children(self):
+        producer = [sys.executable, "-c",
+                    "import sys; sys.stdout.buffer.write(b'x' * 4194304)"]
+        consumer = [sys.executable, "-c",
+                    "import sys,shutil; shutil.copyfileobj(sys.stdin.buffer,sys.stdout.buffer)"]
+        valid_size = CACHE.reserved_upload_bytes(4194304)
+        original = CACHE.subprocess.Popen
+        for limit, expected in [(valid_size, valid_size), (valid_size - 1, None)]:
+            with self.subTest(limit=limit):
+                children = []
+                def launch(*args, **kwargs):
+                    child = original(*args, **kwargs)
+                    children.append(child)
+                    return child
+                with patch.object(CACHE.subprocess, "Popen", side_effect=launch):
+                    self.assertEqual(CACHE.measure_archive(producer, consumer, limit), expected)
+                self.assertEqual(len(children), 2)
+                self.assertTrue(all(p.poll() is not None and p.stdout.closed for p in children))
+        for commands in [
+            ([sys.executable, "-c", "raise SystemExit(7)"], consumer),
+            (producer, [sys.executable, "-c", "raise SystemExit(7)"]),
+        ]:
+            children = []
+            def launch(*args, **kwargs):
+                child = original(*args, **kwargs)
+                children.append(child)
+                return child
+            with patch.object(CACHE.subprocess, "Popen", side_effect=launch):
+                with self.assertRaisesRegex(ValueError, "measurement failed"):
+                    CACHE.measure_archive(*commands, None)
+            self.assertEqual(len(children), 2)
+            self.assertTrue(all(p.poll() is not None and p.stdout.closed for p in children))
+        children = []
+        def missing_compressor(*args, **kwargs):
+            if children:
+                raise FileNotFoundError("compressor")
+            child = original(*args, **kwargs)
+            children.append(child)
+            return child
+        with patch.object(CACHE.subprocess, "Popen", side_effect=missing_compressor):
+            with self.assertRaises(FileNotFoundError):
+                CACHE.measure_archive(producer, consumer, None)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+        self.assertTrue(children[0].stdout.closed)
 
     @unittest.skipUnless(shutil.which("zstd"), "zstd is required for an archive probe")
     def test_measured_tar_accounts_for_current_data_and_header_overhead(self):
@@ -498,6 +664,7 @@ class CacheAdmissionTest(unittest.TestCase):
             compressed = CACHE.upload_bytes(str(p))
             q.write_bytes(os.urandom(2_000_000))
             random_size = CACHE.upload_bytes(str(p))
+            self.assertIsNone(CACHE.upload_bytes(str(p), compressed))
             self.assertLess(compressed, random_size)
             self.assertGreater(random_size, 2_000_000 * 1.1 + 1024**2)
             with self.assertRaises(ValueError):

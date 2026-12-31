@@ -164,8 +164,46 @@ BUDGET = {("linux", "arm64"): 2_150_000_000, ("linux", "amd64"): 2_250_000_000,
 KINDS = ("rust", "smoke", "standalone")
 
 
-def upload_bytes(paths):
+def reserved_upload_bytes(size):
+    return size * 11 // 10 + 1024**2
+
+
+def measure_archive(tar_command, compression_command, limit):
+    """Return a complete reserved size, or None when it cannot fit."""
+    with subprocess.Popen(tar_command, stdout=subprocess.PIPE) as archive:
+        try:
+            with subprocess.Popen(compression_command, stdin=archive.stdout,
+                                  stdout=subprocess.PIPE) as compressed:
+                # Only the compressor should retain the archive's read end.
+                try:
+                    archive.stdout.close()
+                    size = 0
+                    for chunk in iter(lambda: compressed.stdout.read(1024**2), b""):
+                        size += len(chunk)
+                        if limit is not None and reserved_upload_bytes(size) > limit:
+                            return None
+                    if compressed.wait() or archive.wait():
+                        raise ValueError("cache archive measurement failed")
+                    return reserved_upload_bytes(size)
+                finally:
+                    # Explicit children let us terminate and reap both processes
+                    # on an intentional cutoff, read failure or interruption.
+                    try:
+                        if archive.poll() is None:
+                            archive.kill()
+                    finally:
+                        if compressed.poll() is None:
+                            compressed.kill()
+        finally:
+            # Also handle failure to launch the compressor.
+            if archive.poll() is None:
+                archive.kill()
+
+
+def upload_bytes(paths, limit=None):
     """Probe the same tar/zstd inputs as actions/cache before authorizing a write."""
+    if limit is not None and limit < reserved_upload_bytes(0):
+        return None
     if os.name == "nt":
         tar = Path(os.environ["ProgramFiles"]) / "Git/usr/bin/tar.exe"
         cygpath = tar.with_name("cygpath.exe")
@@ -176,17 +214,14 @@ def upload_bytes(paths):
         native_path = os.fspath
     files = [Path(name).expanduser() for name in paths.splitlines() if name.strip()]
     files = [native_path(p) for p in files if p.exists()]
-    if not files or not tar or not shutil.which("zstd"):
+    zstd = shutil.which("zstd")
+    if not files or not tar or not zstd:
         raise ValueError("cannot measure cache paths or tar/zstd unavailable")
     # Do not write an extra archive to disk. The final upload may vary slightly
     # (tar headers, ordering, filesystem timestamps); reserve 10% + 1 MiB.
     command = [str(tar), "--posix", "-cf", "-", "--exclude=cache.tzst", "-P",
-               "--use-compress-program", "zstd -T0", "--", *files]
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
-        size = sum(len(chunk) for chunk in iter(lambda: process.stdout.read(1024**2), b""))
-        if process.wait():
-            raise ValueError("cache archive measurement failed")
-    return size * 11 // 10 + 1024**2
+               "--", *files]
+    return measure_archive(command, [zstd, "-T0", "-c"], limit)
 
 
 def available(entries, target):
@@ -220,8 +255,8 @@ def stale_refs(api, refs):
     return stale
 
 
-def admission(api, ref, keys, sizes, matched, observe=print):
-    """Never delete another target's files or a main fallback to make space."""
+def cache_space(api, ref, keys, matched):
+    """Read the inventory and calculate protected entries and available space."""
     kinds = {k: family(v) for k, v in keys.items()}
     targets = {f[:2] for f in kinds.values() if f is not None}
     if len(targets) != 1 or any(f is None or f[2] != k for k, f in kinds.items()):
@@ -248,25 +283,45 @@ def admission(api, ref, keys, sizes, matched, observe=print):
         main_bytes = sum(e["size_in_bytes"] for e in entries
                          if e["ref"] == MAIN and (family(e["key"]) or ())[:2] == target)
         free -= max(0, BUDGET[target] // 2 - main_bytes)
+    return target, entries, free, owned, active, keep
+
+
+def retirement_candidates(api, ref, owned, keep, *, check_stale=True):
+    stale = stale_refs(api, {e["ref"] for e in owned} - {MAIN, ref}) if check_stale else set()
+    victims = []
+    for e in owned:
+        if e["id"] in keep:
+            continue
+        if e["ref"] in stale:
+            rank = 0
+        elif e["ref"] == ref:
+            rank = 1
+        elif ref == MAIN and not e["ref"].startswith("refs/tags/"):
+            rank = 2
+        else:
+            continue
+        victims.append((rank, e.get("last_accessed_at", e["created_at"]), e["id"], e))
+    victims.sort(key=lambda item: item[:3])
+    return victims
+
+
+def measurement_limit(api, ref, keys, matched):
+    target, _, free, owned, _, keep = cache_space(api, ref, keys, matched)
+    # For main, staleness changes the retirement order, not the total
+    # available capacity. No need to query it during this read-only preflight.
+    victims = retirement_candidates(api, ref, owned, keep, check_stale=ref != MAIN)
+    return max(0, min(BUDGET[target], free + sum(v[-1]["size_in_bytes"] for v in victims)))
+
+
+def admission(api, ref, keys, sizes, matched, observe=print):
+    """Never delete another target's files or a main fallback to make space."""
+    target, entries, free, owned, active, keep = cache_space(api, ref, keys, matched)
     # Attempt missing families before refreshing working snapshots.
     queue = sorted(sizes, key=lambda k: (bool(matched.get(k)), KINDS.index(k)))
     queue = [k for k in queue if sizes[k] <= BUDGET[target]]
     victims = []
     if queue and sum(sizes[k] for k in queue) > free:
-        stale = stale_refs(api, {e["ref"] for e in owned} - {MAIN, ref})
-        for e in owned:
-            if e["id"] in keep:
-                continue
-            if e["ref"] in stale:
-                rank = 0
-            elif e["ref"] == ref:
-                rank = 1
-            elif ref == MAIN and not e["ref"].startswith("refs/tags/"):
-                rank = 2
-            else:
-                continue
-            victims.append((rank, e.get("last_accessed_at", e["created_at"]), e["id"], e))
-        victims.sort(key=lambda item: item[:3])
+        victims = retirement_candidates(api, ref, owned, keep)
     admitted = {}
     for k in queue:
         if sizes[k] > free + sum(v[-1]["size_in_bytes"] for v in victims):
@@ -293,11 +348,33 @@ def prepare_save(api):
     keys = {k: os.environ[k.upper() + "_KEY"] for k in KINDS
             if k != "standalone" or os.environ.get("STANDALONE_CACHE_ENABLED") == "true"}
     matched = {k: os.environ.get(k.upper() + "_MATCH", "") for k in keys}
-    sizes = {k: upload_bytes(os.environ[k.upper() + "_PATHS"])
-             for k in keys if matched[k] != keys[k]}
+    pending = sorted((k for k in keys if matched[k] != keys[k]),
+                     key=lambda k: (bool(matched[k]), KINDS.index(k)))
+    if not pending:
+        return {}
+    ref = os.environ["GITHUB_REF"]
+    started = time.monotonic()
+    limit = measurement_limit(api, ref, keys, matched)
+    print(f"Cache preflight: limit={limit} bytes; {time.monotonic() - started:.3f}s", flush=True)
+    sizes = {}
+    for k in pending:
+        started = time.monotonic()
+        size = upload_bytes(os.environ[k.upper() + "_PATHS"], limit)
+        elapsed = time.monotonic() - started
+        if size is None:
+            print(f"Cache measurement: {k} exceeds preflight capacity; skipped ({elapsed:.3f}s)", flush=True)
+        else:
+            sizes[k] = size
+            limit -= size  # Use the same priority and remaining capacity as admission.
+            print(f"Cache measurement: {k} reserved={size} bytes; remaining={limit}; {elapsed:.3f}s", flush=True)
     if not sizes:
         return {}
-    return admission(api, os.environ["GITHUB_REF"], keys, sizes, matched)
+    # Never authorize a save from the earlier snapshot. Re-read inventory and
+    # apply the existing admission and retirement rules to complete sizes.
+    started = time.monotonic()
+    result = admission(api, ref, keys, sizes, matched)
+    print(f"Cache final admission: {time.monotonic() - started:.3f}s", flush=True)
+    return result
 
 
 def totals(entries):

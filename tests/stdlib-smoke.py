@@ -139,7 +139,7 @@ def windows_native(xbn, work):
         raise AssertionError(f"Unexpected test summary: {summary!r}")
 
 
-def system_exit(xbn):
+def system_exit(xbn, work, *, build_once=False):
     custom = FIXTURES / "m8/context-exit.xbn"
     entered = b"enter 1\nenter 2\n"
     ended = entered + b"exit 2\nexit 1\n"
@@ -147,22 +147,40 @@ def system_exit(xbn):
     fixture(xbn, custom, "now", status=12, stdout=entered)
     fixture(xbn, custom, "cancel", stdout=ended + b"caught\n")
     source = FIXTURES / "m8/exit-now.xbn"
-    cmd = [xbn, "run", source, "--"]
+    cli = [xbn, "run", source, "--"]
+    runtime = cli
+    print("  exit-now.xbn: exit cases", flush=True)
+    if build_once and "XBN_RUNTIME" not in os.environ:
+        # Use a suite-private executable, never another job's executable or runtime.
+        executable = work / ("exit-now.exe" if os.name == "nt" else "exit-now")
+        started = time.monotonic()
+        run([xbn, "build", source, "-o", executable])
+        runtime = [executable]
+        print(f"  exit-now.xbn: build {time.monotonic() - started:.3f}s", flush=True)
+
+    def run_case(command, mode, code, **checks):
+        started = time.monotonic()
+        run([*command, mode, code, source], **checks)
+        action = "run" if command == cli else "execute"
+        print(f"  exit-now.xbn: {action} {mode} {code} {time.monotonic() - started:.3f}s", flush=True)
+
     cleanup = b"inner\nouter true\n"
     caught = b"inner\ncaught\nouter true\ncontinued\n"
     for mode in ("named", "positional"):
-        run([*cmd, mode, "12", source], status=12)
+        run_case(runtime, mode, "12", status=12)
     for code in (0, 12, 255):
         for mode, output in (("omitted", b"code\n" + cleanup),
                              ("normal", b"code\nnow\n" + cleanup),
                              ("immediate", b"code\nnow\n")):
-            run([*cmd, mode, code, source], status=code, stdout=output)
+            # Keep CLI forwarding of every valid status, including the upper boundary.
+            command = cli if mode == "immediate" else runtime
+            run_case(command, mode, code, status=code, stdout=output)
     for code in (-1, 256):
         for mode in ("normal", "immediate"):
-            run([*cmd, mode, code, source], stdout=b"code\nnow\n" + caught)
+            run_case(runtime, mode, code, stdout=b"code\nnow\n" + caught)
     for mode, code, output in (("cancel", 12, b"code\nnow\n"), ("throw", 12, b"code\nnow\n"),
                                ("immediate", "invalid", b"code\n")):
-        run([*cmd, mode, code, source], stdout=output + caught)
+        run_case(runtime, mode, code, stdout=output + caught)
 
 
 def files_lines(xbn, work):
@@ -203,16 +221,49 @@ def files_lines(xbn, work):
         blocked.chmod(0o600)
 
 
-def standard_library(xbn, work, http, tls, wrong_host):
-    run([xbn, "test", FIXTURES / "m7/test_array_order.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_string_operations.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_math.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_regex_matches.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_system_sleep.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_base64.xbn"], stdout=None)
-    run([xbn, "test", STDLIB / "test_url.xbn"], stdout=None)
+def test_report(suites):
+    total = sum(count for _, count in suites)
+    lines = ["==================== test session starts ====================",
+             f"collected {total} items"]
+    completed = 0
+    for path, count in sorted(suites):
+        completed += count
+        lines.append(f"{path} {'.' * count} [{completed * 100 // total:>3}%]")
+    lines.append(f"{total} passed, 0 failed, 0 errors")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def standard_library_tests(xbn, work):
+    # Keep a single-file CLI test, and check its complete report as well.
+    array = FIXTURES / "m7/test_array_order.xbn"
+    started = time.monotonic()
+    run([xbn, "test", array], stdout=test_report([(array, 3)]))
+    print(f"  standard library test single: {time.monotonic() - started:.3f}s", flush=True)
+
+    # These fixtures only import standard modules. Stage exactly these files
+    # so one directory test reuses the bundled linker without hiding a skipped
+    # fixture or a missing test function behind a successful overall status.
+    fixtures = (
+        ("test_string_operations.xbn", 3),
+        ("test_math.xbn", 5),
+        ("test_regex_matches.xbn", 4),
+        ("test_system_sleep.xbn", 3),
+        ("test_base64.xbn", 4),
+        ("test_url.xbn", 4),
+    )
+    with tempfile.TemporaryDirectory(prefix="stdlib tests ", dir=work) as directory:
+        suites = [(Path(directory) / name, count) for name, count in fixtures]
+        for path, _ in suites:
+            path.write_bytes((STDLIB / path.name).read_bytes())
+        started = time.monotonic()
+        run([xbn, "test", Path(directory)], stdout=test_report(suites))
+        print(f"  standard library test batch: {time.monotonic() - started:.3f}s", flush=True)
+
+
+def standard_library(xbn, work, http, tls, wrong_host, *, build_exit_once=False):
+    standard_library_tests(xbn, work)
     files_lines(xbn, work)
-    system_exit(xbn)
+    system_exit(xbn, work, build_once=build_exit_once)
     fixture(xbn, STDLIB / "numeric-format.xbn", stdout=(STDLIB / "numeric-format.out").read_bytes())
     for data in [b"\r\nhello\r\nfinal", b"\nhello\nfinal"]:
         fixture(xbn, STDLIB / "console.xbn", stdin=data, stdout=b"prompt>\nhello\nfinal\nnull\nEOF\n")
@@ -253,7 +304,7 @@ def main():
             else:
                 if args.windows_native:
                     windows_native(xbn, work)
-                standard_library(xbn, work, *urls)
+                standard_library(xbn, work, *urls, build_exit_once=args.windows_native)
     print("Standard library smoke tests passed", flush=True)
 
 
