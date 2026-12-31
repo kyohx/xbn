@@ -3,6 +3,8 @@
 use super::{Handle, Object, Value, Word, exceptions, object, object_at};
 use xb_abi::{EXCEPTION_SIGNAL, ExceptionKind};
 
+mod copy;
+
 /// # Safety
 /// `value` is a borrowed live word or zero. Output pointers are disjoint and
 /// writable. The SDK must copy the view while the caller keeps the word alive
@@ -125,7 +127,8 @@ unsafe fn native_value<'a>(
 /// Roll back a native return if dropping its Rust source unwinds.
 ///
 /// # Safety
-/// `word` is the unique, unpublished share from `xbn_sdk_v1_new_record`.
+/// `word` is the unpublished owned share from `xbn_sdk_v1_new_record` or
+/// `xbn_sdk_v1_new_copy`, or zero for a null optional.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xbn_sdk_v1_drop_record(word: Word) {
     drop(unsafe { Handle::from_owned_word(word) });

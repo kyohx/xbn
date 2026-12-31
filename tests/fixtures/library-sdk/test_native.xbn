@@ -69,3 +69,176 @@ func test_record_failure_keeps_old_value()
     current = words.sample(6)
     test.assert_equal(current.point.x, 6.0)
 endfunc
+
+func test_complex_arrays()
+    let source = [1, 2]
+    append(source, 3)
+    let copied = words.echo_ints(source)
+    test.assert_equal(len(copied), 3)
+    test.assert_equal(copied[2], 3)
+    copied[0] = 9
+    test.assert_equal(source[0], 1)
+    source[1] = 8
+    test.assert_equal(copied[1], 2)
+    let empty: int[] = []
+    test.assert_equal(len(words.echo_ints(empty)), 0)
+
+    let flags: bool?[] = [false, null, true]
+    let returned_flags = words.echo_flags(flags)
+    test.assert(not (returned_flags[0] ?? true))
+    test.assert(returned_flags[1] == null)
+    test.assert(returned_flags[2] ?? false)
+    let octets: byte[] = [0, 255]
+    let returned_octets = words.echo_octets(octets)
+    test.assert_equal(returned_octets[0], byte(0))
+    test.assert_equal(returned_octets[1], byte(255))
+    let measurements = words.echo_measurements([-0.0, 2.5, 0.0 / 0.0])
+    test.assert_equal(measurements[1], 2.5)
+    test.assert(measurements[2] != measurements[2])
+    let texts: str?[] = ["", null, "雪\u{0}😀"]
+    let returned_texts = words.echo_text(texts)
+    test.assert_equal(returned_texts[0] ?? "missing", "")
+    test.assert(returned_texts[1] == null)
+    test.assert_equal(returned_texts[2] ?? "", "雪\u{0}😀")
+
+    ' A shared byte array is copied separately for each occurrence.
+    let shared = b"\x00\xff"
+    let values = [shared, shared, b""]
+    let returned_bytes = words.echo_bytes(values)
+    returned_bytes[0][1] = byte(65)
+    test.assert_equal(returned_bytes[0][1], byte(65))
+    test.assert_equal(returned_bytes[1][1], byte(255))
+    test.assert_equal(shared[1], byte(255))
+    test.assert_equal(len(returned_bytes[2]), 0)
+endfunc
+
+func test_complex_optional()
+    test.assert(words.echo_optional(null) == null)
+    let empty: int[] = []
+    let present = words.echo_optional(empty)
+    test.assert(present != null)
+    test.assert_equal(len(present ?? [1]), 0)
+    let source = [7]
+    let returned = words.echo_optional(source) ?? []
+    returned[0] = 8
+    test.assert_equal(source[0], 7)
+endfunc
+
+func test_complex_dict()
+    let source: dict[str, int?[]] = {"z": [null, 1], "gone": [2], "a": [0, null]}
+    remove(source, "gone")
+    source["追加"] = []
+    let restored = words.echo_nested(source, 0)
+    let order = keys(restored)
+    test.assert_equal(len(order), 3)
+    test.assert_equal(order[0], "z")
+    test.assert_equal(order[1], "a")
+    test.assert_equal(order[2], "追加")
+    test.assert(restored["z"][0] == null)
+    test.assert_equal(restored["z"][1] ?? 0, 1)
+    test.assert_equal(restored["a"][0] ?? 9, 0)
+    test.assert(restored["a"][1] == null)
+    test.assert_equal(len(restored["追加"]), 0)
+    let changed = words.echo_nested(source, 1)
+    test.assert_equal(len(source["z"]), 2)
+    test.assert_equal(changed["z"][2] ?? 0, 99)
+    changed["a"][0] = 42
+    test.assert_equal(source["a"][0] ?? -1, 0)
+    let empty: dict[str, int?[]] = {}
+    test.assert_equal(len(words.echo_nested(empty, 0)), 0)
+
+    ' Neither invalid output nor callback exceptions replace the previous value.
+    let held = restored
+    let caught = 0
+    for mode = 2 to 3
+        try
+            held = words.echo_nested(source, mode)
+        catch err: ValueError
+            caught += 1
+        endtry
+    next
+    try
+        held = words.echo_nested(source, 4)
+    catch err: ValueError
+        test.assert(false, "panic must not be reported as ValueError")
+    catch err: Error
+        caught += 1
+    endtry
+    test.assert_equal(caught, 3)
+    test.assert_equal(held["z"][1] ?? 0, 1)
+    test.assert_equal(held["a"][0] ?? -1, 0)
+    test.assert_equal(len(held), 3)
+endfunc
+
+func test_complex_rectangular_arrays()
+    let original = array(0, 2, 3)
+    original[0, 2] = 7
+    original[1, 0] = 8
+    let result = words.echo_matrix(original, false)
+    test.assert_equal(len(result, 0), 2)
+    test.assert_equal(len(result, 1), 3)
+    test.assert_equal(result[0, 2], 7)
+    test.assert_equal(result[1, 0], 8)
+    result[0, 2] = 99
+    test.assert_equal(original[0, 2], 7)
+    let empty = words.echo_matrix(array(0, 2, 0), false)
+    test.assert_equal(len(empty, 0), 2)
+    test.assert_equal(len(empty, 1), 0)
+    try
+        result = words.echo_matrix(original, true)
+        test.assert(false, "invalid shape must be rejected")
+    catch err: ValueError
+    endtry
+    test.assert_equal(result[0, 2], 99)
+endfunc
+
+func test_complex_record_input()
+    let sample = words.sample(7)
+    test.assert_equal(words.inspect_sample(sample), "7 7.5 true 42 雪 ZBC 8 -7")
+    test.assert_equal(sample.point.x, 7.0)
+    test.assert_equal(decode(sample.data), "ABC")
+
+    let leaf = words.Node(2, [], null)
+    let child = words.Node(3, [leaf], null)
+    let root = words.Node(1, [child, child], leaf)
+    test.assert_equal(words.node_total(root), 13)
+    test.assert_equal(words.node_total(null), 0)
+endfunc
+
+func reject_cycle()
+    let children: words.Node[] = []
+    let node = words.Node(7, children, null)
+    append(children, node)
+    try
+        words.node_total(node)
+        test.assert(false, "cyclic values must be rejected")
+    catch err: ValueError
+    endtry
+    test.assert_equal(node.children[0].id, 7)
+endfunc
+
+func test_complex_cycle_and_recovery()
+    for i = 1 to 16
+        reject_cycle()
+    next
+    let slices = 0
+    while gc.pending()
+        gc.collect()
+        slices += 1
+        test.assert(slices < 20000)
+    endwhile
+    test.assert_equal(words.node_total(words.Node(4, [], null)), 4)
+endfunc
+
+func test_complex_depth_limit()
+    let node = words.Node(1, [], null)
+    for i = 1 to 140
+        node = words.Node(1, [node], null)
+    next
+    try
+        words.node_total(node)
+        test.assert(false, "excessive native value depth must be rejected")
+    catch err: ValueError
+    endtry
+    test.assert_equal(words.node_total(words.Node(1, [], null)), 1)
+endfunc

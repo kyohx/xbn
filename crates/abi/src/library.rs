@@ -17,3 +17,4 @@ pub fn symbol(
 }
 
 pub mod record;
+pub mod copy;

@@ -30,8 +30,10 @@ impl Error {
 /// Only for generated ABI wrappers. Raw words are never part of a callback's Rust signature.
 #[doc(hidden)]
 pub mod boundary {
+    mod value_copy;
     use super::Error;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
     pub use xb_abi::library::record::Field;
 
     unsafe extern "C" {
@@ -160,3 +162,6 @@ pub mod boundary {
         }
     }
 }
+
+/// Owned rectangular array used by native SDK callbacks.
+pub use boundary::Array;

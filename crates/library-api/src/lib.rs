@@ -52,6 +52,9 @@ fn encode_api(
     if native && api.has_record_return() {
         api.native_return_abi = Some(wire::NativeReturnAbi::RecordV1);
     }
+    if native && api.has_copy_declaration() {
+        api.native_value_abi = Some(wire::NativeValueAbi::CopyV1);
+    }
     api.normalize()?;
     let (public, _) = api.declarations(module)?;
     let standard_imports: HashSet<_> = root

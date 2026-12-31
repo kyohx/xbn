@@ -366,6 +366,34 @@ impl Dict {
     }
 }
 
+// The SDK materializer already owns every member of the typed copy.
+impl Dict {
+    pub(in crate::managed) fn copy_storage(&self) -> (ElementStorage, ElementStorage) {
+        (self.key_storage, self.value_storage)
+    }
+
+    pub(in crate::managed) fn empty_copy(
+        key_storage: ElementStorage,
+        value_storage: ElementStorage,
+    ) -> Self {
+        Self {
+            entries: Vec::new(),
+            index: None,
+            key_storage,
+            value_storage,
+        }
+    }
+
+    // The caller validated every key/value against the schema before moving
+    // the owners here; unlike assignment, a repeated key is malformed wire.
+    pub(in crate::managed) fn insert_copy(&mut self, key: Value, value: Value) -> Result<(), i32> {
+        if find(&self.entries, self.index.as_deref(), self::key(&key)).is_some() {
+            return Err(VALUE_ERROR);
+        }
+        push(&mut self.entries, &mut self.index, (key, value))
+    }
+}
+
 impl Set {
     pub(in crate::managed) fn has_managed_slots(&self) -> bool {
         self.key_storage.is_managed()

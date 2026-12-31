@@ -42,7 +42,11 @@ impl<'a> Records<'a> {
             None
         }
     }
-    pub fn render(&self, p: &Program) -> Result<String, String> {
+    pub fn render(
+        &self,
+        p: &Program,
+        copies: &super::copies::Copies<'_>,
+    ) -> Result<String, String> {
         let mut out = String::new();
         let prefix = "::xb_library_sdk::boundary::Field";
         for item in &p.items {
@@ -79,6 +83,7 @@ impl<'a> Records<'a> {
             }
             writeln!(out, "pub struct {record} {{").unwrap();
             let mut visit = String::new();
+            let mut read = String::new();
             writeln!(
                 visit,
                 "out.reserve({}); out.push({prefix}::record({}));",
@@ -94,6 +99,13 @@ impl<'a> Records<'a> {
                     ));
                 }
                 let n = rust_name(&f.name.text);
+                if copies.enabled() {
+                    writeln!(read, "{n}: {}?,", copies.decode(&f.ty, "self::")?).unwrap();
+                }
+                if !copies.plain(&name.text) {
+                    writeln!(out, "pub {n}: {},", copies.rust_type(&f.ty, "self::")?).unwrap();
+                    continue;
+                }
                 if let Some(child) = self.name(&f.ty) {
                     writeln!(out, "pub {n}: self::{},", rust_name(child)).unwrap();
                     writeln!(visit, "self.{n}.__xbn_fields(out);").unwrap();
@@ -116,7 +128,14 @@ impl<'a> Records<'a> {
                 writeln!(out, "pub {n}: {ty},").unwrap();
                 writeln!(visit, "out.push({prefix}::{op}({borrow}self.{n}));").unwrap();
             }
-            writeln!(out, "}}\nimpl {record} {{ pub(super) fn __xbn_fields<'a>(&'a self, out: &mut ::std::vec::Vec<{prefix}<'a>>) {{\n{visit} }} }}").unwrap();
+            writeln!(out, "}}\nimpl {record} {{").unwrap();
+            if copies.plain(&name.text) {
+                writeln!(out, "pub(super) fn __xbn_fields<'a>(&'a self, out: &mut ::std::vec::Vec<{prefix}<'a>>) {{\n{visit} }}").unwrap();
+            }
+            if copies.enabled() {
+                writeln!(out, "pub(super) fn __xbn_read(d: &mut ::xb_library_sdk::boundary::Decoder<'_>) -> ::core::result::Result<Self, ::xb_library_sdk::Error> {{ d.record(|d| Ok(Self {{ {read} }})) }}").unwrap();
+            }
+            writeln!(out, "}}").unwrap();
         }
         if !out.is_empty() {
             out.push_str("}\n");

@@ -24,3 +24,42 @@ endfunc
 
 pub func sample(i: int) -> Sample
 endfunc
+
+pub struct Node
+    id: int
+    children: Node[]
+    tail: Node?
+endstruct
+
+pub func echo_ints(value: int[]) -> int[]
+endfunc
+
+pub func echo_flags(value: bool?[]) -> bool?[]
+endfunc
+
+pub func echo_octets(value: byte[]) -> byte[]
+endfunc
+
+pub func echo_measurements(value: float[]) -> float[]
+endfunc
+
+pub func echo_text(value: str?[]) -> str?[]
+endfunc
+
+pub func echo_bytes(value: bytes[]) -> bytes[]
+endfunc
+
+pub func echo_nested(value: dict[str, int?[]], mode: int) -> dict[str, int?[]]
+endfunc
+
+pub func echo_optional(value: int[]?) -> int[]?
+endfunc
+
+pub func echo_matrix(value: int[,], bad: bool) -> int[,]
+endfunc
+
+pub func node_total(value: Node?) -> int
+endfunc
+
+pub func inspect_sample(value: Sample) -> str
+endfunc

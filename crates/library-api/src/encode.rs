@@ -13,6 +13,7 @@ impl Api {
         let mut api = Api {
             module: module.into(),
             native_return_abi: None,
+            native_value_abi: None,
             init: symbol(module, "i", "", "", 0, 0),
             cleanup: symbol(module, "d", "", "", 0, 0),
             functions: vec![],
