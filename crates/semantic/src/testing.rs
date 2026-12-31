@@ -1,29 +1,5 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy)]
-pub enum Assertion {
-    Condition,
-    Equal {
-        comparison: AssertionComparison,
-        actual_tag: i64,
-        expected_tag: i64,
-    },
-    Throws(ExceptionKind),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum AssertionComparison {
-    Word,
-    Text,
-    Float {
-        convert_left: bool,
-        convert_right: bool,
-    },
-    Optional {
-        float: bool,
-    },
-}
-
 impl Analyzer<'_, '_> {
     pub(super) fn test_call(
         &self,
