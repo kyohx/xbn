@@ -70,7 +70,7 @@ impl Bindings {
     }
 
     fn render(&self, source: &str) -> Result<(String, Vec<u8>), String> {
-        let program = xb_syntax::parse(source)
+        let mut program = xb_syntax::parse(source)
             .map_err(|e| format!("byte {}: {}", e.span.start, e.message))?;
         // Validation of XBN module names/lengths and serialized ABI declarations
         // belongs to the same encoder/decoder used by the consumer compiler.
@@ -82,6 +82,25 @@ impl Bindings {
             |owner, name, _| owner.is_empty() && self.thread_safe.contains(name),
             &reference_names,
         )?;
+        // The encoder validated the public, method-only declarations of
+        // registered references. Keep them distinct from projected data
+        // records while generating their Rust callbacks.
+        for item in &mut program.items {
+            if let Item::Struct {
+                name,
+                methods,
+                implements,
+                ..
+            } = item
+                && self.references.contains(&name.text)
+            {
+                *item = Item::NativeReference {
+                    name: name.clone(),
+                    methods: std::mem::take(methods),
+                    implements: std::mem::take(implements),
+                };
+            }
+        }
         let mut declared = BTreeSet::new();
         let mut wrappers = String::from(
             "#[cfg(panic = \"abort\")] compile_error!(\"XBN native libraries require panic=unwind\");\nmod __xbn_generated_exports {\nuse ::xb_library_sdk::boundary as abi;\n",
@@ -95,22 +114,41 @@ impl Bindings {
         if copies.enabled() {
             wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_read_copy(word: i64, schema: *const u8, schema_len: usize, receive: unsafe extern \"C\" fn(*mut ::core::ffi::c_void, *const u8, usize) -> i32, ctx: *mut ::core::ffi::c_void) -> i32; fn xbn_sdk_v1_new_copy(schema: *const u8, schema_len: usize, data: *const u8, data_len: usize, out: *mut i64) -> i32; fn xbn_sdk_v1_view_info(word: i64, kind:u32, out:*mut abi::Info)->i32; fn xbn_sdk_v1_view_at(word:i64,kind:u32,index:usize,out:*mut abi::Slot)->i32; fn xbn_sdk_v1_view_dim(word:i64,index:usize,out:*mut usize)->i32; fn xbn_sdk_v1_view_entry(word:i64,index:usize,key:*mut abi::Slot,value:*mut abi::Slot)->i32; fn xbn_sdk_v1_view_lookup(word:i64,key:*const abi::Field<'_>,value:*mut abi::Slot)->i32; }\nconst VIEW_SERVICES:abi::ViewServices=abi::ViewServices{info:xbn_sdk_v1_view_info,at:xbn_sdk_v1_view_at,dim:xbn_sdk_v1_view_dim,entry:xbn_sdk_v1_view_entry,lookup:xbn_sdk_v1_view_lookup,snapshot:xbn_sdk_v1_read_copy};\n");
         }
-        references.declarations(&mut wrappers);
+        let has_methods = program
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::NativeReference { .. }));
+        references.declarations(&mut wrappers, has_methods);
         if !types.is_empty() || copies.enabled() || !references.is_empty() {
             wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_drop_record(word: i64); }\n");
         }
+        let mut exports = Vec::new();
         for (index, item) in program.items.iter().enumerate() {
-            if matches!(item, Item::Struct { .. }) {
-                continue;
+            match item {
+                Item::Function(f) => exports.push((index.to_string(), None, f)),
+                Item::Struct { .. } => {}
+                Item::NativeReference {
+                    name,
+                    methods,
+                    implements,
+                } => {
+                    for (j, f) in methods.iter().enumerate() {
+                        exports.push((
+                            format!("{index}_{j}"),
+                            Some((name, implements.as_slice())),
+                            f,
+                        ));
+                    }
+                }
+                _ => {
+                    return Err("Rust SDK: expected a public function or struct declaration".into());
+                }
             }
-            let Item::Function(f) = item else {
-                return Err(
-                    "Rust SDK: expected a public function or data struct declaration".into(),
-                );
-            };
+        }
+        for (index, owner, f) in exports {
             let name = &f.name.text;
             let callback = rust_name(name)?;
-            if !f.public
+            if (owner.is_none() && !f.public)
                 || !f.statements.is_empty()
                 || !f.type_params.is_empty()
                 || !f.constraints.is_empty()
@@ -119,13 +157,23 @@ impl Bindings {
                     "{name}: expected a public, non-generic function without a body"
                 ));
             }
-            if !declared.insert(name.clone()) {
+            if owner.is_none() && !declared.insert(name.clone()) {
                 return Err(format!("{name}: Rust SDK does not support overloads"));
             }
             let mut signature = String::new();
             let mut args = Vec::new();
             let view_args = f.params.iter().any(|p| copies.view_argument(&p.ty));
-            let native_args = f.params.iter().any(|p| references.find(&p.ty).is_some());
+            let native_args =
+                owner.is_some() || f.params.iter().any(|p| references.find(&p.ty).is_some());
+            if let Some((receiver, _)) = owner {
+                signature.push_str(", receiver: i64");
+                args.push(
+                    references
+                        .named(&receiver.text)
+                        .expect("validated receiver")
+                        .argument("receiver"),
+                );
+            }
             let mut names = BTreeSet::new();
             for (i, arg) in f.params.iter().enumerate() {
                 if !names.insert(&arg.name.text) || arg.default.is_some() {
@@ -156,6 +204,10 @@ impl Bindings {
             }
             let record_ty;
             let copy_output;
+            let alias_result = owner.is_some()
+                && f.result
+                    .as_ref()
+                    .is_some_and(|t| references.find(t).is_some());
             let (rust, output) = match f.result.as_ref().unwrap_or(&Type::Void) {
                 Type::Int => ("i64", "value"),
                 Type::Byte => ("u8", "i64::from(value)"),
@@ -165,8 +217,16 @@ impl Bindings {
                 Type::Bytes => ("Vec<u8>", "unsafe { abi::return_bytes(value) }"),
                 Type::Void => ("()", "{ let () = value; 0 }"),
                 ty if let Some(reference) = references.find(ty) => {
-                    record_ty = reference.result_type();
-                    copy_output = reference.publish();
+                    record_ty = if alias_result {
+                        reference.method_result_type()
+                    } else {
+                        reference.result_type()
+                    };
+                    copy_output = if alias_result {
+                        reference.publish_method()
+                    } else {
+                        reference.publish()
+                    };
                     (&*record_ty, &*copy_output)
                 }
                 ty if copies.result(ty) => {
@@ -202,9 +262,31 @@ impl Bindings {
                 }
                 ty => return Err(format!("{name}: unsupported native return type {ty}")),
             };
-            let symbol = xb_abi::library::symbol(&self.module, "f", "", name, 0, f.params.len());
+            let (kind, owner_name) = owner
+                .map(|(n, _)| ("m", n.text.as_str()))
+                .unwrap_or(("f", ""));
+            let symbol =
+                xb_abi::library::symbol(&self.module, kind, owner_name, name, 0, f.params.len());
             let args = args.join(", ");
-            let callback = format!("super::{callback}({args})");
+            let callback = if let Some((owner, _)) = owner {
+                let receiver = rust_name(&owner.text)?;
+                format!("super::{receiver}::{callback}({args})")
+            } else {
+                format!("super::{callback}({args})")
+            };
+            // A returned alias must become a rooted XBN owner before the
+            // call-scoped Rust reference expires, including when the callback
+            // also takes borrowed value views.
+            if alias_result {
+                let result = format!("{{ let value: {rust} = {callback}?; Ok({output}) }}");
+                let inner = if view_args {
+                    format!("abi::with_views(VIEW_SERVICES, |ctx| {result})")
+                } else {
+                    result
+                };
+                writeln!(wrappers, "#[unsafe(export_name = {symbol:?})]\nunsafe extern \"C\" fn wrapper_{index}(env: i64{signature}, out: *mut i64) -> i32 {{\n    let call = || -> Result<i64, ::xb_library_sdk::Error> {{ unsafe {{ abi::with_native_refs(|native_scope| {inner}) }} }};\n    unsafe {{ abi::invoke(env, out, call) }}\n}}").unwrap();
+                continue;
+            }
             let invoke = if native_args {
                 let inner = if view_args {
                     format!("abi::with_views(VIEW_SERVICES, |ctx| {callback})")

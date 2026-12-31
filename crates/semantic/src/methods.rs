@@ -111,6 +111,12 @@ impl<'w, 's> Analyzer<'w, 's> {
                 ),
             ));
         }
+        // An opaque reference is already a shared handle, and an ordinary
+        // field, index or Optional read retains it. No record borrowing or
+        // copying is necessary, including for a temporary receiver.
+        if matches!(receiver.ty, Type::NativeReference(_)) {
+            return Ok(());
+        }
         // A narrowed Optional contains a *copy* of its payload on ordinary reads.
         // Do not silently mutate that copy as though it were a stored receiver.
         let mut base = source;
@@ -143,7 +149,7 @@ impl<'w, 's> Analyzer<'w, 's> {
     ) -> Result<HirExpr, Diagnostic> {
         self.prepare_method_receiver(source, &mut receiver, &name.text, name.span)?;
         let owner = match &receiver.ty {
-            Type::Struct(id) => Some(id),
+            Type::Struct(id) | Type::NativeReference(id) => Some(id),
             Type::Param(_) if contract.is_some() => None, // symbolic body: never emitted
             _ => unreachable!("method receiver was checked before overload resolution"),
         };

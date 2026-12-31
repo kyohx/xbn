@@ -2,27 +2,73 @@
 use super::*;
 
 fn sdk() -> Program {
-    let mut program = xb_syntax::parse(
-        "pub func open() -> Session\nendfunc\n\
-         pub func consume(value: Session)\nendfunc\n\
-         pub func different() -> Other\nendfunc\n",
+    sdk_from(
+        r#"pub func open() -> Session
+endfunc
+pub func consume(value: Session)
+endfunc
+pub func different() -> Other
+endfunc
+pub func lookalike() -> Lookalike
+endfunc
+pub struct Session implements Closeable, ContextManager[Session]
+    func measure(delta: int) -> int
+    endfunc
+    func chain() -> Session
+    endfunc
+    func apply(other: Session)
+    endfunc
+    func enter() -> Session
+    endfunc
+    func exit()
+    endfunc
+    func close()
+    endfunc
+    func is_closed() -> bool
+    endfunc
+endstruct
+pub struct Other implements Closeable
+    func close()
+    endfunc
+    func is_closed() -> bool
+    endfunc
+endstruct
+pub struct Lookalike
+    func close()
+    endfunc
+    func is_closed() -> bool
+    endfunc
+endstruct
+"#,
     )
-    .unwrap();
-    for text in ["Session", "Other"] {
-        program.items.push(xb_syntax::Item::NativeReference {
-            name: Name {
-                text: text.into(),
-                span: Span { start: 0, end: 0 },
-            },
-        });
+}
+
+fn sdk_from(source: &str) -> Program {
+    let mut program = xb_syntax::parse(source).unwrap();
+    for item in &mut program.items {
+        if let xb_syntax::Item::Struct {
+            name,
+            methods,
+            implements,
+            ..
+        } = item
+        {
+            *item = xb_syntax::Item::NativeReference {
+                name: name.clone(),
+                methods: std::mem::take(methods),
+                implements: std::mem::take(implements),
+            };
+        }
     }
     program
 }
 
 fn check(source: &str) -> Result<HirProgram, Diagnostic> {
+    check_with_sdk(source, sdk(), sdk())
+}
+
+fn check_with_sdk(source: &str, a: Program, b: Program) -> Result<HirProgram, Diagnostic> {
     let program = xb_syntax::parse(source).unwrap();
-    let a = sdk();
-    let b = sdk();
     analyze_linked_project(
         &[
             Module {
@@ -151,5 +197,127 @@ fn native_references_reject_construction_and_wrong_types() {
 fn imported_native_type_declarations_do_not_exist_in_source_syntax() {
     for source in ["pub native reference Session\n", "pub native_ref Session\n"] {
         assert!(xb_syntax::parse(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn native_methods_use_reference_receivers_and_static_symbols() {
+    let hir = check(
+        r#"import alpha
+import beta
+struct Holder
+    session: alpha.Session
+endstruct
+func identity[T](value: T) -> T
+    return value
+endfunc
+func main()
+    let a = alpha.open()
+    let h = Holder(a)
+    let values = [a]
+    let optional: alpha.Session? = a
+    let result = alpha.open().chain().measure(delta=2)
+    let result2 = h.session.measure(1)
+    let result3 = values[0].chain().measure(1)
+    if optional != null then
+        let result4 = optional.chain().measure(2)
+    endif
+    let result5 = (optional ?? a).measure(3)
+    identity(a).apply(a.chain())
+    let result6 = beta.open().measure(1)
+endfunc
+"#,
+    )
+    .unwrap();
+    for (module, owner, name, arity, returns) in [
+        ("alpha", "Session", "measure", 1, true),
+        ("alpha", "Session", "chain", 0, true),
+        ("alpha", "Session", "apply", 1, false),
+        ("beta", "Session", "measure", 1, true),
+    ] {
+        let symbol = xb_abi::library::symbol(module, "m", owner, name, 0, arity);
+        let (&id, _) = hir
+            .libraries
+            .imports
+            .iter()
+            .find(|(_, s)| *s == &symbol)
+            .unwrap();
+        // The implicit receiver occupies one additional ABI slot.
+        assert_eq!(hir.functions[id].parameter_count, arity + 1);
+        assert_eq!(hir.functions[id].returns_value, returns);
+    }
+}
+
+#[test]
+fn native_contracts_support_generic_dispatch_and_with() {
+    check(
+        r#"import alpha
+func check_closed[T:Closeable](resource: T) -> bool
+    return is_closed(resource)
+endfunc
+func close_it[T:Closeable](resource: T)
+    resource.close()
+endfunc
+func managed[R,M:ContextManager[R]](manager: M) -> R
+    with value=manager
+        return value
+    endwith
+endfunc
+func main()
+    let a = alpha.open()
+    let state = is_closed(a)
+    let state2 = check_closed(a)
+    let state3 = a.is_closed()
+    close_it(a)
+    with b=alpha.open()
+        let result = b.measure(2)
+    endwith
+    let result = managed(alpha.open())
+    let n = result.measure(3)
+    close_it(alpha.different())
+endfunc
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn native_method_and_contract_misuse_is_rejected() {
+    let prefix = "import alpha\nimport beta\nfunc main()\nlet a = alpha.open()\n";
+    for body in [
+        "a.measure(flag=1)",
+        "a.measure()",
+        "a.measure(true)",
+        "a.unknown()",
+        "a.apply(beta.open())",
+        "a.apply(alpha.different())",
+        "let method = a.measure",
+        "let n = alpha.open().measure(1).measure(2)",
+        "with resource=alpha.different()\nendwith",
+        "with resource=alpha.lookalike()\nendwith",
+        "let state = is_closed(alpha.lookalike())",
+    ] {
+        assert!(
+            check(&format!("{prefix}{body}\nendfunc\n")).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn decoded_native_contract_signatures_are_checked() {
+    for sdk in [
+        "pub struct Session implements Closeable\nfunc close()\nendfunc\nendstruct",
+        "pub struct Session implements ContextManager[Session]\nfunc enter()->int\nendfunc\nfunc exit()\nendfunc\nendstruct",
+        "pub struct Session\nfunc f(x:int)\nendfunc\nfunc f(x:bool)\nendfunc\nendstruct",
+        "pub struct Session\nfunc f(x:int=1)\nendfunc\nendstruct",
+        "interface Own\nfunc f()\nendinterface\npub struct Session implements Own\nfunc f()\nendfunc\nendstruct",
+    ] {
+        let result = check_with_sdk(
+            "import alpha\nfunc main()\nendfunc",
+            sdk_from(sdk),
+            self::sdk(),
+        );
+        assert!(result.is_err(), "{sdk}");
     }
 }

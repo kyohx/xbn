@@ -86,6 +86,89 @@ impl Types<'_> {
 }
 
 impl Api {
+    /// The native boundary includes the ordinary exports and the methods of
+    /// opaque references. Method names are scoped by their declaring type.
+    pub(super) fn sdk_functions(&self) -> impl Iterator<Item = (&str, &Func)> {
+        self.functions.iter().map(|f| ("", f)).chain(
+            self.native_methods
+                .iter()
+                .flat_map(|s| s.methods.iter().map(|f| (s.name.as_str(), f))),
+        )
+    }
+
+    fn validate_native_methods(&self) -> Result<(), String> {
+        if self.native_method_abi.is_some() == self.native_methods.is_empty() {
+            return Err("methods_v1 requires matching native method declarations".into());
+        }
+        if self.native_methods.is_empty() {
+            return Ok(());
+        }
+        if self.native_ref_abi.is_none() || !self.interfaces.is_empty() {
+            return Err(
+                "native methods require registered references and built-in interfaces only".into(),
+            );
+        }
+        if self
+            .native_methods
+            .windows(2)
+            .any(|pair| pair[0].name >= pair[1].name)
+        {
+            return Err("native method type names must be sorted and unique".into());
+        }
+        for s in &self.native_methods {
+            if self.native_refs.binary_search(&s.name).is_err() || s.methods.is_empty() {
+                return Err(format!(
+                    "{}: native methods require a registered reference type",
+                    s.name
+                ));
+            }
+            let mut names = HashSet::new();
+            for f in &s.methods {
+                if f.property
+                    || f.thread_safe
+                    || !names.insert(&f.name)
+                    || f.params.iter().any(|p| p.private || p.has_default)
+                {
+                    return Err(format!(
+                        "{}.{}: invalid native method declaration",
+                        s.name, f.name
+                    ));
+                }
+            }
+            let mut contracts = HashSet::new();
+            let matches = |name: &str, result: Option<&Ty>| {
+                s.methods
+                    .iter()
+                    .any(|m| m.name == name && m.params.is_empty() && m.result.as_ref() == result)
+            };
+            for c in &s.implements {
+                if !contracts.insert(c.name.as_str()) {
+                    return Err(format!("{}: duplicate native interface {}", s.name, c.name));
+                }
+                let valid = match c.name.as_str() {
+                    "Closeable" => {
+                        c.arguments.is_empty()
+                            && matches("close", None)
+                            && matches("is_closed", Some(&Ty::Name("bool".into())))
+                    }
+                    "ContextManager" => {
+                        c.arguments.len() == 1
+                            && matches("enter", c.arguments.first())
+                            && matches("exit", None)
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return Err(format!(
+                        "{}: native method signatures do not implement {}",
+                        s.name, c.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn is_native_ref(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Name(n) if self.native_refs.binary_search(n).is_ok())
     }
@@ -131,7 +214,7 @@ impl Api {
                 }
             }
         }
-        for f in &self.functions {
+        for (_, f) in self.sdk_functions() {
             for p in &f.params {
                 if !self.is_native_ref(&p.ty) && self.contains_native_ref(&p.ty) {
                     return Err(format!(
@@ -167,9 +250,8 @@ impl Api {
             return false;
         }
         let names: HashSet<_> = self.structs.iter().map(|s| &s.name).collect();
-        self.functions
-            .iter()
-            .any(|f| matches!(&f.result, Some(Ty::Name(n)) if names.contains(n)))
+        self.sdk_functions()
+            .any(|(_, f)| matches!(&f.result, Some(Ty::Name(n)) if names.contains(n)))
     }
 
     pub fn has_copy_declaration(&self) -> bool {
@@ -178,7 +260,7 @@ impl Api {
         self.structs
             .iter()
             .any(|s| s.fields.iter().any(|f| compound(&f.ty)))
-            || self.functions.iter().any(|f| {
+            || self.sdk_functions().any(|(_, f)| {
                 f.params.iter().any(|p| {
                     compound(&p.ty) || matches!(&p.ty, Ty::Name(n) if names.contains(n.as_str()))
                 }) || f.result.as_ref().is_some_and(compound)
@@ -267,9 +349,9 @@ impl Api {
         }
         let mut functions = HashSet::new();
         let mut plain = HashSet::new();
-        for f in &self.functions {
+        for (owner, f) in self.sdk_functions() {
             if f.property
-                || !functions.insert(&f.name)
+                || !functions.insert((owner, &f.name))
                 || f.params.iter().any(|p| {
                     p.private
                         || p.has_default
@@ -345,8 +427,8 @@ impl Api {
             }
         }
         let mut functions = HashSet::new();
-        for f in &self.functions {
-            if !functions.insert(&f.name)
+        for (owner, f) in self.sdk_functions() {
+            if !functions.insert((owner, &f.name))
                 || f.property
                 || f.params.iter().any(|p| {
                     p.private
@@ -367,6 +449,7 @@ impl Api {
     }
     pub fn normalize(&mut self) -> Result<(), String> {
         self.validate_native_refs()?;
+        self.validate_native_methods()?;
         self.validate_native_records()?;
         // Preserve the original definitions while replacing references. Work
         // is bounded across the whole file, not independently per alias.
@@ -392,6 +475,14 @@ impl Api {
             if let Some(params) = &mut s.constructor {
                 types.params(params)?;
             }
+            for c in &mut s.implements {
+                for t in &mut c.arguments {
+                    *t = types.ty(t, 0)?;
+                }
+            }
+        }
+        for s in &mut self.native_methods {
+            types.funcs(&mut s.methods)?;
             for c in &mut s.implements {
                 for t in &mut c.arguments {
                     *t = types.ty(t, 0)?;

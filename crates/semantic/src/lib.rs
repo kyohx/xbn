@@ -410,7 +410,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     };
                     return Err(Diagnostic::new(name.span, message));
                 }
-                if let Type::Struct(id) = &receiver.ty
+                if let Type::Struct(id) | Type::NativeReference(id) = &receiver.ty
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
                     if !method.clone().next().unwrap().ast.property {
@@ -939,7 +939,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         span,
                     );
                 }
-                if let Type::Struct(id) = &receiver.ty
+                if let Type::Struct(id) | Type::NativeReference(id) = &receiver.ty
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
                     return self.method_call(source, receiver, name, method, None, actual, span);

@@ -124,7 +124,7 @@ impl Analyzer<'_, '_> {
             .contract_methods(contract.decl, &name)
             .and_then(|mut methods| methods.next())
             .expect("registered context method");
-        let owner = if let Type::Struct(n) = &receiver.ty {
+        let owner = if let Type::Struct(n) | Type::NativeReference(n) = &receiver.ty {
             Some(n)
         } else {
             None

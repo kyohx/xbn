@@ -260,3 +260,122 @@ fn legacy_scalar_metadata_defaults_and_limits() {
     assert!(bad(&copy).contains("recursive"));
     assert!(decode("sample", &vec![b' '; MAX_BYTES + 1]).is_err());
 }
+#[test]
+fn registered_native_methods_keep_reference_identity_and_exact_symbols() {
+    let source = r#"pub struct Point
+    x: int
+endstruct
+pub struct Counter implements Closeable, ContextManager[Counter]
+    func close()
+    endfunc
+    func is_closed() -> bool
+    endfunc
+    func enter() -> Counter
+    endfunc
+    func exit()
+    endfunc
+    func add(delta: int) -> Counter
+    endfunc
+    func point(values: int[]) -> Point
+    endfunc
+endstruct
+pub func open() -> Counter
+endfunc"#;
+    let refs = vec!["Counter".to_owned()];
+    let p = xb_syntax::parse(source).unwrap();
+    let bytes = encode_native_with_references("words", &p, |_, _, _| false, &refs).unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(metadata["native_ref_abi"], "opaque_v1");
+    assert_eq!(metadata["native_method_abi"], "methods_v1");
+    assert_eq!(metadata["native_return_abi"], "record_v1");
+    assert_eq!(metadata["native_value_abi"], "read_only_v1");
+    let (program, symbols) = decode_with_symbols("words", &bytes).unwrap();
+    let native = program
+        .items
+        .iter()
+        .find_map(|item| {
+            if let xb_syntax::Item::NativeReference {
+                name,
+                methods,
+                implements,
+            } = item
+            {
+                Some((name, methods, implements))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(native.0.text, "Counter");
+    assert_eq!(native.1.len(), 6);
+    assert_eq!(native.2.len(), 2);
+    assert!(symbols.contains(&xb_abi::library::symbol(
+        "words", "m", "Counter", "point", 0, 1
+    )));
+    assert!(
+        !symbols
+            .iter()
+            .any(|s| s == &xb_abi::library::symbol("words", "c", "Counter", "", 0, 0))
+    );
+
+    let bad = |alter: fn(&mut serde_json::Value)| {
+        let mut m = metadata.clone();
+        alter(&mut m);
+        assert!(
+            decode("words", &serde_json::to_vec(&m).unwrap()).is_err(),
+            "{m}"
+        );
+    };
+    bad(|m| {
+        m.as_object_mut().unwrap().remove("native_method_abi");
+    });
+    bad(|m| m["native_method_abi"] = "methods_v999".into());
+    bad(|m| m["native_methods"] = serde_json::json!([]));
+    bad(|m| m["native_methods"][0]["name"] = "Other".into());
+    bad(|m| m["native_methods"][0]["methods"][0]["thread_safe"] = true.into());
+    bad(|m| m["native_methods"][0]["methods"][0]["symbols"] = serde_json::json!([]));
+    bad(|m| m["native_methods"][0]["methods"][1]["result"] = "int".into());
+    bad(|m| m["native_methods"][0]["implements"][0]["name"] = "Other".into());
+    bad(|m| m["native_methods"][0]["methods"][4]["params"][0]["has_default"] = true.into());
+
+    let legacy = xb_syntax::parse("pub func open() -> Counter\nendfunc").unwrap();
+    let old = encode_native_with_references("words", &legacy, |_, _, _| false, &refs).unwrap();
+    let old: serde_json::Value = serde_json::from_slice(&old).unwrap();
+    assert!(old.get("native_method_abi").is_none() && old.get("native_methods").is_none());
+}
+
+#[test]
+fn rejects_invalid_native_method_declarations_before_publishing() {
+    let refs = vec!["Counter".to_owned()];
+    for source in [
+        "pub struct Counter\n    x: int\n    func get()->int\n    endfunc\nendstruct",
+        "pub struct Counter implements Closeable\n    func close()\n    endfunc\nendstruct",
+        "pub struct Counter implements ContextManager[int]\n    func enter()->Counter\n    endfunc\n    func exit()\n    endfunc\nendstruct",
+        "pub struct Counter\n    func add(v:int=1)\n    endfunc\nendstruct",
+        "pub struct Counter\n    func add(v:Counter[])\n    endfunc\nendstruct",
+        "pub struct Counter\n    func add(v:int)\n    endfunc\n    func add(v:str)\n    endfunc\nendstruct",
+        "pub struct Counter\n    private func get()->int\n    endfunc\nendstruct",
+        "pub struct Counter\n    func get()->int\n        return 1\n    endfunc\nendstruct",
+        "pub struct Counter\n    property func get()->int\n    endfunc\nendstruct",
+        "pub struct Counter implements Other\n    func get()->int\n    endfunc\nendstruct",
+    ] {
+        let parsed = xb_syntax::parse(source).unwrap();
+        assert!(
+            encode_native_with_references("words", &parsed, |_, _, _| false, &refs).is_err(),
+            "{source}"
+        );
+    }
+    let args = (0..2048)
+        .map(|i| format!("p{i}:int"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let huge = xb_syntax::parse(&format!(
+        "pub struct Counter\nfunc large({args})\nendfunc\nendstruct"
+    ))
+    .unwrap();
+    assert!(
+        encode_native_with_references("words", &huge, |_, _, _| false, &refs)
+            .unwrap_err()
+            .contains("fixed-size")
+    );
+}

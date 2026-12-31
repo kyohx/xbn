@@ -112,7 +112,7 @@ impl World<'_> {
                 }
             }
             for ty in ns.types.values() {
-                let Type::Struct(owner) = ty else {
+                let (Type::Struct(owner) | Type::NativeReference(owner)) = ty else {
                     continue;
                 };
                 if owner.module != index {

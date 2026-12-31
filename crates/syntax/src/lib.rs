@@ -119,6 +119,8 @@ pub enum Item {
     /// The source parser never creates this item.
     NativeReference {
         name: Name,
+        methods: Vec<Function>,
+        implements: Vec<ContractRef>,
     },
     Enum {
         name: Name,

@@ -109,7 +109,7 @@ endfunc
 
 ## Rust が所有する参照型を使う
 
-複数回の関数呼び出しで同じ Rust のオブジェクトを使いたい場合は、参照型を登録します。前節の読み取り専用参照とは異なり、Rust が元の値を所有します。XBN からは公開関数を通じて操作します。
+複数回の関数呼び出しで同じ Rust のオブジェクトを使いたい場合は、参照型を登録します。前節の読み取り専用参照とは異なり、Rust が元の値を所有します。XBN からは公開関数やメソッドを通じて操作します。
 
 ### 参照型を登録する
 
@@ -124,7 +124,7 @@ fn main() {
 }
 ```
 
-`api.xbn` では、登録した名前を公開関数の引数や戻り値の型として使います。空の構造体を宣言する必要はありません。
+`api.xbn` では、登録した名前を公開関数の引数や戻り値の型として使います。メソッドを使わない場合は構造体の宣言は不要です。
 
 ```xbn
 pub func new_counter(initial: int) -> Counter
@@ -186,6 +186,148 @@ endfunc
 
 [words の公開宣言と実装](../../tests/fixtures/library-sdk/words) にも参照型の例があります。
 
+## 参照型にメソッドを追加する
+
+参照型をメソッドで操作する場合も、`build.rs` での登録方法は同じです。ここでは前節とは別の `Counter` の実装例を使います。
+
+### メソッドと契約の宣言
+
+`api.xbn` に登録した型を `pub struct` として書き、そのメソッドを宣言します。フィールドやメソッド本体は書きません。次の例では、資源の終了処理を行う2つの組み込みインターフェースも実装します。
+
+```xbn
+pub struct Counter implements Closeable, ContextManager[Counter]
+    func add(amount: int) -> Counter
+    endfunc
+
+    func value() -> int
+    endfunc
+
+    func close()
+    endfunc
+
+    func is_closed() -> bool
+    endfunc
+
+    func enter() -> Counter
+    endfunc
+
+    func exit()
+    endfunc
+endstruct
+
+pub func new_counter(initial: int) -> Counter
+endfunc
+```
+
+### Rust でメソッドを実装する
+
+以下の Rust コードは同じ `src/lib.rs` に記述します。生成された呼び出し用コードの読み込みは、公開関数だけの場合と同じです。実装するメソッドは Rust の関連関数として定義し、第1引数に受け手の `NativeRef` を取ります。
+
+```rust
+use xb_library_sdk::{Error, NativeOwned, NativeRef, NativeReturn};
+
+struct Counter {
+    value: Option<i64>,
+}
+
+fn new_counter(initial: i64) -> Result<NativeOwned<Counter>, Error> {
+    Ok(NativeOwned::new(Counter { value: Some(initial) }))
+}
+
+impl Counter {
+    fn add<'call>(
+        this: NativeRef<'call, Self>,
+        amount: i64,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        {
+            let mut counter = this.borrow_mut()?;
+            let value = counter.value.as_mut()
+                .ok_or_else(|| Error::value("counter is closed"))?;
+            *value = value.checked_add(amount)
+                .ok_or_else(|| Error::value("counter overflow"))?;
+        }
+        Ok(this.into())
+    }
+
+    fn value(this: NativeRef<'_, Self>) -> Result<i64, Error> {
+        this.borrow()?.value
+            .ok_or_else(|| Error::value("counter is closed"))
+    }
+}
+```
+
+通常の値を返すメソッドは公開関数と同じ Rust 型を使います。参照型を返すメソッドの戻り値は `NativeReturn<'call, T>` です。例えば `Ok(this.into())` は呼び出し中の参照から XBN の新しい所有参照を作り、同じオブジェクトを返します。参照先そのものはコピーしません。Rust の新しいオブジェクトを返す場合は `Ok(NativeOwned::new(...).into())` を使います。
+
+### Closeable の実装
+
+この例では `Counter.value` を `Option<i64>` として持ち、`None` を終了済みの状態とします。`close()` は値を取り除き、`is_closed()` は状態を返します。
+
+```rust
+impl Counter {
+    fn close(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        let _ = this.borrow_mut()?.value.take();
+        Ok(())
+    }
+
+    fn is_closed(this: NativeRef<'_, Self>) -> Result<bool, Error> {
+        Ok(this.borrow()?.value.is_none())
+    }
+}
+```
+
+実際の資源では、値を取り除くときに必要なクローズ処理も行います。この例では `close()` を何度呼んでも結果が変わらず、終了後の `add()` や `value()` は `ValueError` になります。
+
+SDK は資源の終了状態を管理しません。終了済みの操作や再度のクローズの扱い、クローズ失敗時の状態はライブラリ作者が決めます。参照の解放と資源のクローズは別の処理です。クローズに失敗した場合も SDK が状態を変更することはありません。
+
+### ContextManager の実装
+
+`with` に渡すには `ContextManager[R]` を実装します。`enter() -> R` はブロック内で使う値を返し、`exit()` は終了処理を行います。`Closeable` だけを実装しても `with` を使えません。
+
+```rust
+impl Counter {
+    fn enter<'call>(
+        this: NativeRef<'call, Self>,
+    ) -> Result<NativeReturn<'call, Self>, Error> {
+        if this.borrow()?.value.is_none() {
+            return Err(Error::value("counter is closed"));
+        }
+        Ok(this.into())
+    }
+
+    fn exit(this: NativeRef<'_, Self>) -> Result<(), Error> {
+        Self::close(this)
+    }
+}
+```
+
+この例の `enter()` は元の参照先を返します。`R` には SDK が対応する別の値型や参照型を指定することもできます。`exit()` は `enter()` が返した値ではなく、元の管理対象に対して呼ばれます。
+
+XBN 側では連続したメソッド呼び出しや `with` を使えます。
+
+```xbn
+import words
+
+func main()
+    let counter = words.new_counter(10)
+    with c = counter
+        print(c.add(amount=2).add(3).value())
+        c.close()
+    endwith
+    print(is_closed(counter))
+endfunc
+```
+
+出力は次のとおりです。
+
+```text
+15
+true
+```
+
+明示的に `close()` を呼んだ場合でも、`with` の終了時には `exit()` を1回呼びます。`enter()` に失敗した場合は呼びません。終了時に例外が発生した場合は [既存の with の規則](../../docs/XBN-LANGUAGE-SPEC.md#63-with-によるクローズ)に従います。
+
+最後の所有参照を失ったときは Rust の値を解放します。SDK がその際に `close()` や `exit()` を自動で呼ぶことはありません。資源の最終的な解放に必要な処理はライブラリ作者が Rust の値に実装します。
+
 ## 配布ファイルを作る
 
 XBN リポジトリのルートで実行してください。この例の対象は macOS ARM64 です。
@@ -223,7 +365,7 @@ cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
 | Rust 製の参照型 `R` | `NativeRef<'call, R>` | `NativeOwned<R>` |
 | 戻り値なし | — | `()` |
 
-参照型 `R` はライブラリが定義した Rust の型です。
+参照型 `R` はライブラリが定義した Rust の型です。表の戻り値は通常の公開関数の場合です。参照型を返すメソッドは `NativeReturn<'call, R>` を使います。
 
 この表の `BytesRef` は読み取り専用参照方式のモジュールで使う型です。互換性のため、従来方式では `Vec<u8>` を使います。適用条件は[制約](#制約)を参照してください。`Array` と各参照型は `xb_library_sdk` にあります。
 
@@ -288,13 +430,17 @@ xb_library_sdk::Array {
 
 ## Rust 製の参照型の制約
 
-- XBN から直接生成できません。Rust の値の生成は公開関数を経由します。フィールドへの直接アクセス、メソッドやインターフェースの宣言、JSON からの生成は対象外です。
+- XBN から直接生成できません。Rust の値の生成は公開関数やメソッドを経由します。フィールドへの直接アクセス、コンストラクター、プロパティ、JSON からの生成は対象外です。
 - 整数や生ポインターへ変換できません。型名が同じでも、異なるライブラリで登録した型は別の型です。
 - SDK の境界では登録した参照型をそのまま引数や戻り値に指定します。参照型を含む配列・辞書・Optional・構造体を境界で受け渡せません。XBN 内のこれらの型には格納できます。
-- `NativeRef` と借用した `Ref`・`RefMut` は呼び出し中だけ有効です。戻り値にしたり、呼び出し後まで保持したりできません。`NativeOwned` と `NativeRef` は他スレッドへ渡せません。
+- `NativeRef` と借用した `Ref`・`RefMut` は呼び出し中だけ有効です。そのまま戻り値にしたり、呼び出し後まで保持したりできません。メソッドの参照型の戻り値には `NativeReturn` を使います。`NativeOwned`、`NativeRef`、`NativeReturn` は他スレッドへ渡せません。
 - Rust 側のオブジェクトは `'static` の型とします。短命な借用や XBN の管理対象参照を内部に保持できません。Rust のオブジェクト同士の所有関係や解放はライブラリ作者が管理します。
-- 参照型を引数または戻り値に持つ関数には `thread_safe` を指定できません。XBN に渡した参照型もスレッド間で移動・共有できません。Rust から XBN へのコールバックは対象外です。
+- 参照型を引数または戻り値に持つ関数や参照型のメソッドには `thread_safe` を指定できません。XBN に渡した参照型もスレッド間で移動・共有できません。Rust から XBN へのコールバックは対象外です。
 - XBN 製の外部ライブラリの公開 API に Rust 製の参照型を含められません。
+- 参照型のメソッドにオーバーロード、既定引数、ジェネリックは使えません。利用者定義インターフェースの宣言や実装も対象外です。
+- `Closeable` と `ContextManager[R]` は組み込みの契約を明示的に実装する必要があります。同名の契約を定義しても、組み込み関数や `with` の対象にはなりません。
+- SDK は閉状態を自動管理せず、最後の参照を解放するときにも `close()` や `exit()` を強制しません。終了済みの操作を拒否する処理やクローズの再実行の扱いはライブラリ作者の責務です。
+- Rust SDK からの stream の生成は対象外です。
 
 ## 制約
 
@@ -311,6 +457,6 @@ xb_library_sdk::Array {
 - 読み取り専用参照のコピーと複合戻り値の変換1回につき、コピー用データは256 MiBまでです。共有参照を展開した値など、処理する項目の数は16,777,216個までです。超過時は `ValueError` になります。
 - 公開宣言は `api.json` の読み込み上限にも従います。深すぎる型宣言は SDK の生成時点で拒否します。
 - Rust 側の所有値と読み取り専用参照の固定サイズには宣言時の上限があります。各型と関数の引数・戻り値の合計は16 KiB、入れ子の最大経路と関数の合計は64 KiBまでです。固定サイズの見積もりに配列や辞書の要素数は含めません。スタックの過大な使用を防ぐための制約です。新規SDK生成には従来のプレーンな構造体の戻り値も含みます。発行済みの旧 `record_v1` は従来どおり読み込めます。
-- 非公開フィールド、フィールドの既定値、コンストラクター、メソッド、インターフェースの実装、ジェネリック構造体は宣言できません。
+- Rust SDK の値型の公開構造体には、非公開フィールド、フィールドの既定値、コンストラクター、メソッド、インターフェースの実装、型パラメータを宣言できません。
 - 公開関数ではオーバーロード、既定引数、ジェネリック、関数値を使えません。
 - Rust の既定のリリースプロファイルを使います。`panic=abort` は使用できません。フル LTO や独自のグローバルアロケーターを使うライブラリは対象外です。

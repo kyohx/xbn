@@ -9,6 +9,7 @@ impl Api {
         module: &str,
         root: &Program,
         safe: impl Fn(&str, &str, usize) -> bool,
+        references: &[String],
     ) -> Result<Self, String> {
         let mut api = Api {
             module: module.into(),
@@ -16,6 +17,8 @@ impl Api {
             native_value_abi: None,
             native_ref_abi: None,
             native_refs: vec![],
+            native_method_abi: None,
+            native_methods: vec![],
             init: symbol(module, "i", "", "", 0, 0),
             cleanup: symbol(module, "d", "", "", 0, 0),
             functions: vec![],
@@ -39,6 +42,7 @@ impl Api {
             })
             .collect();
         let mut groups = HashMap::new();
+        let references: HashSet<_> = references.iter().map(String::as_str).collect();
         for item in &root.items {
             match item {
                 Item::NativeReference { .. } => {
@@ -71,6 +75,72 @@ impl Api {
                             .map(|(n, _)| (n.text.clone(), values[&n.text]))
                             .collect(),
                     });
+                }
+                Item::Struct {
+                    name,
+                    fields,
+                    methods,
+                    constructor,
+                    type_params,
+                    constraints,
+                    implements,
+                    public,
+                } if references.contains(name.text.as_str()) => {
+                    if !public
+                        || !fields.is_empty()
+                        || constructor.is_some()
+                        || !type_params.is_empty()
+                        || !constraints.is_empty()
+                        || methods.is_empty()
+                    {
+                        return Err(format!(
+                            "{}: a registered native method type must be public and have only method declarations",
+                            name.text
+                        ));
+                    }
+                    let mut names = HashSet::new();
+                    let mut native = NativeMethods {
+                        name: name.text.clone(),
+                        methods: vec![],
+                        implements: vec![],
+                    };
+                    for method in methods {
+                        if method.private
+                            || method.property
+                            || !method.type_params.is_empty()
+                            || !method.constraints.is_empty()
+                            || !method.statements.is_empty()
+                            || !names.insert(&method.name.text)
+                            || method
+                                .params
+                                .iter()
+                                .any(|p| p.default.is_some() || p.private)
+                        {
+                            return Err(format!(
+                                "{}.{}: native methods require a non-generic, public signature without overloads, defaults, properties or a body",
+                                name.text, method.name.text
+                            ));
+                        }
+                        native.methods.push(func(
+                            module,
+                            &name.text,
+                            method,
+                            0,
+                            "m",
+                            &|_, _, _| false,
+                        )?);
+                    }
+                    for c in implements {
+                        native.implements.push(Contract {
+                            name: c.name.text.clone(),
+                            arguments: c
+                                .arguments
+                                .iter()
+                                .map(Ty::from_ast)
+                                .collect::<Result<_, _>>()?,
+                        });
+                    }
+                    api.native_methods.push(native);
                 }
                 Item::Struct {
                     public: true,
@@ -139,6 +209,11 @@ impl Api {
                 }
                 _ => {} // Imports, globals and implementation-private declarations stay in the library.
             }
+        }
+        api.native_methods
+            .sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        if !api.native_methods.is_empty() {
+            api.native_method_abi = Some(NativeMethodAbi::MethodsV1);
         }
         Ok(api)
     }

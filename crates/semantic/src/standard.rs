@@ -236,7 +236,9 @@ impl Analyzer<'_, '_> {
                     )));
                 }
                 let conforms = match &receiver.ty {
-                    Type::Struct(id) => self.world.contracts.implements_closeable(id),
+                    Type::Struct(id) | Type::NativeReference(id) => {
+                        self.world.contracts.implements_closeable(id)
+                    }
                     Type::Param(_) => {
                         self.receiver_contract(&receiver.ty, name)?
                             == Some(types::Contract::plain(closeable::ID))

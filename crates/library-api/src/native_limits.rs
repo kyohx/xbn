@@ -161,14 +161,21 @@ impl Api {
         for s in &self.structs {
             limits.record_width(&s.name)?;
         }
-        for f in &self.functions {
+        for (owner, f) in self.sdk_functions() {
             let types: Vec<_> = f
                 .params
                 .iter()
                 .map(|p| &p.ty)
                 .chain(f.result.iter())
                 .collect();
-            let mut fixed = 0;
+            // Opaque methods additionally carry their receiver and, for a
+            // native result, the owned-or-borrowed result discriminant.
+            let mut fixed = if owner.is_empty() { 0 } else { WORD * 2 };
+            if !owner.is_empty()
+                && matches!(&f.result, Some(Ty::Name(n)) if limits.native_refs.contains(n.as_str()))
+            {
+                fixed = add_width(fixed, WORD * 2)?;
+            }
             for t in &types {
                 let width = limits.width(t).map_err(|e| format!("{}: {e}", f.name))?;
                 fixed = add_width(fixed, width).map_err(|e| format!("{}: {e}", f.name))?;

@@ -42,6 +42,42 @@ impl<'a> World<'a> {
         Ok(())
     }
 
+    fn register_member_methods(
+        &mut self,
+        methods: &'a [Function],
+        owner: impl Fn() -> Type,
+        type_params: &[Name],
+        module: ModuleId,
+        concrete_count: &mut usize,
+    ) -> Result<HashMap<&'a str, Vec<usize>>, ProjectDiagnostic> {
+        let mut groups = HashMap::new();
+        for method in methods {
+            if let Some(span) = flow::first_yield(&method.statements) {
+                return Err(ProjectDiagnostic {
+                    module,
+                    diagnostic: Diagnostic::new(
+                        span,
+                        "メソッドは受け手の借用を stream に持ち出せないため、`yield` は使えません"
+                            .into(),
+                    ),
+                });
+            }
+            let group = groups.entry(method.name.text.as_str()).or_default();
+            let required = register_overload(&self.functions, group, method, module)?;
+            self.functions.push(DeclaredFunction {
+                ast: Cow::Borrowed(method),
+                id: next_id(type_params, concrete_count),
+                module,
+                required,
+                first_default: 0,
+                applied: Vec::new(),
+                yields: false,
+                kind: FunctionKind::Method(owner()),
+            });
+        }
+        Ok(groups)
+    }
+
     pub(super) fn new(
         modules: &'a [Module<'_>],
         programs: &'a [Program],
@@ -165,28 +201,13 @@ impl<'a> World<'a> {
                             None
                         };
                         let first_method = world.functions.len();
-                        let mut member_functions = HashMap::new();
-                        for method in methods {
-                            if let Some(span) = flow::first_yield(&method.statements) {
-                                return Err(ProjectDiagnostic { module, diagnostic: Diagnostic::new(span,
-                                    "メソッドは受け手の借用を stream に持ち出せないため、`yield` は使えません".into()) });
-                            }
-                            let group = member_functions
-                                .entry(method.name.text.as_str())
-                                .or_default();
-                            let required =
-                                register_overload(&world.functions, group, method, module)?;
-                            world.functions.push(DeclaredFunction {
-                                ast: Cow::Borrowed(method),
-                                id: next_id(type_params, &mut concrete_count),
-                                module,
-                                required,
-                                first_default: 0,
-                                applied: Vec::new(),
-                                yields: false,
-                                kind: FunctionKind::Method(Type::Struct(owner.clone())),
-                            });
-                        }
+                        let member_functions = world.register_member_methods(
+                            methods,
+                            || Type::Struct(owner.clone()),
+                            type_params,
+                            module,
+                            &mut concrete_count,
+                        )?;
                         let explicit = explicit.as_ref().map(|ctor| {
                             let index = world.functions.len();
                             let mut ast = ctor.body.clone();
@@ -221,7 +242,7 @@ impl<'a> World<'a> {
                             },
                         );
                     }
-                    Item::NativeReference { name } => {
+                    Item::NativeReference { name, methods, .. } => {
                         namespace.public_types.insert(&name.text);
                         let id = Nominal {
                             module: index,
@@ -229,9 +250,30 @@ impl<'a> World<'a> {
                             arguments: Vec::new(),
                             name: name.text.clone(),
                         };
-                        namespace
-                            .types
-                            .insert(&name.text, Type::NativeReference(id));
+                        let owner = Type::NativeReference(id);
+                        let first_method = world.functions.len();
+                        let methods = world.register_member_methods(
+                            methods,
+                            || owner.clone(),
+                            &[],
+                            module,
+                            &mut concrete_count,
+                        )?;
+                        namespace.types.insert(&name.text, owner);
+                        // Reuse the nominal method table. Opaque references have
+                        // no field slots, constructor, or generic arguments.
+                        world.structs.insert(
+                            (index, item_index),
+                            DeclaredStruct {
+                                fields: &[],
+                                first_method,
+                                explicit: None,
+                                methods,
+                                public: true,
+                                type_arity: 0,
+                                constructor: None,
+                            },
+                        );
                     }
                     Item::Enum {
                         name,

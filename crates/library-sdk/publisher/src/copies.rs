@@ -112,9 +112,15 @@ impl<'a> Copies<'a> {
             .iter()
             .any(|fs| fs.iter().any(|f| compound(&f.ty)))
             || program.items.iter().any(|item| {
-                matches!(item, Item::Function(f) if
-                f.params.iter().any(|p| c.argument(&p.ty))
-                || f.result.as_ref().is_some_and(compound))
+                let needs = |f: &xb_syntax::Function| {
+                    f.params.iter().any(|p| c.argument(&p.ty))
+                        || f.result.as_ref().is_some_and(compound)
+                };
+                match item {
+                    Item::Function(f) => needs(f),
+                    Item::NativeReference { methods, .. } => methods.iter().any(needs),
+                    _ => false,
+                }
             });
         c
     }

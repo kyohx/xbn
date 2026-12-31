@@ -26,7 +26,7 @@ pub(super) fn resolve(
             if let Item::Alias { name, .. }
             | Item::Struct { name, .. }
             | Item::Enum { name, .. }
-            | Item::NativeReference { name }
+            | Item::NativeReference { name, .. }
             | Item::Interface { name, .. } = decl
                 && namespace.insert(name.text.as_str(), item).is_some()
             {
@@ -147,6 +147,36 @@ pub(super) fn resolve(
                         // Members inherit the owner parameters, never a separate parameter list.
                         method.type_params.clone_from(type_params);
                         resolver.function(index, method, bounds).map_err(check)?;
+                    }
+                }
+                Item::NativeReference { methods, .. } => {
+                    let mut seen = HashSet::new();
+                    for method in methods.iter() {
+                        let name = &method.name;
+                        if !seen.insert(name.text.as_str()) {
+                            return Err(check(Diagnostic::new(
+                                name.span,
+                                format!("Rust 管理型のメソッドが重複しています: {}", name.text),
+                            )));
+                        }
+                        if method.private
+                            || method.property
+                            || !method.type_params.is_empty()
+                            || !method.constraints.is_empty()
+                            || !method.statements.is_empty()
+                            || method
+                                .params
+                                .iter()
+                                .any(|p| p.private || p.default.is_some())
+                        {
+                            return Err(check(Diagnostic::new(
+                                name.span,
+                                "Rust 管理型のメソッドは公開シグネチャだけを宣言できます".into(),
+                            )));
+                        }
+                    }
+                    for method in methods {
+                        resolver.function(index, method, &[]).map_err(check)?;
                     }
                 }
                 Item::Function(function) => {
