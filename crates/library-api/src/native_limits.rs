@@ -80,6 +80,9 @@ impl<'a> Limits<'a> {
                     3
                 }
             }
+            // NativeStream owns an erased Rust iterator through a bounded
+            // handle. Its item conversion is checked separately below.
+            Ty::Stream(_) => WORD * 2,
             // The generated representation for a record optional breaks
             // by-value recursion by owning a Box.
             Ty::Optional(t) => {
@@ -138,7 +141,7 @@ impl<'a> Limits<'a> {
             return Ok(total);
         }
         let child = match t {
-            Ty::Array(e, _) | Ty::Optional(e) => self.path(e, remaining - 1)?,
+            Ty::Array(e, _) | Ty::Optional(e) | Ty::Stream(e) => self.path(e, remaining - 1)?,
             Ty::Dict(k, v) => self
                 .path(k, remaining - 1)?
                 .max(self.path(v, remaining - 1)?),

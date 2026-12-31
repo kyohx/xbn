@@ -114,7 +114,9 @@ impl<'a> Copies<'a> {
             || program.items.iter().any(|item| {
                 let needs = |f: &xb_syntax::Function| {
                     f.params.iter().any(|p| c.argument(&p.ty))
-                        || f.result.as_ref().is_some_and(compound)
+                        || f.result.as_ref().is_some_and(|t| {
+                            compound(t) || matches!(t, Type::Stream(element) if compound(element))
+                        })
                 };
                 match item {
                     Item::Function(f) => needs(f),
@@ -152,6 +154,29 @@ impl<'a> Copies<'a> {
 
     pub fn result(&self, ty: &Type) -> bool {
         compound(ty)
+    }
+
+    // The same owned value materialization is used for ordinary returns and
+    // each yielded stream item. There are no author-defined destructors in
+    // compound return types; release the Rust buffers before publication.
+    pub fn result_adapter(&self, ty: &Type) -> Result<String, String> {
+        fn needs_drop(ty: &Type) -> bool {
+            match ty {
+                Type::Array(..) | Type::Dict(..) | Type::String | Type::Bytes => true,
+                Type::Optional(e) => needs_drop(e),
+                _ => false,
+            }
+        }
+        let encode = self.encode(ty, "&value")?;
+        let schema = self.schema(ty)?;
+        let drop_value = if needs_drop(ty) {
+            "::std::mem::drop(value);"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{{ let pending = unsafe {{ abi::copy_result({schema}, xbn_sdk_v1_new_copy, xbn_sdk_v1_drop_record, |e| {encode})? }}; {drop_value} unsafe {{ pending.publish() }} }}"
+        ))
     }
 
     fn wire_type(&self, ty: &Type) -> Result<Wire, String> {

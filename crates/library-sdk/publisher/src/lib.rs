@@ -4,6 +4,7 @@ use xb_syntax::{Item, Type};
 mod copies;
 mod native_refs;
 mod records;
+mod streams;
 
 /// Generate the C wrappers and their metadata from one declaration file.
 #[derive(Default)]
@@ -119,7 +120,11 @@ impl Bindings {
             .iter()
             .any(|i| matches!(i, Item::NativeReference { .. }));
         references.declarations(&mut wrappers, has_methods);
-        if !types.is_empty() || copies.enabled() || !references.is_empty() {
+        let has_streams = streams::enabled(&program);
+        if has_streams {
+            streams::declarations(&mut wrappers);
+        }
+        if !types.is_empty() || copies.enabled() || !references.is_empty() || has_streams {
             wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_drop_record(word: i64); }\n");
         }
         let mut exports = Vec::new();
@@ -231,26 +236,12 @@ impl Bindings {
                 }
                 ty if copies.result(ty) => {
                     record_ty = copies.rust_type(ty, "super::xbn_types::")?;
-                    let encode = copies.encode(ty, "&value")?;
-                    let schema = copies.schema(ty)?;
-                    // Compound copies never contain user-defined record
-                    // destructors. Free owned buffers before publication;
-                    // an optional scalar is Copy and needs no explicit drop.
-                    fn needs_drop(ty: &Type) -> bool {
-                        match ty {
-                            Type::Array(..) | Type::Dict(..) | Type::String | Type::Bytes => true,
-                            Type::Optional(e) => needs_drop(e),
-                            _ => false,
-                        }
-                    }
-                    let drop_value = if needs_drop(ty) {
-                        "::std::mem::drop(value);"
-                    } else {
-                        ""
-                    };
-                    copy_output = format!(
-                        "{{ let pending = unsafe {{ abi::copy_result({schema}, xbn_sdk_v1_new_copy, xbn_sdk_v1_drop_record, |e| {encode})? }}; {drop_value} unsafe {{ pending.publish() }} }}"
-                    );
+                    copy_output = copies.result_adapter(ty)?;
+                    (&*record_ty, &*copy_output)
+                }
+                Type::Stream(element) => {
+                    (record_ty, copy_output) =
+                        streams::result(&mut wrappers, &copies, &index, element)?;
                     (&*record_ty, &*copy_output)
                 }
                 ty if let Some(record) = records.name(ty) => {
@@ -676,6 +667,40 @@ mod tests {
             let err = sdk.render(source).expect_err(source);
             assert!(!err.is_empty());
         }
+    }
+
+    #[test]
+    fn streams_use_typed_lazy_adapters() {
+        let sdk = Bindings::new("demo");
+        let (plain, metadata) = sdk.render("pub func scalar() -> int\nendfunc").unwrap();
+        assert!(!plain.contains("xbn_sdk_v1_new_stream"));
+        assert!(
+            !String::from_utf8(metadata)
+                .unwrap()
+                .contains("native_stream_abi")
+        );
+
+        let (generated, metadata) = sdk
+            .render(concat!(
+                "pub func one()->stream[int]\nendfunc\n",
+                "pub func maybe()->stream[int?]\nendfunc\n",
+                "pub func rows()->stream[dict[str,int[]]]\nendfunc\n",
+            ))
+            .unwrap();
+        assert!(generated.contains("NativeStream<::core::primitive::i64>"));
+        assert!(generated.contains("NativeStream<::core::option::Option<::core::primitive::i64>>"));
+        assert!(generated.contains("abi::poll_stream::<"));
+        assert!(generated.contains("abi::copy_result"));
+        assert!(generated.contains("pull_0, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 0"));
+        assert!(generated.contains("pull_1, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 3"));
+        assert!(generated.contains("pull_2, xbn_sdk_v1_new_stream, xbn_sdk_v1_drop_record, 1"));
+        assert!(xb_library_api::decode("demo", &metadata).is_ok());
+
+        let (methods, _) = sdk.reference_type("Counter").render(
+            "pub struct Counter implements ContextManager[stream[int]]\nfunc enter()->stream[int]\nendfunc\nfunc exit()\nendfunc\nendstruct",
+        ).unwrap();
+        assert!(methods.contains("super::r#Counter::r#enter"));
+        assert!(methods.contains("::xb_library_sdk::NativeStream<::core::primitive::i64>"));
     }
 
     #[test]

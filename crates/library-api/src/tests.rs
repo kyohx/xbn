@@ -379,3 +379,92 @@ fn rejects_invalid_native_method_declarations_before_publishing() {
             .contains("fixed-size")
     );
 }
+
+#[test]
+fn native_stream_marker_and_elements_are_validated() {
+    let parsed = xb_syntax::parse(
+        "pub func numbers() -> stream[int?]\nendfunc\npub func rows() -> stream[dict[str,int?[]]]\nendfunc",
+    ).unwrap();
+    let bytes = encode_native("words", &parsed, |_, _, _| false).unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(metadata["native_stream_abi"], "pull_v1");
+    assert_eq!(metadata["native_value_abi"], "read_only_v1");
+    let (declarations, symbols) = decode_with_symbols("words", &bytes).unwrap();
+    assert_eq!(declarations.items.len(), 2);
+    assert!(
+        matches!(&declarations.items[0], xb_syntax::Item::Function(f)
+        if matches!(f.result, Some(xb_syntax::Type::Stream(_))))
+    );
+    assert!(symbols.contains(&xb_abi::library::symbol("words", "f", "", "rows", 0, 0)));
+
+    let bad = |alter: fn(&mut serde_json::Value)| {
+        let mut data = metadata.clone();
+        alter(&mut data);
+        assert!(
+            decode("words", &serde_json::to_vec(&data).unwrap()).is_err(),
+            "{data}"
+        );
+    };
+    bad(|m| {
+        m.as_object_mut().unwrap().remove("native_stream_abi");
+    });
+    bad(|m| {
+        m.as_object_mut().unwrap().remove("native_value_abi");
+    });
+    bad(|m| m["native_stream_abi"] = "pull_v999".into());
+    bad(|m| m["functions"][0]["thread_safe"] = true.into());
+    bad(|m| m["functions"][0]["result"] = serde_json::json!({"stream":{"set":"int"}}));
+    bad(|m| m["functions"][0]["result"] = serde_json::json!({"stream":{"stream":"int"}}));
+    bad(|m| {
+        m["functions"][0]["result"] = "int".into();
+        m["functions"][1]["result"] = "int".into();
+    });
+
+    // A scalar-only native stream needs no value-copy ABI. Omitting its
+    // marker is a valid ordinary XBN declaration but never matches the
+    // original archive's signature.
+    let simple = xb_syntax::parse("pub func values() -> stream[int]\nendfunc").unwrap();
+    let native = encode_native("words", &simple, |_, _, _| false).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&native).unwrap();
+    assert_eq!(value["native_stream_abi"], "pull_v1");
+    assert!(value.get("native_value_abi").is_none());
+    value.as_object_mut().unwrap().remove("native_stream_abi");
+    let altered = serde_json::to_vec(&value).unwrap();
+    assert!(decode("words", &altered).is_ok());
+    let markers = std::collections::BTreeSet::from([signature_marker("words", &native)]);
+    assert!(verify_signature("words", &altered, &markers).is_err());
+    let ordinary = encode("words", &simple).unwrap();
+    assert_eq!(
+        altered,
+        serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&ordinary).unwrap())
+            .unwrap()
+    );
+}
+
+#[test]
+fn native_streams_are_direct_owned_returns_only() {
+    let types = [
+        "pub func consume(source:stream[int]) -> int\nendfunc",
+        "pub func consume(source:stream[int][])\nendfunc",
+        "pub func make() -> stream[int]?\nendfunc",
+        "pub func make() -> stream[stream[int]]\nendfunc",
+        "pub func make() -> stream[set[int]]\nendfunc",
+        "pub func make() -> stream[dict[float,int]]\nendfunc",
+        "pub struct P\n    x:int\nendstruct\npub func make()->stream[P]\nendfunc",
+        "pub struct P\n    source:stream[int]\nendstruct",
+    ];
+    for source in types {
+        let parsed = xb_syntax::parse(source).unwrap();
+        assert!(
+            encode_native("words", &parsed, |_, _, _| false).is_err(),
+            "{source}"
+        );
+    }
+    let opaque = xb_syntax::parse("pub func make()->stream[Counter]\nendfunc").unwrap();
+    assert!(
+        encode_native_with_references("words", &opaque, |_, _, _| false, &["Counter".into()])
+            .is_err()
+    );
+    let direct = xb_syntax::parse("pub func seq()->stream[int]\nendfunc").unwrap();
+    assert!(encode_native("words", &direct, |_, _, _| true).is_err());
+}

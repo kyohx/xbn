@@ -102,6 +102,17 @@ pub unsafe extern "C" fn xb_stream_op(
             unsafe { result.write(value) };
             return status;
         }
+        if matches!(*object_ref, Object::NativeStream(_)) {
+            return unsafe {
+                super::library_sdk::native_stream_operation(
+                    cell,
+                    object_ref,
+                    Operation::from_word(operation),
+                    result,
+                    pending,
+                )
+            };
+        }
         unreachable!("stream ABI requires a stream");
     };
     let closing = match Operation::from_word(operation) {

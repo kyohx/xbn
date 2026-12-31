@@ -19,6 +19,7 @@ impl Api {
             native_refs: vec![],
             native_method_abi: None,
             native_methods: vec![],
+            native_stream_abi: None,
             init: symbol(module, "i", "", "", 0, 0),
             cleanup: symbol(module, "d", "", "", 0, 0),
             functions: vec![],
