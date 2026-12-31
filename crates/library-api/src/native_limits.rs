@@ -20,6 +20,7 @@ const PATH: usize = 64 * 1024;
 struct Limits<'a> {
     records: HashMap<&'a str, &'a Record>,
     readonly: bool,
+    native_refs: HashSet<&'a str>,
     widths: HashMap<&'a str, usize>,
     active: HashSet<&'a str>,
     paths: HashMap<(&'a str, usize), usize>,
@@ -49,6 +50,9 @@ impl<'a> Limits<'a> {
             Ty::Name(n) => match n.as_str() {
                 "int" | "float" | "bool" | "byte" => WORD,
                 "str" | "bytes" => WORD * 3,
+                // NativeOwned<T> and NativeRef<'_, T> are bounded handles,
+                // never the author's arbitrary-size native T itself.
+                n if self.native_refs.contains(n) => WORD * 2,
                 n => {
                     let name = self
                         .record_name(n)
@@ -149,6 +153,7 @@ impl Api {
         let mut limits = Limits {
             records: self.structs.iter().map(|s| (s.name.as_str(), s)).collect(),
             readonly: self.native_value_abi.is_some(),
+            native_refs: self.native_refs.iter().map(String::as_str).collect(),
             widths: HashMap::new(),
             active: HashSet::new(),
             paths: HashMap::new(),

@@ -14,6 +14,8 @@ impl Api {
             module: module.into(),
             native_return_abi: None,
             native_value_abi: None,
+            native_ref_abi: None,
+            native_refs: vec![],
             init: symbol(module, "i", "", "", 0, 0),
             cleanup: symbol(module, "d", "", "", 0, 0),
             functions: vec![],
@@ -39,6 +41,9 @@ impl Api {
         let mut groups = HashMap::new();
         for item in &root.items {
             match item {
+                Item::NativeReference { .. } => {
+                    return Err("native references must be registered by the Rust SDK".into());
+                }
                 Item::Function(f) if f.public => {
                     let ordinal = groups.entry(&f.name.text).or_insert(0);
                     api.functions

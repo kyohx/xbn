@@ -221,6 +221,18 @@ impl<'a> World<'a> {
                             },
                         );
                     }
+                    Item::NativeReference { name } => {
+                        namespace.public_types.insert(&name.text);
+                        let id = Nominal {
+                            module: index,
+                            item: item_index,
+                            arguments: Vec::new(),
+                            name: name.text.clone(),
+                        };
+                        namespace
+                            .types
+                            .insert(&name.text, Type::NativeReference(id));
+                    }
                     Item::Enum {
                         name,
                         public,

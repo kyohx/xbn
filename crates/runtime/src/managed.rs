@@ -48,6 +48,7 @@ enum Object {
     TcpStream(Option<std::net::TcpStream>),
     TcpListener(Option<std::net::TcpListener>),
     UdpSocket(Option<std::net::UdpSocket>),
+    OpaqueNative(library_sdk::OpaqueNative),
 }
 
 fn object(value: Object) -> Word {

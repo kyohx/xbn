@@ -26,6 +26,7 @@ pub(super) fn resolve(
             if let Item::Alias { name, .. }
             | Item::Struct { name, .. }
             | Item::Enum { name, .. }
+            | Item::NativeReference { name }
             | Item::Interface { name, .. } = decl
                 && namespace.insert(name.text.as_str(), item).is_some()
             {
@@ -354,6 +355,12 @@ impl Resolver<'_, '_> {
                             name.span,
                         )?;
                         Type::Struct(id)
+                    }
+                    Item::NativeReference { .. } => {
+                        if !id.arguments.is_empty() {
+                            return Err(concrete_type_arguments(name));
+                        }
+                        Type::NativeReference(id)
                     }
                     Item::Enum { public, .. } if module.is_none() || *public => {
                         if !id.arguments.is_empty() {

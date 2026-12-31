@@ -30,9 +30,11 @@ impl Error {
 /// Only for generated ABI wrappers. Raw words are never part of a callback's Rust signature.
 #[doc(hidden)]
 pub mod boundary {
+    mod native;
     mod value_copy;
     mod views;
     use super::Error;
+    pub use native::{NativeOwned, NativeRef, NativeScope, return_native, with_native_refs};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
     pub use views::{
@@ -182,3 +184,6 @@ pub use boundary::Array;
 
 /// Scoped read-only views for native callbacks.
 pub use boundary::{ArrayRef, BytesRef, DictRef, MatrixRef, ViewValue};
+
+/// Typed, thread-confined Rust-owned results and call-scoped shared references.
+pub use boundary::{NativeOwned, NativeRef};

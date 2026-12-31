@@ -36,6 +36,8 @@ pub use hir::{
 #[cfg(test)]
 mod contract_call_tests;
 #[cfg(test)]
+mod native_reference_tests;
+#[cfg(test)]
 mod regression;
 mod type_walk;
 mod types;
@@ -602,6 +604,15 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ),
                 ));
             }
+            if matches!(dispatch, Dispatch::NativeReference) {
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!(
+                        "Rust 管理型 `{}` は直接生成できません。ライブラリの公開関数を使用してください",
+                        name.text
+                    ),
+                ));
+            }
             if let Dispatch::Record(id) = dispatch {
                 let id = self.world.bind_struct_arguments(id, name, explicit)?;
                 if let Some(ctor) = self.world.explicit_constructor(&id) {
@@ -1024,10 +1035,30 @@ fn conflicting_enum<'a>(expected: &'a Type, actual: &Type) -> Option<&'a str> {
         .find_map(|(left, right)| conflicting_enum(left, right))
 }
 
+fn conflicting_native_reference<'a>(expected: &'a Type, actual: &Type) -> Option<&'a str> {
+    if let (Type::NativeReference(left), Type::NativeReference(right)) = (expected, actual)
+        && left.module != right.module
+        && left.name == right.name
+    {
+        return Some(&left.name);
+    }
+    type_walk::children(expected)
+        .zip(type_walk::children(actual))
+        .find_map(|(left, right)| conflicting_native_reference(left, right))
+}
+
 fn require_type(expr: &HirExpr, ty: &Type) -> Result<(), Diagnostic> {
     if expr.ty != *ty {
         let expected = ty.to_string();
         let actual = expr.ty.to_string();
+        if expected == actual
+            && let Some(name) = conflicting_native_reference(ty, &expr.ty)
+        {
+            return Err(Diagnostic::new(
+                expr.span,
+                format!("型が一致しません。Rust 管理型 `{name}` の定義元のモジュールが異なります"),
+            ));
+        }
         if expected == actual
             && let Some(name) = conflicting_enum(ty, &expr.ty)
         {

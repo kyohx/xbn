@@ -891,7 +891,7 @@ fn call_result_evidence(
             return (args.values.len() == 1 && deferred_operand(a, &args.values[0], cache))
                 .then_some(Type::Exception(kind));
         }
-        if matches!(dispatch, Dispatch::Contract) {
+        if matches!(dispatch, Dispatch::Contract | Dispatch::NativeReference) {
             return None;
         }
         if explicit.is_none()

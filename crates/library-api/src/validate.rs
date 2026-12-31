@@ -86,6 +86,82 @@ impl Types<'_> {
 }
 
 impl Api {
+    fn is_native_ref(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Name(n) if self.native_refs.binary_search(n).is_ok())
+    }
+
+    fn contains_native_ref(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Name(_) => self.is_native_ref(ty),
+            Ty::Array(t, _) | Ty::Set(t) | Ty::Stream(t) | Ty::Optional(t) => {
+                self.contains_native_ref(t)
+            }
+            Ty::Dict(k, v) => self.contains_native_ref(k) || self.contains_native_ref(v),
+            Ty::Function(params, result) => {
+                params.iter().any(|t| self.contains_native_ref(t))
+                    || result.as_ref().is_some_and(|t| self.contains_native_ref(t))
+            }
+        }
+    }
+
+    fn validate_native_refs(&self) -> Result<(), String> {
+        if self.native_ref_abi.is_none() && self.native_refs.is_empty() {
+            return Ok(());
+        }
+        if self.native_ref_abi.is_some() == self.native_refs.is_empty() {
+            return Err("opaque_v1 requires matching native reference declarations".into());
+        }
+        // The publisher emits sorted names. Keep lookups bounded even with
+        // many registered names in an untrusted manifest.
+        if self.native_refs.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("native reference names must be sorted and unique".into());
+        }
+        for n in &self.native_refs {
+            if !xb_syntax::is_identifier(n) {
+                return Err(format!("invalid native reference type: {n}"));
+            }
+        }
+        for record in &self.structs {
+            for field in &record.fields {
+                if self.contains_native_ref(&field.ty) {
+                    return Err(format!(
+                        "{}.{}: native references cannot occur inside SDK data structures",
+                        record.name, field.name
+                    ));
+                }
+            }
+        }
+        for f in &self.functions {
+            for p in &f.params {
+                if !self.is_native_ref(&p.ty) && self.contains_native_ref(&p.ty) {
+                    return Err(format!(
+                        "{}.{}: native references must be direct SDK arguments",
+                        f.name, p.name
+                    ));
+                }
+            }
+            if f.result
+                .as_ref()
+                .is_some_and(|t| !self.is_native_ref(t) && self.contains_native_ref(t))
+            {
+                return Err(format!(
+                    "{}: native references must be direct SDK results",
+                    f.name
+                ));
+            }
+            if f.thread_safe
+                && (f.params.iter().any(|p| self.is_native_ref(&p.ty))
+                    || f.result.as_ref().is_some_and(|t| self.is_native_ref(t)))
+            {
+                return Err(format!(
+                    "{}: native reference functions cannot be thread_safe",
+                    f.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn has_record_return(&self) -> bool {
         if self.structs.is_empty() {
             return false;
@@ -120,7 +196,8 @@ impl Api {
             || self.has_record_return() != self.native_return_abi.is_some()
         {
             return Err(
-                "read_only_v1 requires the matching native value and record ABI declarations".into(),
+                "read_only_v1 requires the matching native value and record ABI declarations"
+                    .into(),
             );
         }
         let records: HashMap<_, _> = self.structs.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -193,9 +270,11 @@ impl Api {
         for f in &self.functions {
             if f.property
                 || !functions.insert(&f.name)
-                || f.params
-                    .iter()
-                    .any(|p| p.private || p.has_default || !copy_type(&p.ty, &records, true, 0))
+                || f.params.iter().any(|p| {
+                    p.private
+                        || p.has_default
+                        || (!self.is_native_ref(&p.ty) && !copy_type(&p.ty, &records, true, 0))
+                })
             {
                 return Err(format!(
                     "{}: invalid native copy function argument or declaration",
@@ -212,7 +291,7 @@ impl Api {
                             f.name
                         ));
                     }
-                } else if !copy_type(t, &records, false, 0) {
+                } else if !self.is_native_ref(t) && !copy_type(t, &records, false, 0) {
                     return Err(format!(
                         "{}: unsupported native copy return type (structs inside compound returns are not supported)",
                         f.name
@@ -229,15 +308,20 @@ impl Api {
         if self.native_value_abi.is_some() {
             return self.validate_native_copy();
         }
-        if self.native_return_abi.is_none() {
+        if self.native_return_abi.is_none() && self.native_ref_abi.is_none() {
             return Ok(());
         }
-        if !self.has_record_return()
+        if self.has_record_return() != self.native_return_abi.is_some()
             || !self.aliases.is_empty()
             || !self.enums.is_empty()
             || !self.interfaces.is_empty()
         {
-            return Err("record_v1 requires a native API of functions and plain data structs with a struct result".into());
+            return Err(if self.native_ref_abi.is_some() {
+                "native ABI requires matching functions and plain data structure declarations"
+                    .into()
+            } else {
+                "record_v1 requires a native API of functions and plain data structs with a struct result".into()
+            });
         }
         let names: HashSet<_> = self.structs.iter().map(|s| &s.name).collect();
         let supported = |t: &Ty, allow_record: bool| {
@@ -264,10 +348,14 @@ impl Api {
         for f in &self.functions {
             if !functions.insert(&f.name)
                 || f.property
-                || f.params
-                    .iter()
-                    .any(|p| p.private || p.has_default || !supported(&p.ty, false))
-                || f.result.as_ref().is_some_and(|r| !supported(r, true))
+                || f.params.iter().any(|p| {
+                    p.private
+                        || p.has_default
+                        || (!self.is_native_ref(&p.ty) && !supported(&p.ty, false))
+                })
+                || f.result
+                    .as_ref()
+                    .is_some_and(|r| !self.is_native_ref(r) && !supported(r, true))
             {
                 return Err(format!(
                     "{}: invalid native function (overload, property, argument or return type)",
@@ -278,6 +366,7 @@ impl Api {
         Ok(())
     }
     pub fn normalize(&mut self) -> Result<(), String> {
+        self.validate_native_refs()?;
         self.validate_native_records()?;
         // Preserve the original definitions while replacing references. Work
         // is bounded across the whole file, not independently per alias.

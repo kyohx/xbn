@@ -30,7 +30,7 @@ pub fn encode_with_thread_safety(
     root: &Program,
     safe: impl Fn(&str, &str, usize) -> bool,
 ) -> Result<Vec<u8>, String> {
-    encode_api(module, root, safe, false)
+    encode_api(module, root, safe, false, &[])
 }
 
 /// SDK producer; only packages which call the new runtime service carry its
@@ -40,7 +40,18 @@ pub fn encode_native(
     root: &Program,
     safe: impl Fn(&str, &str, usize) -> bool,
 ) -> Result<Vec<u8>, String> {
-    encode_api(module, root, safe, true)
+    encode_native_with_references(module, root, safe, &[])
+}
+
+/// Native references are registered by the SDK author, not source syntax.
+/// The published names become opaque nominal types in the consumer.
+pub fn encode_native_with_references(
+    module: &str,
+    root: &Program,
+    safe: impl Fn(&str, &str, usize) -> bool,
+    references: &[String],
+) -> Result<Vec<u8>, String> {
+    encode_api(module, root, safe, true, references)
 }
 
 fn encode_api(
@@ -48,8 +59,14 @@ fn encode_api(
     root: &Program,
     safe: impl Fn(&str, &str, usize) -> bool,
     native: bool,
+    references: &[String],
 ) -> Result<Vec<u8>, String> {
     let mut api = Api::from_program(module, root, safe)?;
+    if !references.is_empty() {
+        api.native_ref_abi = Some(wire::NativeRefAbi::OpaqueV1);
+        api.native_refs = references.to_vec();
+        api.native_refs.sort_unstable();
+    }
     if native && api.has_record_return() {
         api.native_return_abi = Some(wire::NativeReturnAbi::RecordV1);
     }
@@ -89,7 +106,7 @@ fn encode_api(
     }
     // The wire decoder's JSON recursion bound also applies to the published
     // signature. Reject at generation, not the eventual consumer's linker.
-    if native && api.native_value_abi.is_some() {
+    if native && (api.native_value_abi.is_some() || api.native_ref_abi.is_some()) {
         read(&bytes)?;
     }
     Ok(bytes)
@@ -102,7 +119,7 @@ fn read(json: &[u8]) -> Result<Api, String> {
     let mut api: Api =
         serde_json::from_slice(json).map_err(|e| format!("invalid api.json: {e}"))?;
     api.normalize()?;
-    if api.native_value_abi.is_some() {
+    if api.native_value_abi.is_some() || api.native_ref_abi.is_some() {
         api.validate_native_fixed_layout()?;
     }
     Ok(api)

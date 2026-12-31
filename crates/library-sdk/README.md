@@ -107,6 +107,85 @@ endfunc
 
 出力は `3 2` です。
 
+## Rust が所有する参照型を使う
+
+複数回の関数呼び出しで同じ Rust のオブジェクトを使いたい場合は、参照型を登録します。前節の読み取り専用参照とは異なり、Rust が元の値を所有します。XBN からは公開関数を通じて操作します。
+
+### 参照型を登録する
+
+`build.rs` の `Bindings` に `reference_type("Counter")` を追加します。他の設定がある場合は残してください。参照型を1つ登録する例は次のとおりです。
+
+```rust
+fn main() {
+    xb_library_sdk_publisher::Bindings::new("words")
+        .reference_type("Counter")
+        .generate("api.xbn")
+        .expect("valid native API");
+}
+```
+
+`api.xbn` では、登録した名前を公開関数の引数や戻り値の型として使います。空の構造体を宣言する必要はありません。
+
+```xbn
+pub func new_counter(initial: int) -> Counter
+endfunc
+
+pub func counter_get(value: Counter) -> int
+endfunc
+
+pub func counter_add(value: Counter, amount: int) -> int
+endfunc
+```
+
+### Rust で実装する
+
+`src/lib.rs` では、参照型とその値を自身で定義します。新しい値を返す関数は `NativeOwned::new()` を使い、XBN に所有権を移します。受け取る関数は `NativeRef` を使います。
+
+```rust
+use xb_library_sdk::{Error, NativeOwned, NativeRef};
+
+struct Counter {
+    value: i64,
+}
+
+fn new_counter(initial: i64) -> Result<NativeOwned<Counter>, Error> {
+    Ok(NativeOwned::new(Counter { value: initial }))
+}
+
+fn counter_get(value: NativeRef<'_, Counter>) -> Result<i64, Error> {
+    Ok(value.borrow()?.value)
+}
+
+fn counter_add(value: NativeRef<'_, Counter>, amount: i64) -> Result<i64, Error> {
+    let mut counter = value.borrow_mut()?;
+    counter.value = counter.value.checked_add(amount)
+        .ok_or_else(|| Error::value("counter overflow"))?;
+    Ok(counter.value)
+}
+```
+
+`borrow()` は読み取り用の `Ref`、`borrow_mut()` は更新用の `RefMut` を `Result` で返します。どちらも返された値を破棄するまで借用を続けます。複数の読み取りは可能ですが、更新のための借用は読み取りや他の更新と重ねられません。
+
+同じ参照を複数の引数で渡すこともできます。ただし、ある引数を更新用に借用したまま同じオブジェクトを別の引数から借用しようとすると、`ValueError` になります。
+
+### XBN から使う
+
+XBN 側では通常の参照型と同様に扱います。代入しても Rust のオブジェクトはコピーされません。
+
+```xbn
+import words
+
+func main()
+    let a: words.Counter = words.new_counter(10)
+    let b = a
+    print(words.counter_add(b, 5), words.counter_get(a))
+endfunc
+```
+
+出力は `15 15` です。オブジェクトの生存期間は XBN の参照カウントと GC が管理します。最後の所有参照を失ったとき、Rust 側で値を一度だけ解放します。
+
+[words の公開宣言と実装](../../tests/fixtures/library-sdk/words) にも参照型の例があります。
+
 ## 配布ファイルを作る
 
 XBN リポジトリのルートで実行してください。この例の対象は macOS ARM64 です。
@@ -141,7 +220,10 @@ cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
 | `T?` | `Option<T>` | `Option<T>` |
 | 構造体 `S?` | `Option<Box<S>>` | 対象外 |
 | 公開構造体 `S` | `xbn_types::S` または `xbn_views::S<'call>` | `xbn_types::S` |
+| Rust 製の参照型 `R` | `NativeRef<'call, R>` | `NativeOwned<R>` |
 | 戻り値なし | — | `()` |
+
+参照型 `R` はライブラリが定義した Rust の型です。
 
 この表の `BytesRef` は読み取り専用参照方式のモジュールで使う型です。互換性のため、従来方式では `Vec<u8>` を使います。適用条件は[制約](#制約)を参照してください。`Array` と各参照型は `xb_library_sdk` にあります。
 
@@ -153,7 +235,7 @@ Optional の `null` は `None`、値があれば `Some(value)` です。空の�
 
 ### 読み取り専用参照を使う
 
-各参照型の `len()` は要素数、`is_empty()` は空かどうかを返します。添字は0始まりです。
+配列・辞書・バイト列の読み取り専用参照では、`len()` は要素数、`is_empty()` は空かどうかを返します。添字は0始まりです。
 
 | 参照型 | 要素の取得 |
 |---|---|
@@ -199,10 +281,20 @@ xb_library_sdk::Array {
 - 文字列・バイト列・複合値の戻り値は XBN ランタイムで新しく確保します。全フィールドや要素の変換が成功した場合だけ公開します。途中で失敗した場合は確保済みの値を解放します。
 - 受け取った後に配列などの参照を共有する [XBN の代入規則](../../docs/XBN-LANGUAGE-SPEC.md#構造体)は変更しません。
 - ライブラリに XBN ランタイムをリンクしたり、XBN の内部ポインターを保持したりしません。
-- `Err(Error::value(...))` は XBN の `ValueError`、`Err(Error::new(...))` は `Error` になります。Rust の panic は呼び出し境界で捕捉し、XBN の `Error` に変換します。Rust の既定の panic フックは標準エラーに出力することがあります。プロセスの強制終了やメモリ不足は捕捉できません。
+- `Err(Error::value(...))` は XBN の `ValueError`、`Err(Error::new(...))` は `Error` になります。Rust の panic は呼び出し境界で捕捉し、XBN の `Error` に変換します。ランタイムによる Rust のオブジェクトの解放中に panic した場合は捕捉しますが、XBN の例外には変換しません。Rust の既定の panic フックは標準エラーに出力することがあります。プロセスの強制終了やメモリ不足は捕捉できません。
 - `Bindings::initialize` と `finalize` で、引数なしの初期化・終了関数を指定できます。初期化を始めたモジュールは、初期化の途中で失敗しても後始末の対象です。終了関数は取得済みの資源だけを解放してください。初期化していないモジュールの終了関数は呼びません。
 - 終了関数は初期化と逆の順に呼びます。終了関数に失敗しても残りの後始末は続けます。初期化・本体の例外や終了コードを優先し、それらがなければ最初に失敗した終了関数の例外を返します。
 - `thread_safe` は既定で偽です。実装と依存先の同時呼び出しが安全と確認できた関数だけ、`.thread_safe("関数名")` で宣言します。この指定は関数にロックを追加しません。
+
+## Rust 製の参照型の制約
+
+- XBN から直接生成できません。Rust の値の生成は公開関数を経由します。フィールドへの直接アクセス、メソッドやインターフェースの宣言、JSON からの生成は対象外です。
+- 整数や生ポインターへ変換できません。型名が同じでも、異なるライブラリで登録した型は別の型です。
+- SDK の境界では登録した参照型をそのまま引数や戻り値に指定します。参照型を含む配列・辞書・Optional・構造体を境界で受け渡せません。XBN 内のこれらの型には格納できます。
+- `NativeRef` と借用した `Ref`・`RefMut` は呼び出し中だけ有効です。戻り値にしたり、呼び出し後まで保持したりできません。`NativeOwned` と `NativeRef` は他スレッドへ渡せません。
+- Rust 側のオブジェクトは `'static` の型とします。短命な借用や XBN の管理対象参照を内部に保持できません。Rust のオブジェクト同士の所有関係や解放はライブラリ作者が管理します。
+- 参照型を引数または戻り値に持つ関数には `thread_safe` を指定できません。XBN に渡した参照型もスレッド間で移動・共有できません。Rust から XBN へのコールバックは対象外です。
+- XBN 製の外部ライブラリの公開 API に Rust 製の参照型を含められません。
 
 ## 制約
 
@@ -213,7 +305,7 @@ xb_library_sdk::Array {
 - 互換性のため、`api.json` に `"native_value_abi": "read_only_v1"` がない従来方式の `bytes` 引数は `Vec<u8>` です。XBN の `bytes` は可変で参照を共有する型です。読み取り専用参照方式のモジュールでは、単独の `bytes` 引数も `BytesRef<'call>` になります。
 - 構造体の戻り値は、`int` などの基本型と入れ子の公開構造体だけで構成します。配列・辞書・Optional を含む構造体は返せません。
 - 配列・辞書・Optional の戻り値に構造体は含められません。
-- 型エイリアス、列挙型、集合、stream、資源ハンドル、関数値は受け渡せません。
+- 型エイリアス、列挙型、集合、stream、XBN 標準の資源ハンドル、関数値は受け渡せません。
 - 矩形配列の次元数は128までです。
 - 入れ子の構造体や Optional を一度に読み出す深さは128階層までです。所有値へのコピーや戻り値の変換にも同じ深さの上限を適用します。読み取り専用参照をたどる操作の回数には上限を設けません。
 - 読み取り専用参照のコピーと複合戻り値の変換1回につき、コピー用データは256 MiBまでです。共有参照を展開した値など、処理する項目の数は16,777,216個までです。超過時は `ValueError` になります。

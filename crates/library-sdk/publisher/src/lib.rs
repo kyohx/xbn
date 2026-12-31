@@ -2,6 +2,7 @@
 use std::{collections::BTreeSet, env, fmt::Write, fs, path::Path};
 use xb_syntax::{Item, Type};
 mod copies;
+mod native_refs;
 mod records;
 
 /// Generate the C wrappers and their metadata from one declaration file.
@@ -9,6 +10,7 @@ mod records;
 pub struct Bindings {
     module: String,
     thread_safe: BTreeSet<String>,
+    references: BTreeSet<String>,
     initialize: Option<String>,
     finalize: Option<String>,
 }
@@ -25,6 +27,13 @@ impl Bindings {
         self.thread_safe.insert(name.into());
         self
     }
+    /// Register a Rust-owned type, referenced by name in the API declaration.
+    /// The consumer sees an opaque nominal reference, never the Rust layout.
+    pub fn reference_type(mut self, name: &str) -> Self {
+        self.references.insert(name.into());
+        self
+    }
+
     /// Optional private Rust `fn() -> Result<(), Error>` called at module startup.
     pub fn initialize(mut self, name: &str) -> Self {
         self.initialize = Some(name.into());
@@ -65,9 +74,14 @@ impl Bindings {
             .map_err(|e| format!("byte {}: {}", e.span.start, e.message))?;
         // Validation of XBN module names/lengths and serialized ABI declarations
         // belongs to the same encoder/decoder used by the consumer compiler.
-        let api = xb_library_api::encode_native(&self.module, &program, |owner, name, _| {
-            owner.is_empty() && self.thread_safe.contains(name)
-        })?;
+        let reference_names = self.references.iter().cloned().collect::<Vec<_>>();
+        let references = native_refs::References::new(&reference_names)?;
+        let api = xb_library_api::encode_native_with_references(
+            &self.module,
+            &program,
+            |owner, name, _| owner.is_empty() && self.thread_safe.contains(name),
+            &reference_names,
+        )?;
         let mut declared = BTreeSet::new();
         let mut wrappers = String::from(
             "#[cfg(panic = \"abort\")] compile_error!(\"XBN native libraries require panic=unwind\");\nmod __xbn_generated_exports {\nuse ::xb_library_sdk::boundary as abi;\n",
@@ -81,7 +95,8 @@ impl Bindings {
         if copies.enabled() {
             wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_read_copy(word: i64, schema: *const u8, schema_len: usize, receive: unsafe extern \"C\" fn(*mut ::core::ffi::c_void, *const u8, usize) -> i32, ctx: *mut ::core::ffi::c_void) -> i32; fn xbn_sdk_v1_new_copy(schema: *const u8, schema_len: usize, data: *const u8, data_len: usize, out: *mut i64) -> i32; fn xbn_sdk_v1_view_info(word: i64, kind:u32, out:*mut abi::Info)->i32; fn xbn_sdk_v1_view_at(word:i64,kind:u32,index:usize,out:*mut abi::Slot)->i32; fn xbn_sdk_v1_view_dim(word:i64,index:usize,out:*mut usize)->i32; fn xbn_sdk_v1_view_entry(word:i64,index:usize,key:*mut abi::Slot,value:*mut abi::Slot)->i32; fn xbn_sdk_v1_view_lookup(word:i64,key:*const abi::Field<'_>,value:*mut abi::Slot)->i32; }\nconst VIEW_SERVICES:abi::ViewServices=abi::ViewServices{info:xbn_sdk_v1_view_info,at:xbn_sdk_v1_view_at,dim:xbn_sdk_v1_view_dim,entry:xbn_sdk_v1_view_entry,lookup:xbn_sdk_v1_view_lookup,snapshot:xbn_sdk_v1_read_copy};\n");
         }
-        if !types.is_empty() || copies.enabled() {
+        references.declarations(&mut wrappers);
+        if !types.is_empty() || copies.enabled() || !references.is_empty() {
             wrappers.push_str("unsafe extern \"C\" { fn xbn_sdk_v1_drop_record(word: i64); }\n");
         }
         for (index, item) in program.items.iter().enumerate() {
@@ -110,6 +125,7 @@ impl Bindings {
             let mut signature = String::new();
             let mut args = Vec::new();
             let view_args = f.params.iter().any(|p| copies.view_argument(&p.ty));
+            let native_args = f.params.iter().any(|p| references.find(&p.ty).is_some());
             let mut names = BTreeSet::new();
             for (i, arg) in f.params.iter().enumerate() {
                 if !names.insert(&arg.name.text) || arg.default.is_some() {
@@ -120,6 +136,7 @@ impl Bindings {
                 write!(signature, ", arg{i}: i64").unwrap();
                 let a = format!("arg{i}");
                 args.push(match &arg.ty {
+                    ty if let Some(reference) = references.find(ty) => reference.argument(&a),
                     ty if copies.view_argument(ty) => {
                         let rust = copies.view_type(ty,"super::xbn_views::","super::xbn_types::","'_")?;
                         let decode = copies.view_decode(ty,"super::xbn_views::","super::xbn_types::")?;
@@ -130,8 +147,9 @@ impl Bindings {
                     Type::Bool => format!("abi::boolean({a})?"),
                     Type::Byte => format!("abi::byte({a})?"),
                     Type::Float => format!("f64::from_bits({a} as u64)"),
-                    Type::String if view_args => format!("abi::string({a})?"),
+                    Type::String if view_args || native_args => format!("abi::string({a})?"),
                     Type::String => format!("unsafe {{ abi::string({a})? }}"),
+                    Type::Bytes if native_args => format!("abi::bytes({a})?"),
                     Type::Bytes => format!("unsafe {{ abi::bytes({a})? }}"),
                     ty => return Err(format!("{name}: unsupported native argument type {ty}")),
                 });
@@ -146,6 +164,11 @@ impl Bindings {
                 Type::String => ("String", "unsafe { abi::return_string(value) }"),
                 Type::Bytes => ("Vec<u8>", "unsafe { abi::return_bytes(value) }"),
                 Type::Void => ("()", "{ let () = value; 0 }"),
+                ty if let Some(reference) = references.find(ty) => {
+                    record_ty = reference.result_type();
+                    copy_output = reference.publish();
+                    (&*record_ty, &*copy_output)
+                }
                 ty if copies.result(ty) => {
                     record_ty = copies.rust_type(ty, "super::xbn_types::")?;
                     let encode = copies.encode(ty, "&value")?;
@@ -181,12 +204,18 @@ impl Bindings {
             };
             let symbol = xb_abi::library::symbol(&self.module, "f", "", name, 0, f.params.len());
             let args = args.join(", ");
-            let invoke = if view_args {
-                format!(
-                    "unsafe {{ abi::with_views(VIEW_SERVICES, |ctx| super::{callback}({args})) }}"
-                )
+            let callback = format!("super::{callback}({args})");
+            let invoke = if native_args {
+                let inner = if view_args {
+                    format!("abi::with_views(VIEW_SERVICES, |ctx| {callback})")
+                } else {
+                    callback
+                };
+                format!("unsafe {{ abi::with_native_refs(|native_scope| {inner}) }}")
+            } else if view_args {
+                format!("unsafe {{ abi::with_views(VIEW_SERVICES, |ctx| {callback}) }}")
             } else {
-                format!("super::{callback}({args})")
+                callback
             };
             writeln!(wrappers, "#[unsafe(export_name = {symbol:?})]\nunsafe extern \"C\" fn wrapper_{index}(env: i64{signature}, out: *mut i64) -> i32 {{\n    let call = || -> Result<i64, ::xb_library_sdk::Error> {{ let value: {rust} = {invoke}?; Ok({output}) }};\n    unsafe {{ abi::invoke(env, out, call) }}\n}}").unwrap();
         }
@@ -251,6 +280,92 @@ mod tests {
         );
         assert!(wrappers.contains("let value: String"));
     }
+    #[test]
+    fn native_references_have_nominal_metadata_and_scoped_wrappers() {
+        let source = concat!(
+            "pub func make(value: int) -> Counter\nendfunc\n",
+            "pub func read(value: Counter, numbers: int[]) -> int\nendfunc\n",
+            "pub func ticket() -> Ticket\nendfunc\n",
+            "pub func take(value: Ticket)\nendfunc\n",
+        );
+        let b = Bindings::new("words")
+            .reference_type("Ticket")
+            .reference_type("Counter");
+        let (generated, metadata) = b.render(source).unwrap();
+        assert!(generated.contains("NativeOwned<super::r#Counter>"));
+        assert!(generated.contains("NativeOwned<super::r#Ticket>"));
+        assert!(generated.contains("native_scope.read_native::<super::r#Counter>"));
+        assert!(generated.contains("native_scope.read_native::<super::r#Ticket>"));
+        assert!(generated.contains("abi::with_native_refs(|native_scope| abi::with_views"));
+        assert!(generated.contains("static NATIVE_TOKEN_0:"));
+        assert!(generated.contains("static NATIVE_TOKEN_1:"));
+        let info: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        assert_eq!(info["native_ref_abi"], "opaque_v1");
+        assert_eq!(info["native_value_abi"], "read_only_v1");
+        assert_eq!(
+            info["native_refs"],
+            serde_json::json!(["Counter", "Ticket"])
+        );
+        let decoded = xb_library_api::decode("words", &metadata).unwrap();
+        assert_eq!(
+            decoded
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::NativeReference { .. }))
+                .count(),
+            2
+        );
+        let invalid = |edit: fn(&mut serde_json::Value)| {
+            let mut wrong = info.clone();
+            edit(&mut wrong);
+            assert!(xb_library_api::decode("words", &serde_json::to_vec(&wrong).unwrap()).is_err());
+        };
+        invalid(|v| {
+            v.as_object_mut().unwrap().remove("native_ref_abi");
+        });
+        invalid(|v| {
+            v.as_object_mut().unwrap().remove("native_refs");
+        });
+        invalid(|v| v["native_ref_abi"] = "opaque_v999".into());
+        invalid(|v| v["native_refs"] = serde_json::json!(["Counter", "Counter"]));
+        invalid(|v| v["native_refs"] = serde_json::json!(["Ticket", "Counter"]));
+        invalid(|v| v["functions"][0]["thread_safe"] = true.into());
+        invalid(|v| {
+            v["functions"][1]["params"][0]["type"] = serde_json::json!({"array":["Counter",1]})
+        });
+        invalid(|v| v["functions"][0]["result"] = serde_json::json!({"optional":"Counter"}));
+        assert!(Bindings::new("words").render(source).is_err());
+        assert!(
+            Bindings::new("words")
+                .reference_type("Counter")
+                .thread_safe("make")
+                .render("pub func make() -> Counter\nendfunc")
+                .is_err()
+        );
+        assert!(
+            b.render("pub struct Counter\nx:int\nendstruct\npub func make() -> Counter\nendfunc")
+                .is_err()
+        );
+        assert!(
+            Bindings::new("words")
+                .reference_type("crate")
+                .render("pub func make() -> crate\nendfunc")
+                .is_err()
+        );
+        assert!(
+            Bindings::new("words")
+                .reference_type("Counter")
+                .render("pub struct Data\nx:Counter\nendstruct\npub func make() -> Data\nendfunc")
+                .is_err()
+        );
+        let (_, legacy) = Bindings::new("words")
+            .render("pub func one() -> int\nendfunc")
+            .unwrap();
+        let legacy: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        assert!(legacy.get("native_ref_abi").is_none());
+        assert!(legacy.get("native_refs").is_none());
+    }
+
     fn data_api() -> &'static str {
         "pub struct Sample\nlabel: str\npoint: Point\nendstruct\npub struct Point\nx: float\nendstruct\npub func sample() -> Sample\nendfunc"
     }
