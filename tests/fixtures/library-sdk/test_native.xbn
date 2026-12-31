@@ -283,3 +283,33 @@ func test_complex_depth_limit()
     endtry
     test.assert_equal(words.node_total(words.Node(1, [], null)), 1)
 endfunc
+
+
+func test_xbn_owner_remains_mutable()
+    let numbers = [1]
+    let other_numbers = numbers
+    test.assert_equal(words.peek_first(numbers), 1)
+    other_numbers[0] = 7
+    append(other_numbers, 8)
+    test.assert_equal(len(numbers), 2)
+    test.assert_equal(words.peek_first(numbers), 7)
+
+    let values: int?[] = [1]
+    let dictionary: dict[str,int?[]] = {"k": values}
+    let other_dictionary = dictionary
+    test.assert_equal(words.peek_dict(dictionary, "k") ?? -1, 1)
+    let replacement: int?[] = [9]
+    other_dictionary["k"] = replacement
+    other_dictionary["new"] = values
+    test.assert_equal(len(dictionary), 2)
+    test.assert_equal(words.peek_dict(dictionary, "k") ?? -1, 9)
+
+    let data = b"ABC"
+    let other_data = data
+    test.assert_equal(words.peek_byte(data, 0), byte(65))
+    other_data[0] = byte(90)
+    test.assert_equal(decode(data), "ZBC")
+    test.assert_equal(words.peek_byte(data, 0), byte(90))
+    gc.collect()
+    test.assert_equal(words.peek_first(numbers), 7)
+endfunc

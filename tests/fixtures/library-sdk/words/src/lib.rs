@@ -233,3 +233,11 @@ mod negative {
         requires_send(value);
     }
 }
+
+// Even the doc-hidden wrapper helpers cannot safely leak raw owned words.
+#[cfg(feature = "read-only-negative")]
+fn cannot_return_raw_word(pending: xb_library_sdk::boundary::PendingRecord) {
+    let _ = xb_library_sdk::boundary::return_string("leak".to_owned());
+    let _ = xb_library_sdk::boundary::return_bytes(vec![1]);
+    let _ = pending.publish();
+}

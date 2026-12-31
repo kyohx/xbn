@@ -159,6 +159,13 @@ def main():
                 assert "lifetime may not live long enough" in rejected.stderr, rejected
                 assert ("cannot be sent between threads safely" in rejected.stderr
                         or "cannot be shared between threads safely" in rejected.stderr), rejected
+                # The doc-hidden SDK helpers which transfer raw owned words
+                # must not provide a safe Rust allocation leak path.
+                assert "E0133" in rejected.stderr, rejected
+                for name in ("return_string", "return_bytes", "publish"):
+                    assert any("call to unsafe function" in line and name in line
+                               for line in rejected.stderr.splitlines()), (name, rejected)
+
         shutil.rmtree(author)  # Consumer builds after the publisher source/metadata disappear.
         (app / "xbn.toml").write_text('[dependencies]\nwords = "lib/words.xbn.lib"\ncounts = "lib/counts.xbn.lib"\n')
         shutil.copy(FIXTURE / "main.xbn", app)

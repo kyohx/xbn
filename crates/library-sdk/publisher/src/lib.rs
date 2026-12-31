@@ -143,8 +143,8 @@ impl Bindings {
                 Type::Byte => ("u8", "i64::from(value)"),
                 Type::Bool => ("bool", "i64::from(value)"),
                 Type::Float => ("f64", "value.to_bits() as i64"),
-                Type::String => ("String", "abi::return_string(value)"),
-                Type::Bytes => ("Vec<u8>", "abi::return_bytes(value)"),
+                Type::String => ("String", "unsafe { abi::return_string(value) }"),
+                Type::Bytes => ("Vec<u8>", "unsafe { abi::return_bytes(value) }"),
                 Type::Void => ("()", "{ let () = value; 0 }"),
                 ty if copies.result(ty) => {
                     record_ty = copies.rust_type(ty, "super::xbn_types::")?;
@@ -166,7 +166,7 @@ impl Bindings {
                         ""
                     };
                     copy_output = format!(
-                        "{{ let pending = unsafe {{ abi::copy_result({schema}, xbn_sdk_v1_new_copy, xbn_sdk_v1_drop_record, |e| {encode})? }}; {drop_value} pending.publish() }}"
+                        "{{ let pending = unsafe {{ abi::copy_result({schema}, xbn_sdk_v1_new_copy, xbn_sdk_v1_drop_record, |e| {encode})? }}; {drop_value} unsafe {{ pending.publish() }} }}"
                     );
                     (&*record_ty, &*copy_output)
                 }
@@ -174,7 +174,7 @@ impl Bindings {
                     record_ty = format!("super::xbn_types::{}", records::rust_name(record));
                     (
                         &*record_ty,
-                        "{ let pending = { let mut fields = ::std::vec::Vec::new(); value.__xbn_fields(&mut fields); unsafe { abi::return_record(&fields, xbn_sdk_v1_new_record, xbn_sdk_v1_drop_record)? } }; ::std::mem::drop(value); pending.publish() }",
+                        "{ let pending = { let mut fields = ::std::vec::Vec::new(); value.__xbn_fields(&mut fields); unsafe { abi::return_record(&fields, xbn_sdk_v1_new_record, xbn_sdk_v1_drop_record)? } }; ::std::mem::drop(value); unsafe { pending.publish() } }",
                     )
                 }
                 ty => return Err(format!("{name}: unsupported native return type {ty}")),
