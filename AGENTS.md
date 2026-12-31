@@ -15,6 +15,8 @@ CLI の処理は [`crates/xbn/src/main.rs`](crates/xbn/src/main.rs) からたど
 | [`crates/runtime`](crates/runtime) | 実行ファイルにリンクするランタイムを実装する |
 | [`crates/abi`](crates/abi) | コンパイラとランタイムが共有する定義を持つ |
 
+HIR の型は [hir.rs](crates/semantic/src/hir.rs)、文の意味解析は [analyze.rs](crates/semantic/src/analyze.rs) を確認してください。MIR の型は [mir.rs](crates/middle/src/mir.rs)、文の変換は [lower.rs](crates/middle/src/lower.rs)、制御フローの走査は [control_flow.rs](crates/middle/src/control_flow.rs) を確認してください。
+
 構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/collections/standard)を照合してください。
 
 ## 仕様の参照先
