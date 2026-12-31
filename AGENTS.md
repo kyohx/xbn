@@ -17,6 +17,8 @@ CLI の処理は [`crates/xbn/src/main.rs`](crates/xbn/src/main.rs) からたど
 
 HIR の型は [hir.rs](crates/semantic/src/hir.rs)、文の意味解析は [analyze.rs](crates/semantic/src/analyze.rs) を確認してください。MIR の型は [mir.rs](crates/middle/src/mir.rs)、文の変換は [lower.rs](crates/middle/src/lower.rs)、制御フローの走査は [control_flow.rs](crates/middle/src/control_flow.rs) を確認してください。
 
+意味解析の入口は [semantic/src/project.rs](crates/semantic/src/project.rs) です。宣言の登録は [declarations.rs](crates/semantic/src/project/declarations.rs)、登録した名前・型・メソッドの検索は [resolve.rs](crates/semantic/src/project/resolve.rs) を確認してください。関数本体と既定引数の解析は [functions.rs](crates/semantic/src/project/functions.rs)、ジェネリック関数の具体化と生成待ち関数の処理は [specialization.rs](crates/semantic/src/project/specialization.rs) が担当します。
+
 構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/collections/standard)を照合してください。
 
 ## 仕様の参照先
