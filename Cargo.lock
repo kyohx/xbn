@@ -1575,11 +1575,11 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xb-abi"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "xb-backend"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "xb-library-api"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ring",
  "serde",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "xb-library-package"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "object",
  "semver",
@@ -1617,14 +1617,14 @@ dependencies = [
 
 [[package]]
 name = "xb-library-sdk"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "xb-abi",
 ]
 
 [[package]]
 name = "xb-library-sdk-publisher"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "same-file",
  "serde_json",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "xb-middle"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "xb-semantic",
  "xb-syntax",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "xb-runtime"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64",
  "chrono",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "xb-semantic"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "xb-abi",
  "xb-syntax",
@@ -1668,14 +1668,14 @@ dependencies = [
 
 [[package]]
 name = "xb-syntax"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "xb-abi",
 ]
 
 [[package]]
 name = "xbn"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ar_archive_writer",
  "find-msvc-tools",
