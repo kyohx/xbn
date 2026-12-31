@@ -69,7 +69,8 @@ class SmokeRunnerTest(unittest.TestCase):
             self.assertEqual(propagated, [("immediate", 0), ("immediate", 12), ("immediate", 255)])
 
     def test_failed_exit_fixture_build_prevents_all_cases_from_running(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ),              patch.object(SMOKE, "run", side_effect=[b"", b"", b"", AssertionError("build failed")]) as checked:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ), \
+             patch.object(SMOKE, "run", side_effect=[b"", b"", b"", AssertionError("build failed")]) as checked:
             os.environ.pop("XBN_RUNTIME", None)
             with self.assertRaisesRegex(AssertionError, "build failed"):
                 SMOKE.system_exit("xbn", Path(directory), build_once=True)
