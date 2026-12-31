@@ -31,12 +31,14 @@ impl Error {
 #[doc(hidden)]
 pub mod boundary {
     mod native;
+    mod stream;
     mod value_copy;
     mod views;
     use super::Error;
     pub use native::{
         NativeOwned, NativeRef, NativeReturn, NativeScope, return_native, return_native_result, with_native_refs,
     };
+    pub use stream::{NativeStream, poll_stream, return_stream};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     pub use value_copy::{Array, Decoder, Encoder, copy_argument, copy_result};
     pub use views::{
@@ -189,3 +191,6 @@ pub use boundary::{ArrayRef, BytesRef, DictRef, MatrixRef, ViewValue};
 
 /// Typed, thread-confined Rust-owned results and call-scoped shared references.
 pub use boundary::{NativeOwned, NativeRef, NativeReturn};
+
+/// A lazy, thread-confined Rust iterator transferred to an XBN stream.
+pub use boundary::NativeStream;

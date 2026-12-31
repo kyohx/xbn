@@ -58,7 +58,8 @@ def check_metadata_mismatch(compiler, package, original, consume):
     package.rename(original)
     for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI",
                    "removed copy ABI", "native result", "unknown native ABI", "missing native ABI",
-                   "method result", "method contract", "unknown method ABI", "missing method ABI"):
+                   "method result", "method contract", "unknown method ABI", "missing method ABI",
+                   "stream result", "unknown stream ABI", "missing stream ABI"):
         with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
             for member in src.namelist():
                 data = src.read(member)
@@ -96,18 +97,25 @@ def check_metadata_mismatch(compiler, package, original, consume):
                         owner["implements"] = [c for c in owner["implements"] if c["name"] != "Closeable"]
                     elif change == "unknown method ABI":
                         api["native_method_abi"] = "methods_v999"
-                    else:
+                    elif change == "missing method ABI":
                         del api["native_method_abi"]
+                    elif change == "stream result":
+                        fn = next(f for f in api["functions"] if f["name"] == "stream_ints")
+                        fn["result"] = {"stream": "float"}
+                    elif change == "unknown stream ABI":
+                        api["native_stream_abi"] = "pull_v999"
+                    else:
+                        del api["native_stream_abi"]
                     data = json.dumps(api).encode()
                 dest.writestr(member, data)
         rejected = subprocess.run([compiler, "check", "main.xbn"], text=True,
                                   capture_output=True, **consume)
         assert rejected.returncode and rejected.stderr, (change, rejected)
-        if change in ("scalar result", "nested field", "complex result", "native result", "method result", "method contract"):
+        if change in ("scalar result", "nested field", "complex result", "native result", "method result", "method contract", "stream result"):
             assert "signature" in rejected.stderr.lower(), (change, rejected)
         else:
             assert any(word in rejected.stderr.lower() for word in
-                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "opaque_v999", "methods_v999", "unknown variant")), (change, rejected)
+                       ("signature", "abi", "native", "read_only_v999", "copy_v1", "opaque_v999", "methods_v999", "pull_v999", "unknown variant")), (change, rejected)
     original.replace(package)
 
 
@@ -128,6 +136,10 @@ def check_native_rejections(compiler, app, consume):
         "native-field": ("import words", "print(words.new_counter(1).resource)"),
         "closeable-nominal": ("import words", "is_closed(words.new_ticket(1))"),
         "context-nominal": ("import words", "with value = words.new_close_only()\n    print(0)\nendwith"),
+        "stream-type": ("import words", "let value: stream[float] = words.stream_ints(0, 1, 0)"),
+        "stream-argument": ("import words", "words.echo_ints(words.stream_ints(0, 1, 0))"),
+        "stream-close": ("import words", "words.stream_ints(0, 1, 0).close()"),
+        "stream-context": ("import words", "with value = words.stream_ints(0, 1, 0)\n    print(0)\nendwith"),
         "json-encode": ("import words\nimport json", "json.encode(words.new_counter(1))"),
         "json-decode": ("import words\nimport json", 'json.decode[words.Counter]("{}")'),
     }
@@ -193,12 +205,20 @@ def main():
                 assert api.get("native_ref_abi") == "opaque_v1", api
                 assert set(api.get("native_refs", ())) == {"Counter", "Ticket", "CloseOnly", "AliasCounter"}, api
                 assert api.get("native_method_abi") == "methods_v1", api
+                assert api.get("native_stream_abi") == "pull_v1", api
+                functions = api["functions"] + [
+                    method for owner in api["native_methods"] for method in owner["methods"]]
+                stream_functions = [fn for fn in functions
+                                    if isinstance(fn["result"], dict) and "stream" in fn["result"]]
+                assert stream_functions and all(not fn.get("thread_safe", False)
+                                                for fn in stream_functions), api
                 assert {owner["name"] for owner in api.get("native_methods", ())} == {
                     "Counter", "Ticket", "CloseOnly", "AliasCounter"}, api
             else:
                 assert "native_return_abi" not in api, api
                 assert "native_value_abi" not in api, api
                 assert "native_method_abi" not in api and "native_methods" not in api, api
+                assert "native_stream_abi" not in api, api
                 if module == "foreign":
                     assert api.get("native_ref_abi") == "opaque_v1", api
                     assert api.get("native_refs") == ["Counter"], api
@@ -231,7 +251,9 @@ def main():
                 # thread confinement, even for a Rust payload of just i64s.
                 for name in ("cannot_keep_native", "requires_native_send", "requires_native_sync",
                              "requires_owned_send", "cannot_borrow_from_callback",
-                             "cannot_keep_return", "requires_return_send", "requires_return_sync"):
+                             "cannot_keep_return", "requires_return_send", "requires_return_sync",
+                             "requires_stream_send", "requires_stream_sync",
+                             "cannot_capture_view", "cannot_capture_native"):
                     assert name in rejected.stderr, (name, rejected)
                 assert "cannot move out of `value` because it is borrowed" in rejected.stderr, rejected
                 # The doc-hidden SDK helpers which transfer raw owned words
@@ -290,11 +312,17 @@ func main()
             throw Error("lost native owner")
         endif
         let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
-        if mode == "error" then
-            throw ValueError("body failed")
-        elseif mode == "exit" then
-            system.exit(7)
-        endif
+        for value in words.stream_ints(1234, 3, 0)
+            if value != 1234 then
+                throw Error("unexpected stream position")
+            endif
+            if mode == "error" then
+                throw ValueError("body failed")
+            elseif mode == "exit" then
+                system.exit(7)
+            endif
+            break
+        next
     endwith
 endfunc
 """)
@@ -320,6 +348,12 @@ endfunc
             assert drops == ([] if actions.startswith("words.init=error") else ["drop:counter:123"]), result
             exits = [line for line in result.stderr.splitlines() if line.startswith("exit:counter:")]
             assert exits == ([] if ".init=" in actions else ["exit:counter:123"]), result
+            # The native iterator dies at the inner for exit, before the
+            # original context manager runs its own exit.
+            cleanup = [line for line in result.stderr.splitlines()
+                       if line.startswith(("drop:stream:", "exit:counter:"))]
+            assert cleanup == ([] if ".init=" in actions else
+                               ["drop:stream:1234", "exit:counter:123"]), result
             assert "生存オブジェクト" not in result.stderr, result
         # Source-backed and independently built Rust modules share one XBN runtime.
         source = app / "numbers.xbn"
@@ -335,15 +369,20 @@ endfunc
                          '    let copied = words.echo_ints([11, 13])\n'
                          '    print(numbers.twice(copied[1]))\n'
                          '    let counter = words.new_counter(10)\n'
-                         '    print(numbers.twice(counter.add(amount=2).value()), foreign.counter_get(foreign.new_counter(8)))\nendfunc\n')
-        mixed_output = "[ok] 20\n12\n26\n24 8\n"
+                         '    print(numbers.twice(counter.add(amount=2).value()), foreign.counter_get(foreign.new_counter(8)))\n'
+                         '    let total = 0\n'
+                         '    for value in counter.numbers(count=2)\n'
+                         '        total += numbers.twice(value)\n'
+                         '    next\n'
+                         '    print(total)\nendfunc\n')
+        mixed_output = "[ok] 20\n12\n26\n24 8\n50\n"
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
         run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)
         shutil.rmtree(libs)
         assert run(mixed_exe, capture_output=True, **consume).stdout == mixed_output
         assert run(exe, capture_output=True, **consume).stdout == expected
-    print("SDK: native libraries, metadata, shared references, exceptions and standalone execution passed")
+    print("SDK: native libraries, metadata, shared references, streams, exceptions and standalone execution passed")
 
 
 if __name__ == "__main__":

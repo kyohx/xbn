@@ -85,6 +85,45 @@ impl Types<'_> {
     }
 }
 
+// A native stream can only appear as the directly returned value. Ordinary
+// XBN declarations keep their existing type grammar.
+fn contains_stream(t: &Ty) -> bool {
+    match t {
+        Ty::Stream(_) => true,
+        Ty::Array(t, _) | Ty::Optional(t) | Ty::Set(t) => contains_stream(t),
+        Ty::Dict(k, v) => contains_stream(k) || contains_stream(v),
+        Ty::Function(params, result) => {
+            params.iter().any(contains_stream) || result.as_deref().is_some_and(contains_stream)
+        }
+        Ty::Name(_) => false,
+    }
+}
+
+fn basic(n: &str) -> bool {
+    matches!(n, "int" | "float" | "bool" | "byte" | "str" | "bytes")
+}
+fn copy_type(
+    t: &Ty,
+    names: &HashMap<&str, &super::wire::Record>,
+    records: bool,
+    depth: usize,
+) -> bool {
+    if depth >= xb_abi::library::copy::MAX_DEPTH {
+        return false;
+    }
+    let child = |t| copy_type(t, names, records, depth + 1);
+    match t {
+        Ty::Name(n) => basic(n) || records && names.contains_key(n.as_str()),
+        Ty::Array(e, rank) => (1..=xb_abi::library::copy::MAX_DEPTH).contains(rank) && child(e),
+        Ty::Dict(k, v) => {
+            matches!(&**k, Ty::Name(n) if matches!(n.as_str(),"int"|"bool"|"byte"|"str"))
+                && child(v)
+        }
+        Ty::Optional(e) => !matches!(&**e, Ty::Optional(_)) && child(e),
+        _ => false,
+    }
+}
+
 impl Api {
     /// The native boundary includes the ordinary exports and the methods of
     /// opaque references. Method names are scoped by their declaring type.
@@ -254,6 +293,77 @@ impl Api {
             .any(|(_, f)| matches!(&f.result, Some(Ty::Name(n)) if names.contains(n)))
     }
 
+    pub fn has_stream_return(&self) -> bool {
+        self.sdk_functions()
+            .any(|(_, f)| matches!(&f.result, Some(Ty::Stream(_))))
+    }
+
+    fn stream_result(&self, ty: &Ty) -> bool {
+        self.native_stream_abi.is_some() && matches!(ty, Ty::Stream(_))
+    }
+
+    // Ordinary XBN libraries already support stream signatures. A native
+    // publisher opts into the pull service explicitly, and the signature
+    // marker binds that requirement to the native archive.
+    pub(super) fn validate_native_streams(&self, publisher: bool) -> Result<(), String> {
+        let native = publisher
+            || self.native_return_abi.is_some()
+            || self.native_value_abi.is_some()
+            || self.native_ref_abi.is_some()
+            || self.native_method_abi.is_some()
+            || self.native_stream_abi.is_some();
+        if !native {
+            return Ok(());
+        }
+        if self.has_stream_return() != self.native_stream_abi.is_some() {
+            return Err("pull_v1 requires matching native stream return declarations".into());
+        }
+        if self.native_stream_abi.is_some()
+            && self.has_copy_declaration() != self.native_value_abi.is_some()
+        {
+            return Err("pull_v1 requires the matching native value ABI declaration".into());
+        }
+        for record in &self.structs {
+            for field in &record.fields {
+                if contains_stream(&field.ty) {
+                    return Err(format!(
+                        "{}.{}: native streams cannot occur in SDK data structures",
+                        record.name, field.name
+                    ));
+                }
+            }
+        }
+        let no_records = HashMap::new();
+        for (_, f) in self.sdk_functions() {
+            if f.params.iter().any(|p| contains_stream(&p.ty)) {
+                return Err(format!(
+                    "{}: native streams cannot be SDK arguments",
+                    f.name
+                ));
+            }
+            if let Some(Ty::Stream(element)) = &f.result {
+                if f.thread_safe {
+                    return Err(format!(
+                        "{}: native stream functions cannot be thread_safe",
+                        f.name
+                    ));
+                }
+                if !copy_type(element, &no_records, false, 0) {
+                    return Err(format!(
+                        "{}: native stream elements must be owned basic values, arrays, dictionaries or optional values (no structs or native references)",
+                        f.name
+                    ));
+                }
+            } else if f.result.as_ref().is_some_and(contains_stream) {
+                return Err(format!(
+                    "{}: native streams must be direct SDK returns",
+                    f.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn has_copy_declaration(&self) -> bool {
         let names: HashSet<_> = self.structs.iter().map(|s| s.name.as_str()).collect();
         let compound = |t: &Ty| matches!(t, Ty::Array(..) | Ty::Dict(..) | Ty::Optional(_));
@@ -263,7 +373,9 @@ impl Api {
             || self.sdk_functions().any(|(_, f)| {
                 f.params.iter().any(|p| {
                     compound(&p.ty) || matches!(&p.ty, Ty::Name(n) if names.contains(n.as_str()))
-                }) || f.result.as_ref().is_some_and(compound)
+                }) || f.result.as_ref().is_some_and(|t| {
+                    compound(t) || matches!(t, Ty::Stream(element) if compound(element))
+                })
             })
     }
 
@@ -283,32 +395,6 @@ impl Api {
             );
         }
         let records: HashMap<_, _> = self.structs.iter().map(|s| (s.name.as_str(), s)).collect();
-        fn basic(n: &str) -> bool {
-            matches!(n, "int" | "float" | "bool" | "byte" | "str" | "bytes")
-        }
-        fn copy_type(
-            t: &Ty,
-            names: &HashMap<&str, &super::wire::Record>,
-            records: bool,
-            depth: usize,
-        ) -> bool {
-            if depth >= xb_abi::library::copy::MAX_DEPTH {
-                return false;
-            }
-            let child = |t| copy_type(t, names, records, depth + 1);
-            match t {
-                Ty::Name(n) => basic(n) || records && names.contains_key(n.as_str()),
-                Ty::Array(e, rank) => {
-                    (1..=xb_abi::library::copy::MAX_DEPTH).contains(rank) && child(e)
-                }
-                Ty::Dict(k, v) => {
-                    matches!(&**k, Ty::Name(n) if matches!(n.as_str(),"int"|"bool"|"byte"|"str"))
-                        && child(v)
-                }
-                Ty::Optional(e) => !matches!(&**e, Ty::Optional(_)) && child(e),
-                _ => false,
-            }
-        }
         // A legacy record result has the old ABI even in a read_only_v1 library.
         // Its transitive field graph must consist of plain records only.
         fn plain_record(
@@ -373,7 +459,10 @@ impl Api {
                             f.name
                         ));
                     }
-                } else if !self.is_native_ref(t) && !copy_type(t, &records, false, 0) {
+                } else if !self.is_native_ref(t)
+                    && !self.stream_result(t)
+                    && !copy_type(t, &records, false, 0)
+                {
                     return Err(format!(
                         "{}: unsupported native copy return type (structs inside compound returns are not supported)",
                         f.name
@@ -390,7 +479,10 @@ impl Api {
         if self.native_value_abi.is_some() {
             return self.validate_native_copy();
         }
-        if self.native_return_abi.is_none() && self.native_ref_abi.is_none() {
+        if self.native_return_abi.is_none()
+            && self.native_ref_abi.is_none()
+            && self.native_stream_abi.is_none()
+        {
             return Ok(());
         }
         if self.has_record_return() != self.native_return_abi.is_some()
@@ -435,9 +527,9 @@ impl Api {
                         || p.has_default
                         || (!self.is_native_ref(&p.ty) && !supported(&p.ty, false))
                 })
-                || f.result
-                    .as_ref()
-                    .is_some_and(|r| !self.is_native_ref(r) && !supported(r, true))
+                || f.result.as_ref().is_some_and(|r| {
+                    !self.is_native_ref(r) && !self.stream_result(r) && !supported(r, true)
+                })
             {
                 return Err(format!(
                     "{}: invalid native function (overload, property, argument or return type)",
@@ -450,6 +542,7 @@ impl Api {
     pub fn normalize(&mut self) -> Result<(), String> {
         self.validate_native_refs()?;
         self.validate_native_methods()?;
+        self.validate_native_streams(false)?;
         self.validate_native_records()?;
         // Preserve the original definitions while replacing references. Work
         // is bounded across the whole file, not independently per alias.

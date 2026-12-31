@@ -135,6 +135,7 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word], pending: *mut 
         }
         Operation::IsClosed => Ok(Word::from(match &*receiver.borrow() {
             Object::Stream(stream) => stream.is_closed(),
+            Object::NativeStream(stream) => stream.is_closed(),
             Object::File(file) => file.is_none(),
             Object::FileLines(lines) => lines.is_closed(),
             Object::TcpStream(socket) => socket.is_none(),

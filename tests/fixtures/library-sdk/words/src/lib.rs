@@ -2,6 +2,7 @@
 mod hooks;
 use xb_library_sdk::{
     Array, ArrayRef, BytesRef, DictRef, Error, MatrixRef, NativeOwned, NativeRef, NativeReturn,
+    NativeStream,
 };
 include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
 
@@ -341,6 +342,12 @@ impl Counter {
         sample(this.borrow()?.current()?)
     }
 
+    fn numbers(this: NativeRef<'_, Self>, count: i64) -> Result<NativeStream<i64>, Error> {
+        // The iterator owns only a Rust integer. It cannot keep this borrow.
+        let start = this.borrow()?.current()?;
+        stream_ints(start, count, 0)
+    }
+
     fn close(this: NativeRef<'_, Self>) -> Result<(), Error> {
         let retired = this.borrow_mut()?.resource.take();
         drop(retired);
@@ -581,5 +588,224 @@ mod negative_native {
 
     fn cannot_borrow_from_callback(value: &i64) {
         let _owned = NativeOwned::new(value);
+    }
+}
+
+static STREAM_CREATED: AtomicI64 = AtomicI64::new(0);
+static STREAM_PULLS: AtomicI64 = AtomicI64::new(0);
+static STREAM_DROPS: AtomicI64 = AtomicI64::new(0);
+
+struct Tracked<I> {
+    inner: I,
+    id: i64,
+    panic_on_drop: bool,
+}
+
+impl<I: Iterator> Iterator for Tracked<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        STREAM_PULLS.fetch_add(1, Ordering::Relaxed);
+        self.inner.next()
+    }
+}
+
+impl<I> Drop for Tracked<I> {
+    fn drop(&mut self) {
+        STREAM_DROPS.fetch_add(1, Ordering::Relaxed);
+        if std::env::var_os("XBN_TEST_SDK_DROPS").is_some() {
+            eprintln!("drop:stream:{}", self.id);
+        }
+        if self.panic_on_drop {
+            panic!("intentional native iterator destructor panic");
+        }
+    }
+}
+
+fn tracked<T: 'static>(
+    inner: impl Iterator<Item = Result<T, Error>> + 'static,
+    id: i64,
+    panic_on_drop: bool,
+) -> NativeStream<T> {
+    STREAM_CREATED.fetch_add(1, Ordering::Relaxed);
+    NativeStream::new(Tracked {
+        inner,
+        id,
+        panic_on_drop,
+    })
+}
+
+fn stream_created() -> Result<i64, Error> {
+    Ok(STREAM_CREATED.load(Ordering::Relaxed))
+}
+
+fn stream_pulls() -> Result<i64, Error> {
+    Ok(STREAM_PULLS.load(Ordering::Relaxed))
+}
+
+fn stream_drops() -> Result<i64, Error> {
+    Ok(STREAM_DROPS.load(Ordering::Relaxed))
+}
+
+fn stream_ints(start: i64, count: i64, mode: i64) -> Result<NativeStream<i64>, Error> {
+    if count < 0 {
+        return Err(Error::value("negative count"));
+    }
+    let source = (0..count).map(move |index| {
+        if index == 1 {
+            match mode {
+                1 => return Err(Error::value("intentional native iterator error")),
+                2 | 4 => panic!("intentional native iterator panic"),
+                _ => {}
+            }
+        }
+        start
+            .checked_add(index)
+            .ok_or_else(|| Error::value("stream integer overflow"))
+    });
+    Ok(tracked(source, start, mode == 3 || mode == 4))
+}
+
+fn fail_stream(mode: i64) -> Result<NativeStream<i64>, Error> {
+    let _pending = tracked(std::iter::once(Ok(1i64)), -1, mode == 2);
+    if mode != 0 {
+        panic!("intentional stream factory panic");
+    }
+    Err(Error::value("intentional stream factory failure"))
+}
+
+fn stream_optional() -> Result<NativeStream<Option<i64>>, Error> {
+    Ok(tracked(
+        [None, Some(0), Some(7), None].into_iter().map(Ok),
+        201,
+        false,
+    ))
+}
+
+fn stream_text() -> Result<NativeStream<String>, Error> {
+    Ok(tracked(
+        ["", "雪\0😀"].into_iter().map(|s| Ok(s.to_owned())),
+        202,
+        false,
+    ))
+}
+
+fn stream_bytes() -> Result<NativeStream<Vec<u8>>, Error> {
+    Ok(tracked(
+        [b"".as_slice(), b"\0\xff"]
+            .into_iter()
+            .map(|v| Ok(v.to_vec())),
+        203,
+        false,
+    ))
+}
+
+fn stream_flags() -> Result<NativeStream<bool>, Error> {
+    Ok(tracked([false, true].into_iter().map(Ok), 204, false))
+}
+
+fn stream_octets() -> Result<NativeStream<u8>, Error> {
+    Ok(tracked([0, 255].into_iter().map(Ok), 205, false))
+}
+
+fn stream_float() -> Result<NativeStream<f64>, Error> {
+    Ok(tracked([1.5, f64::NAN].into_iter().map(Ok), 206, false))
+}
+
+fn stream_arrays() -> Result<NativeStream<Vec<i64>>, Error> {
+    let source = (0..3).map(|i| Ok(if i == 0 { Vec::new() } else { vec![i, i + 1] }));
+    Ok(tracked(source, 207, false))
+}
+
+fn stream_dicts(bad: bool) -> Result<NativeStream<Vec<(String, Vec<Option<i64>>)>>, Error> {
+    let source = (0..2).map(move |i| {
+        let mut value = vec![
+            ("row".to_owned(), vec![Some(i), None]),
+            ("雪".to_owned(), vec![]),
+        ];
+        if bad && i == 1 {
+            value.push(value[0].clone());
+        }
+        Ok(value)
+    });
+    Ok(tracked(source, 208, false))
+}
+
+fn stream_matrices(bad: bool) -> Result<NativeStream<Array<i64, 2>>, Error> {
+    let source = (0..2).map(move |i| {
+        let mut value = Array {
+            shape: [2, 2],
+            elements: vec![i, i + 1, i + 2, i + 3],
+        };
+        if bad && i == 1 {
+            value.elements.push(99);
+        }
+        Ok(value)
+    });
+    Ok(tracked(source, 209, false))
+}
+
+// Empty/zero owned values remain distinct from an optional null and EOF.
+fn optional_value<T: 'static>(value: T) -> Result<NativeStream<Option<T>>, Error> {
+    Ok(NativeStream::new(
+        [None, Some(value), None].into_iter().map(Ok),
+    ))
+}
+
+fn stream_optional_flags() -> Result<NativeStream<Option<bool>>, Error> {
+    optional_value(false)
+}
+
+fn stream_optional_octets() -> Result<NativeStream<Option<u8>>, Error> {
+    optional_value(255)
+}
+
+fn stream_optional_floats() -> Result<NativeStream<Option<f64>>, Error> {
+    optional_value(1.5)
+}
+
+fn stream_optional_texts() -> Result<NativeStream<Option<String>>, Error> {
+    optional_value(String::new())
+}
+
+fn stream_optional_buffers() -> Result<NativeStream<Option<Vec<u8>>>, Error> {
+    optional_value(vec![])
+}
+
+fn stream_optional_arrays() -> Result<NativeStream<Option<Vec<i64>>>, Error> {
+    optional_value(vec![7, 9])
+}
+
+fn stream_optional_matrices() -> Result<NativeStream<Option<Array<i64, 2>>>, Error> {
+    optional_value(Array {
+        shape: [1, 2],
+        elements: vec![7, 9],
+    })
+}
+
+fn stream_optional_dicts() -> Result<NativeStream<Option<Vec<(String, i64)>>>, Error> {
+    optional_value(vec![("key".into(), 7)])
+}
+
+#[cfg(feature = "read-only-negative")]
+mod negative_stream {
+    use super::*;
+
+    fn cannot_send_stream(value: NativeStream<i64>) {
+        fn requires_stream_send<T: Send>(_: T) {}
+        requires_stream_send(value);
+    }
+
+    fn cannot_share_stream(value: NativeStream<i64>) {
+        fn requires_stream_sync<T: Sync>(_: T) {}
+        requires_stream_sync(value);
+    }
+
+    fn cannot_capture_view(value: ArrayRef<'_, i64>) -> NativeStream<i64> {
+        NativeStream::new(std::iter::once_with(move || value.get(0)))
+    }
+
+    fn cannot_capture_native(value: NativeRef<'_, Counter>) -> NativeStream<i64> {
+        NativeStream::new(std::iter::once_with(move || value.borrow()?.current()))
     }
 }

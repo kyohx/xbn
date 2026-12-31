@@ -70,8 +70,14 @@ fn encode_api(
     if native && api.has_record_return() {
         api.native_return_abi = Some(wire::NativeReturnAbi::RecordV1);
     }
+    if native && api.has_stream_return() {
+        api.native_stream_abi = Some(wire::NativeStreamAbi::PullV1);
+    }
     if native && api.has_copy_declaration() {
         api.native_value_abi = Some(wire::NativeValueAbi::ReadOnlyV1);
+    }
+    if native {
+        api.validate_native_streams(true)?;
     }
     api.normalize()?;
     // Existing metadata and archives stay readable, but all newly generated
@@ -106,7 +112,11 @@ fn encode_api(
     }
     // The wire decoder's JSON recursion bound also applies to the published
     // signature. Reject at generation, not the eventual consumer's linker.
-    if native && (api.native_value_abi.is_some() || api.native_ref_abi.is_some()) {
+    if native
+        && (api.native_value_abi.is_some()
+            || api.native_ref_abi.is_some()
+            || api.native_stream_abi.is_some())
+    {
         read(&bytes)?;
     }
     Ok(bytes)
@@ -119,7 +129,10 @@ fn read(json: &[u8]) -> Result<Api, String> {
     let mut api: Api =
         serde_json::from_slice(json).map_err(|e| format!("invalid api.json: {e}"))?;
     api.normalize()?;
-    if api.native_value_abi.is_some() || api.native_ref_abi.is_some() {
+    if api.native_value_abi.is_some()
+        || api.native_ref_abi.is_some()
+        || api.native_stream_abi.is_some()
+    {
         api.validate_native_fixed_layout()?;
     }
     Ok(api)

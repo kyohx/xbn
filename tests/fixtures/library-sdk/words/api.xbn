@@ -141,6 +141,9 @@ pub struct Counter implements Closeable, ContextManager[Counter]
     func snapshot() -> Sample
     endfunc
 
+    func numbers(count: int) -> stream[int]
+    endfunc
+
     func close()
     endfunc
 
@@ -200,4 +203,70 @@ pub func new_alias_counter(initial: int) -> AliasCounter
 endfunc
 
 pub func resource_drops() -> int
+endfunc
+
+pub func stream_ints(start: int, count: int, mode: int) -> stream[int]
+endfunc
+
+pub func stream_created() -> int
+endfunc
+
+pub func stream_pulls() -> int
+endfunc
+
+pub func stream_drops() -> int
+endfunc
+
+pub func fail_stream(mode: int) -> stream[int]
+endfunc
+
+pub func stream_optional() -> stream[int?]
+endfunc
+
+pub func stream_text() -> stream[str]
+endfunc
+
+pub func stream_bytes() -> stream[bytes]
+endfunc
+
+pub func stream_flags() -> stream[bool]
+endfunc
+
+pub func stream_octets() -> stream[byte]
+endfunc
+
+pub func stream_float() -> stream[float]
+endfunc
+
+pub func stream_arrays() -> stream[int[]]
+endfunc
+
+pub func stream_dicts(bad: bool) -> stream[dict[str, int?[]]]
+endfunc
+
+pub func stream_matrices(bad: bool) -> stream[int[,]]
+endfunc
+
+pub func stream_optional_flags() -> stream[bool?]
+endfunc
+
+pub func stream_optional_octets() -> stream[byte?]
+endfunc
+
+pub func stream_optional_floats() -> stream[float?]
+endfunc
+
+pub func stream_optional_texts() -> stream[str?]
+endfunc
+
+pub func stream_optional_buffers() -> stream[bytes?]
+endfunc
+
+pub func stream_optional_arrays() -> stream[int[]?]
+endfunc
+
+pub func stream_optional_matrices() -> stream[int[,]?]
+endfunc
+
+pub func stream_optional_dicts() -> stream[dict[str,int]?]
 endfunc

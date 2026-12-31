@@ -28,6 +28,12 @@ pub(super) enum NativeMethodAbi {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NativeStreamAbi {
+    PullV1,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Api {
     pub module: String,
@@ -45,6 +51,8 @@ pub(super) struct Api {
     pub native_method_abi: Option<NativeMethodAbi>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_methods: Vec<NativeMethods>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_stream_abi: Option<NativeStreamAbi>,
     pub init: String,
     pub cleanup: String,
     #[serde(default)]
