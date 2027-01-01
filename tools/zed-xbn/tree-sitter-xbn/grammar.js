@@ -20,13 +20,27 @@ module.exports = grammar({
 
     function_header: $ => prec(1, seq('func', alias($.identifier, $.function_name))),
     type_header: $ => prec(1, seq(choice('struct', 'enum', 'alias'), alias($.identifier, $.type_name))),
-    import_header: $ => prec(1, seq(
+    import_header: $ => prec.right(1, seq(
       'import', token.immediate(/[ \t]+/),
+      choice(
+        $.import_group,
+        seq($.import_module, repeat(seq(',', $.import_module))),
+      ),
+    )),
+    import_group: $ => seq('(', $.import_module,
+      repeat(seq(',', $.import_module)), optional(','), ')'),
+    import_module: $ => prec.right(seq(
       choice(
         alias($.identifier, $.module_name),
         seq('.', alias(token.immediate(/[A-Za-z_][A-Za-z0-9_]*/), $.module_name)),
       ),
+      optional($.import_members),
     )),
+    import_members: $ => seq('[', choice(
+      '*',
+      seq(alias($.identifier, $.import_name),
+        repeat(seq(',', alias($.identifier, $.import_name))), optional(',')),
+    ), ']'),
     constant_header: $ => prec(1, seq('const', alias($.identifier, $.constant_name))),
 
     keyword: _ => choice(
