@@ -76,7 +76,11 @@ fn emit_for_target(
         .parse()
         .map_err(|error| format!("ターゲット {target} を解釈できません: {error}"))?;
     let isa = isa::lookup(triple)?.finish(settings::Flags::new(flags))?;
-    let mut module = ObjectModule::new(ObjectBuilder::new(isa, "xbn", default_libcall_names())?);
+    let mut object_builder = ObjectBuilder::new(isa, "xbn", default_libcall_names())?;
+    // Let the final linker discard unused functions without keeping the whole module's text.
+    // Mach-O already uses symbol-based subsections, so its layout is unchanged.
+    object_builder.per_function_section(true);
+    let mut module = ObjectModule::new(object_builder);
     let mut builder_context = FunctionBuilderContext::new();
 
     let runtime_ids = RuntimeIds::declare(&mut module, program)?;
@@ -1060,6 +1064,49 @@ endfunc"#,
                 .find(|symbol| symbol_name(symbol.name().ok(), name))
                 .unwrap();
             assert_eq!(symbol.is_undefined(), undefined);
+        }
+    }
+
+    #[test]
+    fn emits_independent_function_sections_for_linker_gc() {
+        let program = test_program(
+            "func unused(n: int) -> int\nreturn n + 1\nendfunc\nfunc used(n: int) -> int\nreturn n + 2\nendfunc\nfunc main()\nlet call = used\nprint(call(3))\nendfunc",
+        );
+        let bytes = emit_object(&program).unwrap();
+        assert_function_sections(&bytes);
+        let bundled = emit_standalone_object(&program).unwrap();
+        assert_function_sections(&bundled);
+
+        #[cfg(target_arch = "x86_64")]
+        assert_function_sections(
+            &emit_for_target(&program, "main", WINDOWS_X64_TARGET, None).unwrap(),
+        );
+    }
+
+    fn assert_function_sections(bytes: &[u8]) {
+        let file = object::File::parse(bytes).unwrap();
+        let sections = file
+            .symbols()
+            .filter_map(|symbol| {
+                let name = symbol.name().ok()?;
+                let name = name.strip_prefix('_').unwrap_or(name);
+                if name.starts_with("xb_fn_") || name == "xb_user_main" {
+                    symbol.section_index()
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(sections.len() >= 3, "missing generated functions");
+        for (i, section) in sections.iter().enumerate() {
+            if file.format() == object::BinaryFormat::MachO {
+                assert_eq!(*section, sections[0], "Mach-O already uses symbol subsections");
+            } else {
+                assert!(
+                    !sections[..i].contains(section),
+                    "each generated function must have its own discardable section"
+                );
+            }
         }
     }
 
