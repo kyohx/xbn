@@ -1,0 +1,27 @@
+' 値を増やすカウンター。
+struct Counter
+    value: int
+
+    ' 自分の値を1増やす。
+    func increment()
+        self.value += 1
+    endfunc
+endstruct
+
+' 複数の利用者が共有するカウンターを更新する。
+func increment_shared(counter: &Counter)
+    counter.increment()
+endfunc
+
+' 値型のコピーと共有参照型の代入を比較する。
+func main()
+    let a = Counter(10)
+    let b = a
+    a.increment()
+    print(a.value, b.value)
+
+    let c: &Counter = &Counter(10)
+    let d = c
+    increment_shared(d)
+    print(c.value, d.value)
+endfunc

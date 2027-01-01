@@ -236,9 +236,10 @@ impl Analyzer<'_, '_> {
                     )));
                 }
                 let conforms = match &receiver.ty {
-                    Type::Struct(id) | Type::NativeReference(id) => {
-                        self.world.contracts.implements_closeable(id)
-                    }
+                    ty if ty.member_nominal().is_some() => self
+                        .world
+                        .contracts
+                        .implements_closeable(ty.member_nominal().unwrap()),
                     Type::Param(_) => {
                         self.receiver_contract(&receiver.ty, name)?
                             == Some(types::Contract::plain(closeable::ID))

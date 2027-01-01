@@ -1,0 +1,7 @@
+pub struct Reading
+    value: int
+
+    func bump()
+        self.value += 1
+    endfunc
+endstruct

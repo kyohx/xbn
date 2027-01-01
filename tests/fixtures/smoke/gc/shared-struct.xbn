@@ -1,0 +1,61 @@
+import gc
+import system
+import .support
+
+struct Node
+    number: int
+    next_node: &Node? = null
+endstruct
+
+struct Owner
+    root: &Node
+
+    init(mode: int)
+        self.root = &Node(53)
+        self.root.next_node = self.root
+        if mode == 1 then
+            throw ValueError("construction failed")
+        elseif mode == 2 then
+            system.exit(23)
+        endif
+    endinit
+endstruct
+
+func cycles()
+    let a = &Node(31)
+    let b = &Node(42)
+    a.next_node = b
+    b.next_node = a
+    let roots = [a, b]
+    let copied = copy(roots)
+    a = &Node(3)
+    b = &Node(4)
+    gc.collect()
+    print(copied[0].number, copied[1].number)
+    let self_node = &Node(7)
+    self_node.next_node = self_node
+    let mixed = {"self": self_node, "first": copied[0]}
+    gc.collect()
+    print(mixed["self"].number, mixed["first"].number)
+endfunc
+
+func failed_creation()
+    let old = &Owner(0)
+    try
+        old = &Owner(1)
+    catch e: ValueError
+        print(old.root.number, support.drain() > 0)
+    endtry
+endfunc
+
+func main()
+    cycles()
+    print(support.drain() > 0, gc.pending())
+    failed_creation()
+    print(support.drain() > 0, gc.pending())
+    try
+        let gone = &Owner(2)
+    finally
+        print("exit", support.drain() > 0, gc.pending())
+    endtry
+endfunc

@@ -111,16 +111,32 @@ impl<'w, 's> Analyzer<'w, 's> {
                 ),
             ));
         }
-        // An opaque reference is already a shared handle, and an ordinary
+        // A shared structure or opaque native reference is already a shared handle. An ordinary
         // field, index or Optional read retains it. No record borrowing or
         // copying is necessary, including for a temporary receiver.
-        if matches!(receiver.ty, Type::NativeReference(_)) {
+        if matches!(
+            receiver.ty,
+            Type::NativeReference(_) | Type::SharedStruct(_)
+        ) {
             return Ok(());
         }
         // A narrowed Optional contains a *copy* of its payload on ordinary reads.
         // Do not silently mutate that copy as though it were a stored receiver.
         let mut base = source;
+        let mut projection = &*receiver;
         while let ExprKind::Member { target, .. } = &base.kind {
+            if let HirExprKind::Call {
+                callee: Callee::Builtin(Operation::GetField),
+                args,
+            } = &projection.kind
+            {
+                projection = &args[0];
+                if matches!(projection.ty, Type::SharedStruct(_)) {
+                    // An Optional shared handle still aliases its object. A nested
+                    // record field is a place inside that object.
+                    return Self::borrow_record(source, receiver, false);
+                }
+            }
             base = target;
         }
         if let ExprKind::Name(n) = &base.kind
@@ -148,11 +164,10 @@ impl<'w, 's> Analyzer<'w, 's> {
         span: Span,
     ) -> Result<HirExpr, Diagnostic> {
         self.prepare_method_receiver(source, &mut receiver, &name.text, name.span)?;
-        let owner = match &receiver.ty {
-            Type::Struct(id) | Type::NativeReference(id) => Some(id),
-            Type::Param(_) if contract.is_some() => None, // symbolic body: never emitted
-            _ => unreachable!("method receiver was checked before overload resolution"),
-        };
+        let owner = receiver.ty.member_nominal();
+        debug_assert!(
+            owner.is_some() || matches!(receiver.ty, Type::Param(_)) && contract.is_some()
+        );
         // Substitute the contract's type arguments, never the implementer's.
         let type_args = if let Some(bound) = &contract {
             bound.arguments.as_slice()

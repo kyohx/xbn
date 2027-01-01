@@ -8,6 +8,7 @@ pub(super) fn map_children<E>(
     Ok(match ty {
         Type::Array(inner, rank) => Type::Array(Box::new(map(inner)?), *rank),
         Type::Optional(inner) => Type::Optional(Box::new(map(inner)?)),
+        Type::SharedStruct(inner) => Type::SharedStruct(Box::new(map(inner)?)),
         Type::Set(inner) => Type::Set(Box::new(map(inner)?)),
         Type::Stream(inner) => Type::Stream(Box::new(map(inner)?)),
         Type::Dict(key, value) => Type::Dict(Box::new(map(key)?), Box::new(map(value)?)),
@@ -50,9 +51,11 @@ pub(super) fn map_children<E>(
 
 pub(super) fn children(ty: &Type) -> impl Iterator<Item = &Type> {
     let (first, last): (&[Type], Option<&Type>) = match ty {
-        Type::Array(inner, _) | Type::Optional(inner) | Type::Set(inner) | Type::Stream(inner) => {
-            (std::slice::from_ref(inner), None)
-        }
+        Type::Array(inner, _)
+        | Type::Optional(inner)
+        | Type::Set(inner)
+        | Type::Stream(inner)
+        | Type::SharedStruct(inner) => (std::slice::from_ref(inner), None),
         Type::Dict(key, value) => (std::slice::from_ref(key), Some(value)),
         Type::Function(params, result) => (params, result.as_deref()),
         Type::Struct(id) => (&id.arguments, None),
@@ -83,6 +86,10 @@ pub(super) enum KeyMode {
 /// Declaration resolution permits key parameters until a generic type is instantiated.
 pub(super) fn validate_outer(ty: &Type, span: Span, mode: KeyMode) -> Result<(), Diagnostic> {
     match ty {
+        Type::SharedStruct(inner) if !matches!(**inner, Type::Struct(_)) => Err(Diagnostic::new(
+            span,
+            "共有参照型には構造体の型名が必要です".into(),
+        )),
         Type::Optional(inner) if matches!(**inner, Type::Optional(_)) => Err(Diagnostic::new(
             span,
             "Optional 型を二重にできません".into(),

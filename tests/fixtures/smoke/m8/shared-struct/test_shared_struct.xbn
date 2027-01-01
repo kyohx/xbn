@@ -1,0 +1,173 @@
+import test
+import gc
+import .model
+
+interface Sink[T]
+    func put(value: T = 8)
+endinterface
+
+struct Counter implements Sink[int]
+    value: int
+    link: &Counter? = null
+
+    func put(v: int)
+        self.value = v
+    endfunc
+
+    func increment()
+        self.value += 1
+    endfunc
+
+    property func doubled() -> int
+        return self.value * 2
+    endfunc
+endstruct
+
+struct Box[T]
+    item: T
+endstruct
+
+alias C = Counter
+alias SharedCounter = &Counter
+
+func do_put[T, S: Sink[T]](target: S)
+    target.put()
+endfunc
+
+func relay(value: &Counter) -> &Counter
+    return value
+endfunc
+
+func unwrap[T](box: &Box[T]) -> T
+    return box.item
+endfunc
+
+func kind(value: Counter) -> int
+    return 0
+endfunc
+
+func kind(value: &Counter) -> int
+    return value.value
+endfunc
+
+func test_shared_storage_and_calls()
+    let a = Counter(1)
+    let b = a
+    a.increment()
+    test.assert_equal(a.value, 2)
+    test.assert_equal(b.value, 1)
+
+    let c: SharedCounter = &C(10)
+    let d = c
+    d.increment()
+    relay(c).put(12)
+    test.assert_equal(c.value, 12)
+    test.assert_equal(d.doubled, 24)
+    test.assert_equal(kind(a), 0)
+    test.assert_equal(kind(c), 12)
+    do_put[int, &Counter](d)
+    test.assert_equal(c.value, 8)
+    do_put(d)
+    test.assert_equal(c.value, 8)
+
+    let op: &Counter? = c
+    if op != null then
+        op.increment()
+    endif
+    test.assert_equal(c.value, 9)
+    let arr: &Counter[] = [c]
+    let map: dict[str, &Counter] = {"ref": c}
+    arr[0].value += 1
+    map["ref"].increment()
+    let arr2 = copy(arr)
+    arr2[0].increment()
+    test.assert_equal(c.value, 12)
+
+    let box = Box[&Counter](c)
+    let box2 = box
+    box2.item.increment()
+    let rbox = &Box[Counter](Counter(100))
+    let alias_box = rbox
+    rbox.item.value += 1
+    let op_box: &Box[Counter]? = rbox
+    if op_box != null then
+        op_box.item.increment()
+    endif
+    test.assert_equal(c.value, 13)
+    test.assert_equal(alias_box.item.value, 102)
+    test.assert_equal(unwrap(rbox).value, 102)
+
+    d = &Counter(99)
+    test.assert_equal(d.value, 99)
+    test.assert_equal(c.value, 13)
+    c.link = c
+    gc.collect()
+    test.assert_equal(c.value, 13)
+    c.link = null
+    test.assert_equal(6 & 3, 2)
+
+    let reading: &model.Reading = &model.Reading(30)
+    let old = reading
+    reading.bump()
+    test.assert_equal(old.value, 31)
+endfunc
+
+struct Guard implements Closeable, ContextManager[int]
+    private closed: bool = false
+    private count: int = 0
+
+    init(n: int)
+        if n < 0 then
+            throw ValueError("negative")
+        endif
+        self.count = n
+    endinit
+
+    func close()
+        self.closed = true
+    endfunc
+
+    func is_closed() -> bool
+        return self.closed
+    endfunc
+
+    func enter() -> int
+        self.count += 1
+        return self.count
+    endfunc
+
+    func exit()
+        self.close()
+    endfunc
+
+    property func number() -> int
+        return self.count
+    endfunc
+endstruct
+
+func open_guard[R, G: ContextManager[R]](guard: G) -> R
+    with n = guard
+        return n
+    endwith
+endfunc
+
+func test_shared_constructor_and_context()
+    let resource = &Guard(42)
+    let alias_resource = resource
+    try
+        resource = &Guard(-1)
+        test.assert(false)
+    catch e: ValueError
+        test.assert_equal(resource.number, 42)
+    endtry
+    test.assert(not is_closed(alias_resource))
+    with n = resource
+        test.assert_equal(n, 43)
+        resource = &Guard(100)
+        test.assert(not is_closed(alias_resource))
+    endwith
+    test.assert(is_closed(alias_resource))
+    test.assert(not is_closed(resource))
+    test.assert_equal(open_guard(resource), 101)
+    test.assert(is_closed(resource))
+endfunc

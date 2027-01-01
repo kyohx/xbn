@@ -107,7 +107,7 @@ impl Formatter {
         if closes_delimiter {
             self.delimiter_depth -= 1;
         }
-        let prefix = matches!(kind, Kind::Plus | Kind::Minus | Kind::BitNot)
+        let prefix = matches!(kind, Kind::Plus | Kind::Minus | Kind::BitNot | Kind::BitAnd)
             && !self.previous.is_some_and(ends_expression);
 
         let argument_equal = kind == Kind::Equal && self.argument_start;
@@ -248,6 +248,14 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
 mod tests {
     use super::*;
     use crate::lexer::lex;
+
+    #[test]
+    fn separates_shared_reference_prefix_from_bit_and() {
+        assert_format(
+            "func main()\nlet node:&Cell?=& Cell(1)\nlet nodes:&Cell[]=[&Cell(2)]\nprint(6&3)\nendfunc\n",
+            "func main()\n    let node: &Cell? = &Cell(1)\n    let nodes: &Cell[] = [&Cell(2)]\n    print(6 & 3)\nendfunc\n",
+        );
+    }
 
     #[test]
     fn separates_argument_names_from_assignments_defaults_and_equality() {

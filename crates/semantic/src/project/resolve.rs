@@ -182,6 +182,7 @@ impl<'a> World<'a> {
             Type::Array(inner, _) | Type::Dict(_, inner) | Type::Optional(inner) => {
                 self.prove_gc_leaf(inner, path, remaining_records)
             }
+            Type::SharedStruct(inner) => self.prove_gc_leaf(inner, path, remaining_records),
             Type::Struct(id) => {
                 let key = (id.module, id.item);
                 if *remaining_records == 0

@@ -39,6 +39,8 @@ mod contract_call_tests;
 mod native_reference_tests;
 #[cfg(test)]
 mod regression;
+#[cfg(test)]
+mod shared_struct_tests;
 mod type_walk;
 mod types;
 mod walk;
@@ -410,7 +412,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     };
                     return Err(Diagnostic::new(name.span, message));
                 }
-                if let Type::Struct(id) | Type::NativeReference(id) = &receiver.ty
+                if let Some(id) = receiver.ty.member_nominal()
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
                     if !method.clone().next().unwrap().ast.property {
@@ -447,6 +449,28 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 }
                 self.shape_check.set(collections::ShapeCheck::Discard);
                 return self.call(target, args, expr.span, expected);
+            }
+            ExprKind::SharedStruct(call) => {
+                if constant {
+                    return Err(non_constant(expr.span));
+                }
+                let ExprKind::Call { target, args } = &call.kind else {
+                    unreachable!("parser supplies the constructor call");
+                };
+                if !self.call_target(target)?.named().is_some_and(|n| {
+                    matches!(n.dispatch(self, Check::Concrete), Dispatch::Record(_))
+                }) {
+                    return Err(Diagnostic::new(
+                        target.span,
+                        "共有参照の生成には構造体の型名が必要です".into(),
+                    ));
+                }
+                self.shape_check.set(collections::ShapeCheck::Discard);
+                let mut value = self.call(target, args, expr.span, None)?;
+                // The ordinary constructor returns a newly owned, completely initialized
+                // record. Retag only that fresh handle; do not expose the constructor receiver.
+                value.ty = Type::SharedStruct(Box::new(value.ty));
+                return Ok(value);
             }
             ExprKind::Unary(op, operand) => {
                 let mut operand = self.expression(operand, constant, None)?;
@@ -939,7 +963,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                         span,
                     );
                 }
-                if let Type::Struct(id) | Type::NativeReference(id) = &receiver.ty
+                if let Some(id) = receiver.ty.member_nominal()
                     && let Some(method) = self.lookup_methods(id, name)?
                 {
                     return self.method_call(source, receiver, name, method, None, actual, span);

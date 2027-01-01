@@ -68,12 +68,14 @@ impl InterfaceContracts {
                 .as_ref()
                 .filter(|c| c.decl == context_manager::ID)
                 .cloned(),
-            Type::Struct(n) | Type::NativeReference(n) => self
-                .implements
-                .get(&(n.module, n.item))?
-                .iter()
-                .find(|c| c.decl == context_manager::ID)
-                .cloned(),
+            ty if ty.member_nominal().is_some() => {
+                let n = ty.member_nominal().unwrap();
+                self.implements
+                    .get(&(n.module, n.item))?
+                    .iter()
+                    .find(|c| c.decl == context_manager::ID)
+                    .cloned()
+            }
             _ => context_manager::native(ty).cloned(),
         }
     }
@@ -115,10 +117,12 @@ impl InterfaceContracts {
                 Type::Param(slot) => {
                     caller_bounds.get(*slot).and_then(Option::as_ref) == Some(&bound)
                 }
-                Type::Struct(id) | Type::NativeReference(id) => self
-                    .implements
-                    .get(&(id.module, id.item))
-                    .is_some_and(|ids| ids.contains(&bound)),
+                ty if ty.member_nominal().is_some() => {
+                    let id = ty.member_nominal().unwrap();
+                    self.implements
+                        .get(&(id.module, id.item))
+                        .is_some_and(|ids| ids.contains(&bound))
+                }
                 ty if bound.decl == closeable::ID && bound.arguments.is_empty() => {
                     closeable::close_op(ty).is_some()
                 }

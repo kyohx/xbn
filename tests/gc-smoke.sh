@@ -117,3 +117,13 @@ gc_case generic-methods 1 0 0 <<'OUTPUT'
 31
 true false
 OUTPUT
+
+
+gc_case shared-struct 1 0 23 <<'OUTPUT'
+31 42
+7 31
+true false
+53 true
+true false
+exit true false
+OUTPUT

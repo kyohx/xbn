@@ -58,6 +58,7 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
         }
         (Type::Param(_), _) => false,
         (Type::Array(a, left), Type::Array(b, right)) if left == right => fill(a, b, slots),
+        (Type::SharedStruct(a), Type::SharedStruct(b)) => fill(a, b, slots),
         (Type::Optional(a), Type::Optional(b))
         | (Type::Set(a), Type::Set(b))
         | (Type::Stream(a), Type::Stream(b)) => fill(a, b, slots),
@@ -241,11 +242,13 @@ pub(super) fn complete_contract_inference(
                     continue;
                 };
                 let candidates: &[types::Contract] = match receiver {
-                    Type::Struct(n) | Type::NativeReference(n) => self
-                        .contracts
-                        .implements
-                        .get(&(n.module, n.item))
-                        .map_or(&[], Vec::as_slice),
+                    ty if ty.member_nominal().is_some() => {
+                        let n = ty.member_nominal().unwrap();
+                        self.contracts
+                            .implements
+                            .get(&(n.module, n.item))
+                            .map_or(&[], Vec::as_slice)
+                    }
                     Type::Param(i) => self
                         .caller
                         .get(*i)

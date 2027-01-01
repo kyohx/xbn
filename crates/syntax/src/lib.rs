@@ -285,6 +285,8 @@ pub enum Type {
     Set(Box<Type>),
     Stream(Box<Type>),
     Function(Vec<Type>, Option<Box<Type>>),
+    /// Owning reference to an XBN structure (unresolved named type before type checking).
+    SharedStruct(Box<Type>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -296,6 +298,24 @@ pub struct Nominal {
 }
 
 impl Type {
+    pub fn record_nominal(&self) -> Option<&Nominal> {
+        match self {
+            Self::Struct(id) => Some(id),
+            Self::SharedStruct(inner) => match inner.as_ref() {
+                Self::Struct(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn member_nominal(&self) -> Option<&Nominal> {
+        match self {
+            Self::NativeReference(id) => Some(id),
+            _ => self.record_nominal(),
+        }
+    }
+
     pub fn is_managed(&self) -> bool {
         self.storage_kind().is_managed()
     }
@@ -309,7 +329,8 @@ impl Type {
             | Self::String
             | Self::Bytes
             | Self::Exception(_)
-            | Self::NativeReference(_) => StorageKind::Reference,
+            | Self::NativeReference(_)
+            | Self::SharedStruct(_) => StorageKind::Reference,
             Self::Struct(..) => StorageKind::Record,
             Self::Standard(ty) => {
                 if ty.fields().is_empty() {
@@ -335,6 +356,7 @@ impl std::fmt::Display for Type {
             Self::Null => f.write_str("null"),
             Self::Exception(kind) => f.write_str(kind.name()),
             Self::Optional(ty) => write!(f, "{ty}?"),
+            Self::SharedStruct(ty) => write!(f, "&{ty}"),
             Self::Struct(id) | Self::Enum(id) | Self::NativeReference(id) => {
                 f.write_str(&id.name)?;
                 fmt_arguments(f, &id.arguments)
@@ -458,6 +480,8 @@ pub enum ExprKind {
     },
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// Explicit owning-reference creation; contains a structure constructor call.
+    SharedStruct(Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

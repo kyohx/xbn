@@ -51,7 +51,9 @@ impl ExprKind {
                     visit(arg)?;
                 }
             }
-            Self::Member { target, .. } | Self::Unary(_, target) => visit(target)?,
+            Self::Member { target, .. } | Self::Unary(_, target) | Self::SharedStruct(target) => {
+                visit(target)?
+            }
             Self::Binary(_, left, right) => {
                 visit(left)?;
                 visit(right)?;
