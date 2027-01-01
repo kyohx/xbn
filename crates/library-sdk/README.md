@@ -1,6 +1,335 @@
 # Rust 製 XBN ライブラリを配布する
 
-SDK はライブラリ開発者向けです。利用者は `.xbn.lib` を登録するだけで、Rust や SDK を必要としません。以下は [words のサンプル](../../tests/fixtures/library-sdk/words)を使い、Mac で `words.xbn.lib` を作る手順です。
+SDK は Rust 製ライブラリの開発者向けです。利用者は `.xbn.lib` を登録するだけで、Rust や SDK を必要としません。
+
+## チュートリアル
+
+整数 `42` を返すライブラリ `answer` を、XBN リポジトリとは別のプロジェクトで作ります。
+
+### 1. プロジェクトを作る
+
+#### SDK とコンパイラを用意する
+
+この例では XBN v0.2.5、Rust 1.100.0 を使います。別のバージョンで作る場合は、配布先と同じ XBN のタグ、SDK のバージョン、そのタグの [rust-toolchain.toml](../../rust-toolchain.toml) に合わせてください。
+
+[ビルド手順](../../docs/BUILD.md) に従って、対象 OS の Rust と C ツールチェーンを用意します。空の作業ディレクトリで次を実行します。
+
+```sh
+git clone --branch v0.2.5 --depth 1 https://github.com/kyohx/xbn.git xbn-sdk
+rustup toolchain install 1.100.0
+```
+
+XBN コンパイラは Linux ARM64・x86-64 のみ [リリース](https://github.com/kyohx/xbn/releases/tag/v0.2.5) にあります。Linux の利用者は解凍したコンパイラを PATH に置きます。macOS ARM64 と Windows x86-64 では、取得した `xbn-sdk` のソースから内蔵ビルドを行います。
+
+macOS では作業ディレクトリから次を実行します。
+
+```sh
+(cd xbn-sdk && python3 scripts/build-local.py)
+xbn="$PWD/xbn-sdk/target/standalone/xbn"
+"$xbn" --version
+```
+
+Windows の PowerShell では次のとおりです。
+
+```powershell
+Push-Location xbn-sdk
+python scripts/build-local.py
+Pop-Location
+$xbn = "$PWD\xbn-sdk\target\standalone\xbn.exe"
+& $xbn --version
+```
+
+Linux では `xbn=$(command -v xbn)` とし、`"$xbn" --version` を実行します。いずれも `XBN v0.2.5` と表示されることを確認します。生成先を変更した場合は実際のパスを指定してください。
+
+#### 4ファイルを作る
+
+取得した SDK の隣に `answer` ディレクトリを作り、次の4ファイルを配置します。
+
+```text
+作業ディレクトリ/
+  xbn-sdk/
+  answer/
+    Cargo.toml
+    build.rs
+    api.xbn
+    src/
+      lib.rs
+```
+
+**answer/Cargo.toml**
+
+```toml
+[package]
+name = "answer"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+xb-library-sdk = { path = "../xbn-sdk/crates/library-sdk", version = "=0.2.5" }
+
+[build-dependencies]
+xb-library-sdk-publisher = { path = "../xbn-sdk/crates/library-sdk/publisher", version = "=0.2.5" }
+```
+
+**answer/build.rs**
+
+```rust
+fn main() {
+    xb_library_sdk_publisher::Bindings::new("answer")
+        .generate("api.xbn")
+        .expect("valid native API");
+}
+```
+
+**answer/api.xbn**
+
+```xbn
+pub func value() -> int
+endfunc
+```
+
+**answer/src/lib.rs**
+
+```rust
+use xb_library_sdk::Error;
+include!(concat!(env!("OUT_DIR"), "/xbn_exports.rs"));
+
+fn value() -> Result<i64, Error> {
+    Ok(42)
+}
+```
+
+`api.xbn` には公開関数の宣言を書き、本体は空にします。`build.rs` が呼び出し用 Rust コードと API メタデータを生成します。`src/lib.rs` で同じ名前の関数を実装します。XBN の `int` に対応する Rust 型は `i64` です。
+
+### 2. ビルドして配布ファイルを作る
+
+#### 対応ターゲット
+
+`.xbn.lib` には、利用側の XBN が生成する実行ファイルの OS・CPU・ABI に合うアーカイブを入れます。ホストの Rust ターゲットとは限りません。
+
+| 利用先 | 出力ターゲット |
+| --- | --- |
+| macOS ARM64 | `aarch64-apple-darwin` |
+| 配布版 Linux ARM64 | `aarch64-unknown-linux-musl` |
+| 配布版 Linux x86-64 | `x86_64-unknown-linux-musl` |
+| 開発版 Linux ARM64 | `aarch64-unknown-linux-gnu` |
+| 開発版 Linux x86-64 | `x86_64-unknown-linux-gnu` |
+| 配布版 Windows x86-64 | `x86_64-pc-windows-gnu` |
+| 開発版 Windows x86-64 | `x86_64-pc-windows-msvc` |
+
+配布版 Linux では musl 向けの C ツールチェーン、配布版 Windows では MinGW-w64（MSYS2 UCRT64）を用意します。開発版 Windows には MSVC と Windows SDK が必要です。macOS は Apple silicon 上で Command Line Tools または Xcode を使います。具体的な導入手順は [ビルド手順](../../docs/BUILD.md) を参照してください。
+
+次の例はそれぞれの OS 上で対象 CPU 向けに実行します。クロスコンパイルする場合は、対象の Rust 標準ライブラリと C ツールチェーンも用意してください。
+
+#### ホスト用のパッカーを作る
+
+作業ディレクトリで、取得済みの同じ版の SDK から `xbn-sdk-pack` をビルドします。パッカーはライブラリを利用するターゲットではなく、作成に使うホスト用です。
+
+Linux と macOS では次を実行します。
+
+```sh
+host=$(rustc +1.100.0 -vV | sed -n 's/^host: //p')
+cargo +1.100.0 build --locked --release --target "$host" \
+  --manifest-path xbn-sdk/Cargo.toml \
+  --target-dir "$PWD/xbn-sdk/target/publisher" \
+  -p xb-library-sdk-publisher --bin xbn-sdk-pack
+packer="$PWD/xbn-sdk/target/publisher/$host/release/xbn-sdk-pack"
+```
+
+Windows の PowerShell では次のとおりです。
+
+```powershell
+$hostTriple = (rustc +1.100.0 -vV | Select-String '^host: ').ToString().Substring(6)
+cargo +1.100.0 build --locked --release --target $hostTriple `
+  --manifest-path xbn-sdk/Cargo.toml `
+  --target-dir "$PWD\xbn-sdk\target\publisher" `
+  -p xb-library-sdk-publisher --bin xbn-sdk-pack
+$packer = "$PWD\xbn-sdk\target\publisher\$hostTriple\release\xbn-sdk-pack.exe"
+```
+
+#### 静的ライブラリをビルドする
+
+Linux と macOS では作業ディレクトリで次を実行します。例は macOS ARM64 向けです。Linux 向けの場合は `target` を上表の値に置き換えます。
+
+```sh
+target=aarch64-apple-darwin
+rustup target add --toolchain 1.100.0 "$target"
+export XBN_SDK_METADATA_DIR="$PWD/answer/metadata/$target"
+cargo +1.100.0 build --release --target "$target" \
+  --manifest-path answer/Cargo.toml --target-dir "$PWD/answer/target"
+
+"$packer" answer 0.1.0 "$XBN_SDK_METADATA_DIR/answer.api.json" \
+  answer/answer.xbn.lib \
+  "$target=$PWD/answer/target/$target/release/libanswer.a"
+```
+
+Windows の PowerShell（配布版向け GNU ターゲット）では次のとおりです。MSYS2 UCRT64 の GCC などが PATH から使える状態にしてください。
+
+```powershell
+$target = "x86_64-pc-windows-gnu"
+rustup target add --toolchain 1.100.0 $target
+$env:XBN_SDK_METADATA_DIR = "$PWD\answer\metadata\$target"
+cargo +1.100.0 build --release --target $target `
+  --manifest-path answer/Cargo.toml --target-dir "$PWD\answer\target"
+
+& $packer answer 0.1.0 "$env:XBN_SDK_METADATA_DIR\answer.api.json" `
+  answer/answer.xbn.lib `
+  "$target=$PWD\answer\target\$target\release\libanswer.a"
+```
+
+開発版 Windows 向けに作る場合は `$target` を `x86_64-pc-windows-msvc` に、アーカイブ名を `answer.lib` に変えます。
+
+初回のビルドでは Rust 依存関係の `answer/Cargo.lock` が生成されます。再ビルド時はこのファイルを保持し、Cargo に `--locked` を指定してください。生成物は次の場所にできます。
+
+| 生成物 | 生成先（`answer/` からの相対パス） |
+| --- | --- |
+| Rust の静的ライブラリ | `target/<target>/release/libanswer.a` |
+| MSVC の静的ライブラリ | `target/<target>/release/answer.lib` |
+| API メタデータ | `metadata/<target>/answer.api.json` |
+| XBN ライブラリ | `answer.xbn.lib` |
+
+`xbn-sdk-pack` の引数は、モジュール名、ライブラリのバージョン、API メタデータ、出力先、1個以上の `ターゲット=静的ライブラリ` です。SDK のバージョンはパッカーが記録します。生成したメタデータは編集しません。
+
+#### 複数ターゲットを1ファイルにまとめる
+
+同じ `answer` プロジェクトを各対象環境でビルドし、対応する `metadata/<target>/answer.api.json` と静的ライブラリを1台の作業マシンに集めます。ターゲットごとのディレクトリを維持してください。すべての API メタデータが一致することを確認し、そのうち1つをパッカーに渡します。
+
+次は配布版向け4環境を1つにまとめる例です。作業ディレクトリから実行します。
+
+```sh
+api=answer/metadata/aarch64-apple-darwin/answer.api.json
+for target in aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu; do
+    cmp "$api" "answer/metadata/$target/answer.api.json" || exit 1
+done
+"$packer" answer 0.1.0 "$api" answer/answer.xbn.lib \
+  "aarch64-apple-darwin=answer/target/aarch64-apple-darwin/release/libanswer.a" \
+  "aarch64-unknown-linux-musl=answer/target/aarch64-unknown-linux-musl/release/libanswer.a" \
+  "x86_64-unknown-linux-musl=answer/target/x86_64-unknown-linux-musl/release/libanswer.a" \
+  "x86_64-pc-windows-gnu=answer/target/x86_64-pc-windows-gnu/release/libanswer.a"
+```
+
+Windows の PowerShell では `Get-FileHash` で各メタデータの SHA256 が一致することを確認します。`& $packer` と書き、上の例と同じ引数を渡します。
+
+パッカーは各アーカイブの対象環境、公開シンボル、生成時の API 情報を照合します。利用時は XBN が出力ターゲットに合うアーカイブを選びます。該当するターゲットがなければリンクを拒否します。
+
+#### ネイティブ依存とシステムライブラリ
+
+ネイティブ依存は対象の OS・CPU・ABI 向けにビルドし、静的ライブラリに組み込んでください。配布版 Linux では musl と整合する静的ライブラリが必要です。Windows では GNU と MSVC を混在させません。Rust の既定のリンカ設定とリリースプロファイルを使い、XBN ランタイムをライブラリに別途リンクしないでください。
+
+macOS のシステムライブラリやフレームワークに依存する場合は、利用するシンボルを JSON に記録します。次は CoreFoundation の公開関数を利用する場合の `system-imports.json` の例です。このチュートリアルの `answer` には不要です。
+
+```json
+{
+  "aarch64-apple-darwin": [
+    {
+      "install_name": "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+      "symbols": ["_CFAbsoluteTimeGetCurrent"]
+    }
+  ]
+}
+```
+
+`install_name` は公開システムライブラリのインストール名、`symbols` はリンクに必要なシンボルです。[macos-library-imports.py](../../scripts/macos-library-imports.py) は SDK とリンクした検証用実行ファイルを元に、この情報を抽出できます。
+
+パッカーの出力先の直後に `--system-imports system-imports.json` を追加します。複数ターゲットのファイルでも同じ指定を使えます。この仕組みは macOS のシステムシンボルに限ります。実行先 OS に対象のシンボルが必要です。
+
+#### 制約
+
+- Intel Mac、Rosetta、Windows ARM64 など、対応表にない環境は対象外です。
+- 任意の共有ライブラリを利用時に追加ロードする仕組みや、任意のリンカ引数は指定できません。
+- 生成した API メタデータやアーカイブを別版の SDK のパッケージ作成に流用できません。
+- パッカーの検査は誤った組み合わせを検出するもので、配布元を認証しません。配布ファイルは信頼できる経路で渡してください。
+
+### 3. XBN から使う
+
+作業ディレクトリに、ライブラリ作成用とは別の `app` ディレクトリを作ります。`answer.xbn.lib` を `app/lib/` にコピーします。
+
+Linux と macOS では次を実行します。
+
+```sh
+mkdir -p app/lib
+cp answer/answer.xbn.lib app/lib/
+```
+
+Windows の PowerShell では次のとおりです。
+
+```powershell
+New-Item -ItemType Directory -Force app/lib | Out-Null
+Copy-Item answer/answer.xbn.lib app/lib/
+```
+
+**app/xbn.toml**
+
+```toml
+[dependencies]
+answer = "lib/answer.xbn.lib"
+```
+
+**app/main.xbn**
+
+```xbn
+import answer
+
+func main()
+    print(answer.value())
+endfunc
+```
+
+作業ディレクトリから実行します。Linux と macOS では次のとおりです。
+
+```sh
+(cd app && "$xbn" run main.xbn)
+```
+
+Windows の PowerShell では次のとおりです。
+
+```powershell
+Push-Location app
+& $xbn run main.xbn
+Pop-Location
+```
+
+出力は次のとおりです。
+
+```text
+42
+```
+
+実行ファイルを作るには、Linux と macOS では次を実行します。
+
+```sh
+(cd app && "$xbn" build main.xbn -o program && ./program)
+```
+
+Windows の PowerShell では次のとおりです。
+
+```powershell
+Push-Location app
+& $xbn build main.xbn -o program.exe
+.\program.exe
+Pop-Location
+```
+
+出力は同じく `42` です。利用側がプログラムをビルドするときは XBN コンパイラ、XBN ソース、`xbn.toml`、`.xbn.lib` が必要です。内蔵ビルド版のコンパイラを使えば、Rust、SDK、パッカー、ネイティブのビルドツールは不要です。完成した実行ファイルを配布する際は XBN のソース、設定、ライブラリを同梱する必要はありません。実行先の OS・CPU はビルド対象と一致させます。
+
+### 既存の words サンプル
+
+以降の機能別の説明では [words のサンプル](../../tests/fixtures/library-sdk/words) も参照できます。これは XBN リポジトリ内にある複数機能のサンプルです。チュートリアルの `answer` には必要ありません。macOS ARM64 の場合、取得した XBN リポジトリのルートで次を実行して配布ファイルを作れます。
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+target=aarch64-apple-darwin
+export XBN_SDK_METADATA_DIR="$PWD/target/words-api/$target"
+cargo build --release --target "$target" --manifest-path tests/fixtures/library-sdk/words/Cargo.toml
+cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
+  words 0.1.0 "$XBN_SDK_METADATA_DIR/words.api.json" target/words.xbn.lib \
+  "$target=$CARGO_TARGET_DIR/$target/release/libfixture_words.a"
+```
+
+利用側の `[dependencies]` に `words.xbn.lib` を登録すると、`import words` で呼び出せます。
 
 ## 公開関数を定義する
 
@@ -412,24 +741,6 @@ Rust 製の参照型のメソッドの戻り値にも `stream[T]` を指定で�
 - イテレーターに `NativeRef` や読み取り専用参照など、呼び出し中だけ有効な借用を保持できません。必要なデータを所有値に変換して渡します。
 - ストリームの戻り値を持つ公開関数に `thread_safe` を指定できません。`NativeStream` を他スレッドへ渡したり、共有したりできません。
 - `stream[T]` 自体の明示的な `close()` や `with`、終了済みストリームの再開には対応していません。
-
-## 配布ファイルを作る
-
-XBN リポジトリのルートで実行してください。この例の対象は macOS ARM64 です。
-
-```sh
-export CARGO_TARGET_DIR="$PWD/target"
-export XBN_SDK_METADATA_DIR="$PWD/target/words-api"
-target=aarch64-apple-darwin
-cargo build --release --target "$target" --manifest-path tests/fixtures/library-sdk/words/Cargo.toml
-cargo run --locked -p xb-library-sdk-publisher --bin xbn-sdk-pack -- \
-  words 0.1.0 "$XBN_SDK_METADATA_DIR/words.api.json" target/words.xbn.lib \
-  "$target=$CARGO_TARGET_DIR/$target/release/libfixture_words.a"
-```
-
-複数の環境に対応するときは、対象ごとにビルドし、同じコマンドに `ターゲット=アーカイブ` を追加します。XBN の出力先を指定し、ビルドするマシンとは区別してください。SDK は、すべてのアーカイブの対象環境、公開シンボル、生成時の API 情報が一致するか検査します。生成済みの `api.json` は編集しません。macOS の追加のシステムシンボルを使う場合は、出力ファイルの直後に `--system-imports JSONファイル` を指定します。
-
-配布ファイルは信頼できる経路で渡してください。API の照合は誤った組み合わせを検出するもので、配布元を認証しません。利用側のプロジェクトで `[dependencies]` に登録した後は、`import words` で呼び出せます。完成した実行ファイルに `.xbn.lib` の同梱は不要です。
 
 ## 値とエラーの扱い
 
