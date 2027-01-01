@@ -724,6 +724,10 @@ fn infer_evidence(a: &Analyzer<'_, '_>, e: &Expr, cache: &mut EvidenceCache) -> 
                 None => Some(Type::Set(Box::new(key))),
             }
         }
+        ExprKind::SharedStruct(call) => {
+            let ty = cached_evidence(a, call, cache)?;
+            matches!(ty, Type::Struct(_)).then(|| Type::SharedStruct(Box::new(ty)))
+        }
         ExprKind::Call { target, args } => call_result_evidence(a, target, args, e.span, cache),
         _ => None,
     }
@@ -945,9 +949,9 @@ fn call_result_evidence(
         target: receiver,
         name,
     } = &target.kind
-        && let Some(Type::Struct(id) | Type::NativeReference(id)) =
-            cached_evidence(a, receiver, cache)
-        && let Some(methods) = a.lookup_methods(&id, name).ok()?
+        && let Some(receiver_ty) = cached_evidence(a, receiver, cache)
+        && let Some(id) = receiver_ty.member_nominal()
+        && let Some(methods) = a.lookup_methods(id, name).ok()?
     {
         return common_result(
             methods

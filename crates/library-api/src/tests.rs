@@ -468,3 +468,17 @@ fn native_streams_are_direct_owned_returns_only() {
     let direct = xb_syntax::parse("pub func seq()->stream[int]\nendfunc").unwrap();
     assert!(encode_native("words", &direct, |_, _, _| true).is_err());
 }
+
+#[test]
+fn shared_structure_reference_cannot_cross_public_package_api() {
+    for declaration in [
+        "pub func get() -> &Cell\nendfunc\n",
+        "pub func put(value: &Cell[])\nendfunc\n",
+        "pub alias Handle = &Cell\n",
+        "pub struct Wrapper\n private item: &Cell?\nendstruct\n",
+    ] {
+        let source = format!("pub struct Cell\n value:int\nendstruct\n{declaration}");
+        let program = xb_syntax::parse(&source).unwrap();
+        assert!(crate::encode("sample", &program).unwrap_err().contains("shared structure references"), "{declaration}");
+    }
+}

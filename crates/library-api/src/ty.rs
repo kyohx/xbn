@@ -96,6 +96,11 @@ impl Ty {
                 p.iter().map(Self::from_ast).collect::<Result<_, _>>()?,
                 r.as_deref().map(b).transpose()?,
             ),
+            Type::SharedStruct(_) => {
+                return Err(format!(
+                    "shared structure references cannot be exported: {ty}"
+                ));
+            }
             _ => return Err(format!("unsupported or generic public type: {ty}")),
         })
     }

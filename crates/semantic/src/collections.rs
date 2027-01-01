@@ -131,7 +131,14 @@ impl Analyzer<'_, '_> {
         Ok(builtin(op, args, ty, span))
     }
 
-    pub(super) fn require_writable_record(&self, target: &Expr) -> Result<(), Diagnostic> {
+    pub(super) fn require_writable_record(
+        &self,
+        target: &Expr,
+        receiver: Option<&HirExpr>,
+    ) -> Result<(), Diagnostic> {
+        if receiver.is_some_and(|r| matches!(r.ty, Type::SharedStruct(_))) {
+            return Ok(());
+        }
         match &target.kind {
             ExprKind::Name(name) => {
                 let binding = self.resolve(name)?.ok_or_else(|| unknown(name))?;
@@ -156,7 +163,20 @@ impl Analyzer<'_, '_> {
                     )),
                 }
             }
-            ExprKind::Member { target, .. } => self.require_writable_record(target),
+            ExprKind::Member { target, .. } => {
+                let parent = receiver.and_then(|r| {
+                    if let HirExprKind::Call {
+                        callee: Callee::Builtin(Operation::GetField),
+                        args,
+                    } = &r.kind
+                    {
+                        Some(&args[0])
+                    } else {
+                        None
+                    }
+                });
+                self.require_writable_record(target, parent)
+            }
             ExprKind::Index { .. } => Ok(()), // The container may be shared, including through a read-only binding.
             _ => Err(Diagnostic::new(
                 target.span,
@@ -172,7 +192,7 @@ impl Analyzer<'_, '_> {
     ) -> Result<(HirExpr, usize, Type), Diagnostic> {
         let mut receiver = self.receiver_value(target)?;
         let (index, ty) = self.field_type(&receiver, name, true)?;
-        self.require_writable_record(target)?;
+        self.require_writable_record(target, Some(&receiver))?;
         Self::borrow_record(target, &mut receiver, true)?;
         Ok((receiver, index, ty))
     }
@@ -198,7 +218,7 @@ impl Analyzer<'_, '_> {
                 .ok_or_else(|| unknown(name))?;
             return Ok((index, standard::language_type(*ty)));
         }
-        let Type::Struct(id) = &receiver.ty else {
+        let Some(id) = receiver.ty.record_nominal() else {
             return Err(Diagnostic::new(
                 receiver.span,
                 "フィールド参照には構造体が必要です".into(),
@@ -237,6 +257,9 @@ impl Analyzer<'_, '_> {
         receiver: &mut HirExpr,
         for_assignment: bool,
     ) -> Result<(), Diagnostic> {
+        if matches!(receiver.ty, Type::SharedStruct(_)) {
+            return Ok(());
+        }
         if for_assignment
             && let ExprKind::Member { name, .. } = &source.kind
             && matches!(

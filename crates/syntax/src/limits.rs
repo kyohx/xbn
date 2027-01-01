@@ -76,9 +76,11 @@ fn check<'a>(root: Node<'a>, depth: usize, span: Span) -> Result<(), Diagnostic>
                 }
             }
             Node::Type(ty) => match ty {
-                Type::Optional(ty) | Type::Array(ty, _) | Type::Set(ty) | Type::Stream(ty) => {
-                    pending.push((Node::Type(ty), depth + 1))
-                }
+                Type::Optional(ty)
+                | Type::Array(ty, _)
+                | Type::Set(ty)
+                | Type::Stream(ty)
+                | Type::SharedStruct(ty) => pending.push((Node::Type(ty), depth + 1)),
                 Type::Dict(key, value) => {
                     pending.push((Node::Type(key), depth + 1));
                     pending.push((Node::Type(value), depth + 1));

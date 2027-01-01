@@ -593,6 +593,7 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> Result<Type, Diagnostic> {
+        let shared = self.take(Kind::BitAnd);
         let mut ty = if self.take(Kind::Int) {
             Type::Int
         } else if self.take(Kind::Float) {
@@ -663,6 +664,9 @@ impl Parser<'_> {
         } else {
             return Err(self.expected("型"));
         };
+        if shared {
+            ty = Type::SharedStruct(Box::new(ty));
+        }
         loop {
             if self.take(Kind::Question) {
                 limits::check_type(&ty, self.ast_base + 1, self.current().span)?;
@@ -755,7 +759,7 @@ impl Parser<'_> {
         let start = self.current().span;
         let kind = match self.current().kind {
             Kind::Let | Kind::Const => StmtKind::Declare(self.declaration()?),
-            Kind::Ident | Kind::Byte | Kind::Str | Kind::LeftParen => {
+            Kind::Ident | Kind::Byte | Kind::Str | Kind::LeftParen | Kind::BitAnd => {
                 let expr = self.expression(0)?;
                 let operator = match self.current().kind {
                     Kind::PlusEqual => Some(BinaryOp::Add),
@@ -776,7 +780,10 @@ impl Parser<'_> {
                         value: self.assigned_value()?,
                         operator,
                     }
-                } else if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Member { .. }) {
+                } else if matches!(
+                    expr.kind,
+                    ExprKind::Call { .. } | ExprKind::SharedStruct(_) | ExprKind::Member { .. }
+                ) {
                     StmtKind::Call(expr)
                 } else {
                     return Err(Diagnostic::new(
@@ -1054,6 +1061,44 @@ impl Parser<'_> {
             Kind::Null => {
                 self.cursor += 1;
                 ExprKind::Null
+            }
+            Kind::BitAnd => {
+                self.cursor += 1;
+                let first = self.name()?;
+                let mut target = self.expr(first.span, ExprKind::Name(first))?;
+                if self.take(Kind::Dot) {
+                    let name = self.name()?;
+                    target = self.expr(
+                        target.span.through(name.span),
+                        ExprKind::Member {
+                            target: Box::new(target),
+                            name,
+                        },
+                    )?;
+                }
+                if self.take(Kind::LeftBracket) {
+                    let types = self
+                        .list_until(Kind::RightBracket, "`]`", |parser| parser.child(Self::ty))?;
+                    target = self.expr(
+                        target.span.through(self.tokens[self.cursor - 1].span),
+                        ExprKind::Index {
+                            target: Box::new(target),
+                            indices: Vec::new(),
+                            type_args: Some(types),
+                        },
+                    )?;
+                }
+                let args =
+                    self.call_arguments(|parser| parser.child(|parser| parser.expression(0)))?;
+                let span = token.span.through(self.tokens[self.cursor - 1].span);
+                let call = self.expr(
+                    target.span.through(span),
+                    ExprKind::Call {
+                        target: Box::new(target),
+                        args,
+                    },
+                )?;
+                return self.expr(span, ExprKind::SharedStruct(Box::new(call)));
             }
             Kind::Plus | Kind::Minus | Kind::Not | Kind::BitNot => {
                 self.cursor += 1;

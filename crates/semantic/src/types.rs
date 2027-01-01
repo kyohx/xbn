@@ -431,6 +431,7 @@ impl Resolver<'_, '_> {
                 };
             }
             Type::Optional(element)
+            | Type::SharedStruct(element)
             | Type::Array(element, _)
             | Type::Stream(element)
             | Type::Set(element) => {
