@@ -81,6 +81,7 @@ impl<'a> World<'a> {
     pub(super) fn new(
         modules: &'a [Module<'_>],
         programs: &'a [Program],
+        selected: &'a [imports::SelectedNames],
         contracts: types::InterfaceContracts,
         testing: bool,
         exporting: bool,
@@ -122,6 +123,7 @@ impl<'a> World<'a> {
             let module = ModuleId(index);
             let mut namespace = Namespace {
                 imports: &input.imports,
+                selected: &selected[index],
                 contracts: HashMap::new(),
                 symbols: HashMap::new(),
                 types: HashMap::new(),

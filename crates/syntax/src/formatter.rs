@@ -233,7 +233,7 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
     use Kind::*;
 
     match (previous, next) {
-        (Import, Dot) => true,
+        (Import | Comma, Dot) => true,
         (Question, Question) => true,
         (_, RightParen | RightBracket | RightBrace | Comma | Colon | Dot | Question)
         | (LeftParen | LeftBracket | LeftBrace | Dot, _) => false,
@@ -248,6 +248,14 @@ fn needs_space(previous: Kind, next: Kind, previous_prefix: bool) -> bool {
 mod tests {
     use super::*;
     use crate::lexer::lex;
+
+    #[test]
+    fn formats_grouped_and_selective_imports() {
+        assert_format(
+            "import  ( math, .sample [first,\nsecond,],\n .other[*],\n)\nimport string[trim],gc\n",
+            "import (math, .sample[first,\n        second,],\n    .other[*],\n)\nimport string[trim], gc\n",
+        );
+    }
 
     #[test]
     fn separates_shared_reference_prefix_from_bit_and() {

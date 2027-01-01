@@ -73,6 +73,32 @@ printf '%s\n' '20000 false' 'true' '20000 false' > "$gc_case/expected"
 cmp "$gc_case/expected" "$gc_case/source.out"
 cmp "$gc_case/source.out" "$gc_case/binary.out"
 
+# A compiled library's public declarations can be imported by name, even
+# when its original source is gone. Repeated import must initialize once.
+sed 's/^import meter$/import (meter[make, fail], meter[*],)/; s/meter\.make/make/g; s/meter\.fail/fail/g' \
+    "$libcase/app/src/main.xbn" > "$libcase/app/src/selected.xbn"
+standalone_execute check "$libcase/app/src/selected.xbn"
+standalone_execute run "$libcase/app/src/selected.xbn" > "$libcase/selected.out"
+cmp "$libcase/run.out" "$libcase/selected.out"
+cat > "$libcase/source/date_value.xbn" <<'XBN'
+import datetime[Date, date]
+pub func today() -> Date
+    return date(2026, 12, 31)
+endfunc
+XBN
+standalone_execute build --emit=lib "$libcase/source/date_value.xbn" -o "$libcase/app/lib/date_value.xbn.lib"
+printf '%s\n' 'date_value = "lib/date_value.xbn.lib"' >> "$libcase/app/xbn.toml"
+cat > "$libcase/app/src/date_value_main.xbn" <<'XBN'
+import date_value[today]
+import datetime[Date]
+func main()
+    let value: Date = today()
+    print(value.year, value.month, value.day)
+endfunc
+XBN
+standalone_execute run "$libcase/app/src/date_value_main.xbn" > "$libcase/date_value.out"
+printf '%s\n' '2026 12 31' | cmp - "$libcase/date_value.out"
+
 # An explicit dot still resolves local source, even if the manifest registers
 # a binary of the same name. The unqualified import above must not select this.
 printf '%s\n' 'pub func local_value() -> int' '    return 99' 'endfunc' > "$libcase/app/src/meter.xbn"

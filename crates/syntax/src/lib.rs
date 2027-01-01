@@ -133,6 +133,14 @@ pub enum Item {
 pub struct Import {
     pub name: Name,
     pub kind: ImportKind,
+    pub selection: ImportSelection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportSelection {
+    Module,
+    All(Span),
+    Names(Vec<Name>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

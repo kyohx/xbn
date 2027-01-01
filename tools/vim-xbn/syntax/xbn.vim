@@ -10,7 +10,8 @@ syntax iskeyword a-z,A-Z,48-57,_
 syntax match xbnFunction /\<[A-Za-z_][A-Za-z0-9_]*\>\ze\s*\%(\[[A-Za-z0-9_.,?\[\]() >-]*\]\s*\)\?(/
 syntax match xbnBuiltin /\%([A-Za-z0-9_.]\s*\)\@<!\<\%(input\|read_line\|format\|len\|array\|copy\|append\|remove_at\|slice\|encode\|decode\|get\|contains\|remove\|keys\|values\|add\|union\|intersection\|is_closed\)\>\ze\s*(/
 syntax keyword xbnStatement endfunc endstruct endenum return yield try catch finally endtry with endwith throw if then else elseif endif while endwhile for to in step next break continue switch case endswitch
-syntax keyword xbnDeclaration let const pub import
+syntax keyword xbnDeclaration let const pub
+syntax match xbnDeclaration /\<import\>/
 syntax keyword xbnDeclaration func nextgroup=xbnDeclaredFunction skipwhite
 syntax keyword xbnDeclaration struct enum alias nextgroup=xbnDeclaredType skipwhite
 syntax match xbnDeclaredFunction /[A-Za-z_][A-Za-z0-9_]*/ contained
@@ -24,6 +25,13 @@ syntax keyword xbnOperator not and or
 syntax match xbnNumber /\%([A-Za-z0-9_]\)\@<![0-9]\+\%(\.[0-9]\+\)\?\%([eE][+-]\?[0-9]\+\)\?\%([A-Za-z0-9_]\)\@!/
 syntax match xbnOperator /\*\*\|\/\/\|<<\|>>\|==\|!=\|<=\|>=\|??\|->\|[+*\/-]=\|[=+*\/%~&|^<>?-]/
 syntax match xbnDelimiter /[()[\]{},.:]/
+
+" Imports have a lightweight lexical region. Nested lists can span lines.
+syntax region xbnImport matchgroup=xbnDeclaration start=/^\s*\zsimport\>\s\+\ze\%(\.\?[A-Za-z_]\|(\)/ end=/$/ transparent contains=xbnImportModule,xbnImportGroup,xbnImportMembers,xbnLineComment,xbnBlockComment,xbnDelimiter
+syntax region xbnImportGroup matchgroup=xbnDelimiter start=/(/ end=/)/ contained transparent contains=xbnImportModule,xbnImportMembers,xbnLineComment,xbnBlockComment,xbnDelimiter
+syntax region xbnImportMembers matchgroup=xbnDelimiter start=/\[/ end=/\]/ contained transparent contains=xbnImportName,xbnOperator,xbnLineComment,xbnBlockComment,xbnDelimiter
+syntax match xbnImportModule /\.\?[A-Za-z_][A-Za-z0-9_]*/ contained
+syntax match xbnImportName /[A-Za-z_][A-Za-z0-9_]*/ contained
 
 syntax match xbnLineComment excludenl /'.*$/
 syntax region xbnBlockComment start=+/\*+ end=+\*/+
@@ -58,6 +66,8 @@ highlight default link xbnStatement Statement
 highlight default link xbnDeclaration Statement
 highlight default link xbnType Type
 highlight default link xbnDeclaredType Type
+highlight default link xbnImportModule Type
+highlight default link xbnImportName Identifier
 highlight default link xbnException Type
 highlight default link xbnFunction Function
 highlight default link xbnDeclaredFunction Function

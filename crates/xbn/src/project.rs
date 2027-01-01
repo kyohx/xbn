@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use xb_semantic::{HirProgram, LibraryPlan, Module, ModuleId};
-use xb_syntax::{Diagnostic, ImportKind, Item, Name, Program};
+use xb_syntax::{Diagnostic, ImportKind, ImportSelection, Item, Name, Program};
 
 use crate::{SOURCE_EXTENSION, render};
 
@@ -31,6 +31,7 @@ struct SourceFile {
     external: bool,
     ast: Program,
     imports: HashMap<String, ModuleId>,
+    selected_imports: Vec<(xb_syntax::Import, ModuleId)>,
     complete: bool,
 }
 
@@ -127,6 +128,7 @@ impl Project {
             .map(|file| Module {
                 program: &file.ast,
                 imports: std::mem::take(&mut file.imports),
+                selected_imports: std::mem::take(&mut file.selected_imports),
             })
             .collect()
     }
@@ -189,6 +191,7 @@ impl Project {
             external: true,
             ast,
             imports,
+            selected_imports: vec![],
             complete: true,
         });
         self.symbols.insert(name.into(), package.symbols);
@@ -251,13 +254,15 @@ impl Project {
             external: false,
             ast,
             imports: HashMap::new(),
+            selected_imports: vec![],
             complete: false,
         });
         self.by_path.insert(canonical, id);
         let mut import_spans = HashMap::new();
         for import in imports {
-            let name = import.name;
-            if let Some(span) = import_spans.insert(name.text.clone(), name.span) {
+            let name = &import.name;
+            if matches!(import.selection, ImportSelection::Module)
+                && let Some(span) = import_spans.insert(name.text.clone(), name.span) {
                 return Err(self.files[id.0].render(
                     &Diagnostic::new(
                         name.span,
@@ -287,7 +292,11 @@ impl Project {
                     self.visit(import_path, Some((id, &name)))?
                 }
             };
-            self.files[id.0].imports.insert(name.text, imported);
+            if matches!(import.selection, ImportSelection::Module) {
+                self.files[id.0].imports.insert(name.text.clone(), imported);
+            } else {
+                self.files[id.0].selected_imports.push((import, imported));
+            }
         }
         self.files[id.0].complete = true;
         self.initialization_order.push(id);

@@ -244,13 +244,66 @@
     }
   },
   {
+    "type": "import_group",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "import_module",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "import_header",
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "import_group",
+          "named": true
+        },
+        {
+          "type": "import_module",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "import_members",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "import_name",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "import_module",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "import_members",
+          "named": true
+        },
         {
           "type": "module_name",
           "named": true
@@ -875,6 +928,10 @@
   {
     "type": "import",
     "named": false
+  },
+  {
+    "type": "import_name",
+    "named": true
   },
   {
     "type": "in",

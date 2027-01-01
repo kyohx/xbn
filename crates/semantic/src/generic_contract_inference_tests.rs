@@ -291,14 +291,17 @@ fn ambiguous_nominal_type_arguments_are_distinguishable_in_the_diagnostic() {
         analyze_project(
             &[
                 Module {
+                    selected_imports: Vec::new(),
                     program: &main,
                     imports: [("left".into(), ModuleId(1)), ("right".into(), ModuleId(2))].into(),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &item,
                     imports: Default::default(),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &item,
                     imports: Default::default(),
                 },
@@ -499,6 +502,7 @@ fn typed_json_results_and_abi_overloads_keep_their_distinct_inference_rules() {
         let program = xb_syntax::parse(&source).unwrap();
         analyze_project(
             &[Module {
+                selected_imports: Vec::new(),
                 program: &program,
                 imports: [Std::Json, Std::Math, Std::Regex]
                     .into_iter()
@@ -545,10 +549,12 @@ fn module_and_shadowing_receiver_supply_different_contract_evidence() {
         analyze_project(
             &[
                 Module {
+                    selected_imports: Vec::new(),
                     program: &program,
                     imports: [("util".into(), ModuleId(1))].into(),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &util,
                     imports: Default::default(),
                 },

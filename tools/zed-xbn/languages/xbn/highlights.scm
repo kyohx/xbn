@@ -1,9 +1,17 @@
 (identifier) @variable
 (function_name) @function
 (type_name) @type
-; Anchor the name so an intervening recovery ERROR cannot make it a valid import.
-(import_header . (module_name) @type)
-(import_header . (block_comment)+ . (module_name) @type)
+; Anchor names so a recovery ERROR cannot make a malformed import valid.
+(import_header . (import_module . (module_name) @type))
+(import_header . [(line_comment) (block_comment)]+ . (import_module . (module_name) @type))
+(import_header "," . (import_module . (module_name) @type))
+(import_header "," . [(line_comment) (block_comment)]+ . (import_module . (module_name) @type))
+(import_group . (import_module . (module_name) @type))
+(import_group . [(line_comment) (block_comment)]+ . (import_module . (module_name) @type))
+(import_group "," . (import_module . (module_name) @type))
+(import_group "," . [(line_comment) (block_comment)]+ . (import_module . (module_name) @type))
+(import_name) @variable
+(import_members "*" @operator)
 (constant_name) @constant
 
 (keyword) @keyword

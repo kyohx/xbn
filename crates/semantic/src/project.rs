@@ -1,6 +1,7 @@
 //! Shared project state and orchestration of module initialization and HIR generation.
 mod declarations;
 mod functions;
+pub(super) mod imports;
 mod interfaces;
 pub(crate) mod library;
 mod resolve;
@@ -35,6 +36,7 @@ impl ModuleId {
 pub struct Module<'a> {
     pub program: &'a Program,
     pub imports: HashMap<String, ModuleId>,
+    pub selected_imports: Vec<(xb_syntax::Import, ModuleId)>,
 }
 
 #[derive(Debug)]
@@ -86,10 +88,21 @@ fn analyze_modules(
 }
 
 fn analyze_with_libraries(
-    modules: &[Module<'_>], initialization_order: &[ModuleId], testing: bool, libraries: &LibraryPlan,
+    modules: &[Module<'_>],
+    initialization_order: &[ModuleId],
+    testing: bool,
+    libraries: &LibraryPlan,
 ) -> Result<(HirProgram, Vec<String>), ProjectDiagnostic> {
-    let (programs, contracts) = types::resolve(modules)?;
-    let (world, entry) = World::new(modules, &programs, contracts, testing, libraries.export.is_some())?;
+    let selected = imports::resolve(modules)?;
+    let (programs, contracts) = types::resolve(modules, &selected)?;
+    let (world, entry) = World::new(
+        modules,
+        &programs,
+        &selected,
+        contracts,
+        testing,
+        libraries.export.is_some(),
+    )?;
     let program = world.lower(initialization_order, &entry, libraries)?;
     let tests = match entry {
         EntryPoint::Main(_) | EntryPoint::Library => Vec::new(),
@@ -106,6 +119,7 @@ enum Symbol {
 
 struct Namespace<'a> {
     imports: &'a HashMap<String, ModuleId>,
+    selected: &'a imports::SelectedNames,
     contracts: HashMap<&'a str, bool>,
     symbols: HashMap<&'a str, Symbol>,
     types: HashMap<&'a str, Type>,

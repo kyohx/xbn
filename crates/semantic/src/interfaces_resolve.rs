@@ -203,7 +203,7 @@ fn lookup(
                 .ok_or_else(|| unknown(reference))?;
             (module.0, name)
         }
-        None => (caller, reference.text.as_str()),
+        None => (r.selected[caller].get(&reference.text).map_or(caller, |id| id.0), reference.text.as_str()),
     };
     let not_contract = || {
         Diagnostic::new(

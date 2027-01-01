@@ -30,11 +30,36 @@
           }
         },
         {
-          "match": "\\b(import)[ \\t]+\\.?([A-Za-z_][A-Za-z0-9_]*)",
-          "captures": {
+          "name": "meta.import.group.xbn",
+          "begin": "\\b(import)[ \\t]+(\\()",
+          "beginCaptures": {
             "1": { "name": "keyword.control.import.xbn" },
-            "2": { "name": "entity.name.namespace.xbn" }
-          }
+            "2": { "name": "punctuation.section.brackets.xbn" }
+          },
+          "end": "\\)",
+          "endCaptures": { "0": { "name": "punctuation.section.brackets.xbn" } },
+          "patterns": [
+            { "include": "#importMembers" },
+            { "include": "#comments" },
+            { "include": "#importModule" },
+            { "name": "punctuation.separator.xbn", "match": "," }
+          ]
+        },
+        {
+          "name": "meta.import.xbn",
+          "begin": "\\b(import)[ \\t]+(\\.?)([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": {
+            "1": { "name": "keyword.control.import.xbn" },
+            "2": { "name": "punctuation.separator.xbn" },
+            "3": { "name": "entity.name.namespace.xbn" }
+          },
+          "end": "$",
+          "patterns": [
+            { "include": "#importMembers" },
+            { "include": "#comments" },
+            { "include": "#importModule" },
+            { "name": "punctuation.separator.xbn", "match": "," }
+          ]
         },
         { "name": "keyword.control.import.xbn", "match": "\\bimport\\b" },
         { "name": "storage.modifier.xbn", "match": "\\bpub\\b" },
@@ -70,6 +95,26 @@
         { "name": "punctuation.section.brackets.xbn", "match": "[\\[\\]()]" },
         { "name": "punctuation.separator.xbn", "match": "[.,:]" },
         { "name": "variable.other.xbn", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "importModule": {
+      "match": "(?<![A-Za-z0-9_.])(\\.?)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "punctuation.separator.xbn" },
+        "2": { "name": "entity.name.namespace.xbn" }
+      }
+    },
+    "importMembers": {
+      "name": "meta.import.members.xbn",
+      "begin": "\\[",
+      "beginCaptures": { "0": { "name": "punctuation.section.brackets.xbn" } },
+      "end": "\\]",
+      "endCaptures": { "0": { "name": "punctuation.section.brackets.xbn" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "variable.other.xbn", "match": "[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "keyword.operator.xbn", "match": "\\*" },
+        { "name": "punctuation.separator.xbn", "match": "," }
       ]
     },
     "comments": {

@@ -143,6 +143,7 @@ impl Api {
             items.push(Item::Import(Import {
                 name: ctx.spans.name(&standard)?,
                 kind: ImportKind::Standard,
+                selection: xb_syntax::ImportSelection::Module,
             }));
         }
         Ok((

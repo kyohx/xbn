@@ -938,6 +938,7 @@ endfunc"#,
         );
         let program = xb_syntax::parse(&source).unwrap();
         let modules = [xb_semantic::Module {
+            selected_imports: Vec::new(),
             program: &program,
             imports: [(
                 "json".into(),
@@ -1288,6 +1289,7 @@ endfunc
         let ast = xb_syntax::parse(source).unwrap();
         let hir = xb_semantic::analyze_project(
             &[xb_semantic::Module {
+                selected_imports: Vec::new(),
                 program: &ast,
                 imports: std::collections::HashMap::from([(
                     "system".into(),

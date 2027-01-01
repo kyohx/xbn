@@ -196,6 +196,7 @@ fn type_evidence_survives_composed_expressions_in_legacy_templates() {
             ))?;
             analyze_project(
                 &[Module {
+                    selected_imports: Vec::new(),
                     program: &program,
                     imports: HashMap::from([(
                         "json".into(),
@@ -421,6 +422,7 @@ fn forwarding_from_standard_calls_uses_only_guaranteed_result_types() {
         ))?;
         analyze_project(
             &[Module {
+                selected_imports: Vec::new(),
                 program: &program,
                 imports: [Std::Files, Std::Net, Std::Regex, Std::Math]
                     .into_iter()
@@ -573,6 +575,7 @@ fn unconstrained_with_keeps_only_legacy_native_specializations() {
         ))?;
         analyze_project(
             &[Module {
+                selected_imports: Vec::new(),
                 program: &program,
                 imports: [Std::Files, Std::Net]
                     .into_iter()
@@ -608,6 +611,7 @@ fn standard_handle_contract_infers_its_own_type_not_an_arbitrary_result() {
         ))?;
         analyze_project(
             &[Module {
+                selected_imports: Vec::new(),
                 program: &program,
                 imports: [Std::Files, Std::Net]
                     .into_iter()

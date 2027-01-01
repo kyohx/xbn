@@ -88,6 +88,25 @@ test('local import highlighting requires a gap before the dot and none after it'
   }
 });
 
+test('selective, wildcard and grouped imports highlight each module name', () => {
+  const result = highlight(`import math[sqrt, PI], .local[Cell]
+import (
+    string,
+    http [*],
+    .helpers [
+        greet,
+        make,
+    ],
+)
+print(math_value)`);
+  for (const name of ['math', 'local', 'string', 'http', 'helpers']) result.has(name, 'type');
+  for (const name of ['sqrt', 'PI', 'Cell', 'greet', 'make']) result.has(name, 'variable');
+  result.has('*', 'operator');
+  result.has('math_value', 'variable');
+  const pairs = brackets.matches(result.tree.rootNode);
+  assert.ok(pairs.length >= 6);
+});
+
 test('function calls, explicit generic arguments and qualified calls', () => {
   for (const [source, name] of [
     ['custom(value)', 'custom'], ['identity[str](text)', 'identity'],
