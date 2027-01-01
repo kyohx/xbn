@@ -1,0 +1,19 @@
+import (
+    math[PI, sin,],
+    .sample [Count, Box, value,],
+    .sample[*],
+    .counter[current],
+    .palette[Color, flip,],
+    .sample,
+)
+
+const initial: float = PI
+func main()
+    let count: Count = value()
+    let box = Box(count)
+    let read: func()->int = current
+    let color: Color = flip(Color.Blue)
+    print(box.value, read(), sample.value(), color == Color.Red, sin(initial) < 0.00001)
+    let value = 9
+    print(value)
+endfunc

@@ -4,6 +4,7 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
     let program = xb_syntax::parse(source)?;
     analyze_project(
         &[Module {
+            selected_imports: Vec::new(),
             program: &program,
             imports: HashMap::from([(
                 "json".into(),
@@ -104,14 +105,17 @@ fn distinct_module_declarations_do_not_unify() {
     let result = analyze_project(
         &[
             Module {
+                selected_imports: Vec::new(),
                 program: &main,
                 imports: HashMap::from([("a".into(), ModuleId(1)), ("b".into(), ModuleId(2))]),
             },
             Module {
+                selected_imports: Vec::new(),
                 program: &a,
                 imports: HashMap::new(),
             },
             Module {
+                selected_imports: Vec::new(),
                 program: &a,
                 imports: HashMap::new(),
             },

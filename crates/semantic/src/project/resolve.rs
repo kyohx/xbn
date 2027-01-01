@@ -7,6 +7,16 @@ impl<'a> World<'a> {
         module: ModuleId,
         name: &Name,
     ) -> Result<Option<Binding>, Diagnostic> {
+        if let Some(standard) = self
+            .selected_module(module, name)
+            .and_then(ModuleId::standard)
+            && let Some((ty, word)) = standard.constant(&name.text)
+        {
+            return Ok(Some(Binding {
+                ty: standard::language_type(ty),
+                value: BindingValue::Constant(ConstantValue::Word(word)),
+            }));
+        }
         let binding = match self.modules[module.0].symbols.get(name.text.as_str()) {
             Some(Symbol::Constant(id)) => {
                 let (ty, value) = self.constants[*id]
@@ -65,8 +75,12 @@ impl<'a> World<'a> {
         qualifier: Option<&Name>,
         name: &Name,
     ) -> Option<Type> {
-        let namespace = if let Some(qualifier) = qualifier {
-            let module = self.modules[caller.0].imports.get(&qualifier.text)?;
+        let foreign = if let Some(qualifier) = qualifier {
+            Some(*self.modules[caller.0].imports.get(&qualifier.text)?)
+        } else {
+            self.selected_module(caller, name)
+        };
+        let namespace = if let Some(module) = foreign {
             if let Some(module) = module.standard() {
                 return xb_abi::standard::PublicType::named(module, &name.text)
                     .map(standard::public_type);
@@ -325,6 +339,10 @@ impl<'a> World<'a> {
             .ok_or_else(|| unknown(name))
     }
 
+    pub(crate) fn selected_module(&self, module: ModuleId, name: &Name) -> Option<ModuleId> {
+        self.modules[module.0].selected.get(&name.text).copied()
+    }
+
     pub(crate) fn standard_module(
         &self,
         module: ModuleId,
@@ -338,8 +356,11 @@ impl<'a> World<'a> {
     }
 
     pub(crate) fn has_function(&self, module: ModuleId, name: &Name) -> bool {
+        let target = self.selected_module(module, name).unwrap_or(module);
         matches!(
-            self.modules[module.0].symbols.get(name.text.as_str()),
+            self.modules
+                .get(target.0)
+                .and_then(|ns| ns.symbols.get(name.text.as_str())),
             Some(Symbol::Functions(_))
         )
     }
@@ -361,7 +382,7 @@ impl<'a> World<'a> {
                         format!("インポートしていないモジュールです: {}", qualifier.text),
                     )
                 })?,
-            None => caller,
+            None => self.selected_module(caller, name).unwrap_or(caller),
         };
         let Some(Symbol::Functions(group)) = self
             .modules
@@ -373,7 +394,9 @@ impl<'a> World<'a> {
         let functions = group
             .iter()
             .map(|&id| &self.functions[id])
-            .filter(move |function| qualifier.is_none() || function.ast.public);
+            .filter(move |function| {
+                (qualifier.is_none() && caller == module) || function.ast.public
+            });
         let mut functions = functions.peekable();
         if functions.peek().is_none() {
             return Err(Diagnostic::new(

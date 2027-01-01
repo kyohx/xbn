@@ -4,6 +4,7 @@ fn check(src: &str) -> Result<(), Diagnostic> {
     let p = xb_syntax::parse(src)?;
     check_project(
         &[Module {
+            selected_imports: Vec::new(),
             program: &p,
             imports: p
                 .items
@@ -153,10 +154,12 @@ fn calls_use_parameters_not_physical_slots_including_alias_and_foreign_types() {
         check_project(
             &[
                 Module {
+                    selected_imports: Vec::new(),
                     program: &p,
                     imports: HashMap::from([("lib".into(), ModuleId(1))]),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &lib,
                     imports: HashMap::new(),
                 },

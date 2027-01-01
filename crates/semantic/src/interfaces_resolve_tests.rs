@@ -8,6 +8,7 @@ fn declarations(sources: &[&str]) -> Result<InterfaceContracts, ProjectDiagnosti
     let modules: Vec<_> = programs
         .iter()
         .map(|program| Module {
+            selected_imports: Vec::new(),
             program,
             imports: ["left", "right"]
                 .iter()
@@ -16,7 +17,7 @@ fn declarations(sources: &[&str]) -> Result<InterfaceContracts, ProjectDiagnosti
                 .collect(),
         })
         .collect();
-    resolve(&modules).map(|(_, c)| c)
+    resolve(&modules, &crate::project::imports::resolve(&modules)?).map(|(_, c)| c)
 }
 
 #[test]

@@ -81,6 +81,28 @@ impl Module {
         Some((Type::Float, value.to_bits() as i64))
     }
 
+    /// Enumerate public function names, including overloads, in declaration order.
+    pub fn function_names(self) -> impl Iterator<Item = &'static str> {
+        FUNCTIONS
+            .iter()
+            .filter(move |f| f.module == self)
+            .map(|f| f.name)
+            .chain(
+                (self == Self::Json)
+                    .then_some(["encode", "decode"])
+                    .into_iter()
+                    .flatten(),
+            )
+    }
+
+    pub fn constant_names(self) -> &'static [&'static str] {
+        if self == Self::Math {
+            &["PI", "E"]
+        } else {
+            &[]
+        }
+    }
+
     pub fn functions(self, name: &str) -> impl Iterator<Item = &'static Function> {
         FUNCTIONS
             .iter()
@@ -112,6 +134,25 @@ pub const ZONE_LOCAL: i64 = 0;
 pub const ZONE_UTC: i64 = 1;
 
 impl PublicType {
+    pub const ALL: [Self; 16] = [
+        Self::File,
+        Self::TcpStream,
+        Self::TcpListener,
+        Self::UdpSocket,
+        Self::ProcessResult,
+        Self::Datagram,
+        Self::Json,
+        Self::Date,
+        Self::Time,
+        Self::DateTime,
+        Self::Zone,
+        Self::Duration,
+        Self::Options,
+        Self::Response,
+        Self::Regex,
+        Self::Url,
+    ];
+
     pub fn module(self) -> Module {
         match self {
             Self::File => Module::Files,
@@ -149,26 +190,9 @@ impl PublicType {
     }
 
     pub fn named(module: Module, name: &str) -> Option<Self> {
-        [
-            Self::File,
-            Self::TcpStream,
-            Self::TcpListener,
-            Self::UdpSocket,
-            Self::ProcessResult,
-            Self::Datagram,
-            Self::Json,
-            Self::Date,
-            Self::Time,
-            Self::DateTime,
-            Self::Zone,
-            Self::Duration,
-            Self::Options,
-            Self::Response,
-            Self::Regex,
-            Self::Url,
-        ]
-        .into_iter()
-        .find(|ty| ty.module() == module && ty.name() == name)
+        Self::ALL
+            .into_iter()
+            .find(|ty| ty.module() == module && ty.name() == name)
     }
 
     pub fn enum_members(self) -> Option<&'static [(&'static str, i64)]> {

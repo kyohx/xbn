@@ -1,0 +1,16 @@
+' 公開名の取り込みと複数のモジュール指定を使い分ける。
+import (
+    string,
+    math [
+        sqrt,
+        PI,
+    ],
+    url[*],
+)
+
+' 文字列と数値を処理し、検索語をエスケープする。
+func main()
+    print(string.trim("  hello  "))
+    print(int(sqrt(9.0)), PI > 3.0)
+    print(escape("A B"))
+endfunc

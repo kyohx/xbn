@@ -18,6 +18,7 @@ struct Scope<'a> {
 
 pub(super) fn resolve(
     modules: &[Module<'_>],
+    selected: &[super::project::imports::SelectedNames],
 ) -> Result<(Vec<Program>, InterfaceContracts), ProjectDiagnostic> {
     let mut names = Vec::with_capacity(modules.len());
     for (index, module) in modules.iter().enumerate() {
@@ -43,6 +44,7 @@ pub(super) fn resolve(
     }
     let mut resolver = Resolver {
         modules,
+        selected,
         names,
         contracts: InterfaceContracts::default(),
     };
@@ -267,6 +269,7 @@ fn enum_type_arguments(name: &Name) -> Diagnostic {
 
 struct Resolver<'a, 'b> {
     modules: &'a [Module<'b>],
+    selected: &'a [super::project::imports::SelectedNames],
     names: Vec<HashMap<&'b str, usize>>,
     contracts: InterfaceContracts,
 }
@@ -335,7 +338,9 @@ impl Resolver<'_, '_> {
                         .map(|id| id.0)
                         .ok_or_else(|| unknown(module))?
                 } else {
-                    caller
+                    self.selected[caller]
+                        .get(&name.text)
+                        .map_or(caller, |id| id.0)
                 };
                 if let Some(module) = ModuleId(index).standard() {
                     let standard = xb_abi::standard::PublicType::named(module, &name.text)
@@ -371,7 +376,7 @@ impl Resolver<'_, '_> {
                         type_params,
                         public,
                         ..
-                    } if module.is_none() || *public => {
+                    } if module.is_none() && index == caller || *public => {
                         if id.arguments.len() != type_params.len() {
                             return Err(Diagnostic::new(
                                 name.span,
@@ -392,16 +397,20 @@ impl Resolver<'_, '_> {
                         }
                         Type::NativeReference(id)
                     }
-                    Item::Enum { public, .. } if module.is_none() || *public => {
+                    Item::Enum { public, .. } if module.is_none() && index == caller || *public => {
                         if !id.arguments.is_empty() {
                             return Err(enum_type_arguments(name));
                         }
                         Type::Enum(id)
                     }
-                    Item::Interface { public, .. } if module.is_none() || *public => {
+                    Item::Interface { public, .. }
+                        if module.is_none() && index == caller || *public =>
+                    {
                         return Err(interfaces::value_type(name));
                     }
-                    Item::Alias { public, ty, .. } if module.is_none() || *public => {
+                    Item::Alias { public, ty, .. }
+                        if module.is_none() && index == caller || *public =>
+                    {
                         if !id.arguments.is_empty() {
                             return Err(concrete_type_arguments(name));
                         }

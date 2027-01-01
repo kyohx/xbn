@@ -47,6 +47,7 @@ endfunc
     )
     .unwrap();
     let module = Module {
+        selected_imports: Vec::new(),
         program: &source,
         imports: HashMap::new(),
     };
@@ -91,10 +92,12 @@ endfunc
     .unwrap();
     let modules = [
         Module {
+            selected_imports: Vec::new(),
             program: &client,
             imports: HashMap::from([("demo".into(), ModuleId(1))]),
         },
         Module {
+            selected_imports: Vec::new(),
             program: &api,
             imports: HashMap::new(),
         },

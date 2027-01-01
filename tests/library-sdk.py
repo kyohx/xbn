@@ -280,6 +280,14 @@ def main():
         check_native_rejections(args.xbn, app, consume)
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
+        # Select public function/type names without introducing a qualifier.
+        selected = app / "selected.xbn"
+        selected.write_text((app / "main.xbn").read_text().replace(
+            "import words\nimport counts",
+            "import (words[*], counts[sum_values, startup_count, fail], words[decorate],)", 1
+        ).replace("words.", "").replace("counts.", ""))
+        run(args.xbn, "check", selected.name, **consume)
+        assert run(args.xbn, "run", selected.name, capture_output=True, **consume).stdout == expected
         # Archive ownership validation must be independent of import order.
         reverse = app / "reverse.xbn"
         reverse.write_text((app / "main.xbn").read_text().replace(
@@ -294,25 +302,28 @@ def main():
         # their exports. Test the exact cleanup order, status, and primary error.
         # An earlier XBN module keeps a native owner across initialization
         # of counts; even an initialization failure must destroy it once.
-        (app / "held.xbn").write_text("""import words
-let retained = words.new_counter(123)
-pub func retained_counter() -> words.Counter
+        (app / "held.xbn").write_text("""import words[Counter, new_counter]
+let retained = new_counter(123)
+pub func retained_counter() -> Counter
     return retained
 endfunc
 """)
         lifetime = app / "lifetime.xbn"
-        lifetime.write_text("""import words
-import .held
-import counts
-import env
-import system
+        lifetime.write_text("""import (
+    words[stream_ints],
+    .held[retained_counter],
+    counts[*],
+    words[Counter],
+    env,
+    system,
+)
 func main()
-    with manager = held.retained_counter()
+    with manager = retained_counter()
         if manager.value() != 123 then
             throw Error("lost native owner")
         endif
         let mode = env.get("XBN_TEST_SDK_BODY") ?? ""
-        for value in words.stream_ints(1234, 3, 0)
+        for value in stream_ints(1234, 3, 0)
             if value != 1234 then
                 throw Error("unexpected stream position")
             endif

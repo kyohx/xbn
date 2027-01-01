@@ -267,3 +267,134 @@ fn func(
         thread_safe: safe(owner, &f.name.text, ordinal),
     })
 }
+
+/// Keep the serialized public API independent of the source's import spelling.
+/// The wire format already uses standard-module-qualified type names.
+pub(super) fn qualify_selected_standard_types(api: &mut Api, root: &Program) -> Result<(), String> {
+    use xb_abi::standard::{Module, PublicType};
+    use xb_syntax::{ImportKind, ImportSelection};
+    let mut selected = HashMap::new();
+    let mut qualified = HashSet::new();
+    for item in &root.items {
+        let Item::Import(import) = item else { continue };
+        if import.kind != ImportKind::Standard {
+            continue;
+        }
+        let Some(module) = Module::named(&import.name.text) else {
+            continue;
+        };
+        match &import.selection {
+            ImportSelection::Module => {
+                qualified.insert(module.name());
+            }
+            selection => {
+                for ty in PublicType::ALL.iter().filter(|ty| ty.module() == module) {
+                    if matches!(selection, ImportSelection::All(_))
+                        || matches!(selection, ImportSelection::Names(names) if names.iter().any(|n| n.text == ty.name()))
+                    {
+                        if let Some(previous) = selected.insert(ty.name(), module.name()) {
+                            if previous != module.name() {
+                                return Err(format!(
+                                    "ambiguous imported public type: {}",
+                                    ty.name()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Do not change existing encoding or lookup paths without selected names.
+    if selected.is_empty() {
+        return Ok(());
+    }
+    fn ty(
+        value: &mut Ty,
+        selected: &HashMap<&str, &str>,
+        qualified: &HashSet<&str>,
+    ) -> Result<(), String> {
+        match value {
+            Ty::Name(name) => {
+                if let Some((module, _)) = name.split_once('.') {
+                    if !qualified.contains(module) {
+                        return Err(format!(
+                            "public type uses a nonstandard or unimported module: {module}"
+                        ));
+                    }
+                } else if let Some(module) = selected.get(name.as_str()) {
+                    *name = format!("{module}.{name}");
+                }
+            }
+            Ty::Array(e, _) | Ty::Set(e) | Ty::Stream(e) | Ty::Optional(e) => {
+                ty(e, selected, qualified)?
+            }
+            Ty::Dict(k, v) => {
+                ty(k, selected, qualified)?;
+                ty(v, selected, qualified)?;
+            }
+            Ty::Function(p, r) => {
+                for t in p {
+                    ty(t, selected, qualified)?;
+                }
+                if let Some(t) = r {
+                    ty(t, selected, qualified)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut apply = |t: &mut Ty| ty(t, &selected, &qualified);
+    fn params(
+        p: &mut [Param],
+        apply: &mut impl FnMut(&mut Ty) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for p in p {
+            apply(&mut p.ty)?;
+        }
+        Ok(())
+    }
+    fn funcs(
+        f: &mut [Func],
+        apply: &mut impl FnMut(&mut Ty) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for f in f {
+            params(&mut f.params, apply)?;
+            if let Some(t) = &mut f.result {
+                apply(t)?;
+            }
+        }
+        Ok(())
+    }
+    fn contracts(
+        c: &mut [Contract],
+        apply: &mut impl FnMut(&mut Ty) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for c in c {
+            for t in &mut c.arguments {
+                apply(t)?;
+            }
+        }
+        Ok(())
+    }
+    funcs(&mut api.functions, &mut apply)?;
+    for a in &mut api.aliases {
+        apply(&mut a.ty)?;
+    }
+    for i in &mut api.interfaces {
+        funcs(&mut i.methods, &mut apply)?;
+    }
+    for r in &mut api.structs {
+        params(&mut r.fields, &mut apply)?;
+        if let Some(p) = &mut r.constructor {
+            params(p, &mut apply)?;
+        }
+        funcs(&mut r.methods, &mut apply)?;
+        contracts(&mut r.implements, &mut apply)?;
+    }
+    for r in &mut api.native_methods {
+        funcs(&mut r.methods, &mut apply)?;
+        contracts(&mut r.implements, &mut apply)?;
+    }
+    Ok(())
+}

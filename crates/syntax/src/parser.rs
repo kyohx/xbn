@@ -86,46 +86,12 @@ impl Parser<'_> {
         while self.current().kind != Kind::Eof {
             let item = match self.current().kind {
                 Kind::Import => {
-                    let keyword_end = self.current().span.end;
-                    self.cursor += 1;
-                    let kind = if self.take(Kind::Dot) {
-                        let dot = self.tokens[self.cursor - 1].span;
-                        if !self
-                            .source
-                            .as_bytes()
-                            .get(keyword_end)
-                            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-                        {
-                            return Err(Diagnostic::new(
-                                dot,
-                                "`import` と `.` の間には空白が必要です".into(),
-                            )
-                            .with_hint("`import .名前` と書いてください"));
-                        }
-                        if self.current().kind == Kind::Dot {
-                            return Err(Diagnostic::new(
-                                self.current().span,
-                                "複数のドットによる import の階層指定は未対応です".into(),
-                            )
-                            .with_hint("ローカルモジュールは `import .名前` と書いてください"));
-                        }
-                        if self.current().kind == Kind::Ident
-                            && self.current().span.start != dot.end
-                        {
-                            return Err(Diagnostic::new(
-                                self.current().span,
-                                "`.` とモジュール名の間に空白やコメントは書けません".into(),
-                            )
-                            .with_hint("`import .名前` と書いてください"));
-                        }
-                        crate::ImportKind::Local
-                    } else {
-                        crate::ImportKind::Standard
-                    };
-                    Item::Import(crate::Import {
-                        name: self.name()?,
-                        kind,
-                    })
+                    self.import_items(&mut items)?;
+                    end = self.tokens[self.cursor - 1].span;
+                    if self.current().kind != Kind::Eof {
+                        self.line_end()?;
+                    }
+                    continue;
                 }
                 Kind::Let | Kind::Const => Item::Declaration(self.declaration()?),
                 Kind::Struct => self.struct_item()?,
@@ -150,6 +116,89 @@ impl Parser<'_> {
         Ok(Program {
             span: start.through(end),
             items,
+        })
+    }
+
+    fn import_items(&mut self, items: &mut Vec<Item>) -> Result<(), Diagnostic> {
+        let keyword_end = self.current().span.end;
+        self.cursor += 1;
+        let grouped = self.take(Kind::LeftParen);
+        if grouped && !self.source.as_bytes().get(keyword_end)
+            .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            return Err(Diagnostic::new(self.tokens[self.cursor - 1].span,
+                "`import` と `(` の間には空白が必要です".into()));
+        }
+        let mut first = true;
+        loop {
+            items.push(Item::Import(
+                self.import_item((first && !grouped).then_some(keyword_end))?,
+            ));
+            first = false;
+            if !self.take(Kind::Comma) || (grouped && self.current().kind == Kind::RightParen) {
+                break;
+            }
+        }
+        if grouped {
+            self.expect(Kind::RightParen, "`)`")?;
+        }
+        Ok(())
+    }
+
+    fn import_item(&mut self, keyword_end: Option<usize>) -> Result<crate::Import, Diagnostic> {
+        use crate::ImportSelection;
+        let kind = if self.take(Kind::Dot) {
+            let dot = self.tokens[self.cursor - 1].span;
+            if let Some(keyword_end) = keyword_end
+                && !self
+                    .source
+                    .as_bytes()
+                    .get(keyword_end)
+                    .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+            {
+                return Err(
+                    Diagnostic::new(dot, "`import` と `.` の間には空白が必要です".into())
+                        .with_hint("`import .名前` と書いてください"),
+                );
+            }
+            if self.current().kind == Kind::Dot {
+                return Err(Diagnostic::new(
+                    self.current().span,
+                    "複数のドットによる import の階層指定は未対応です".into(),
+                )
+                .with_hint("ローカルモジュールは `import .名前` と書いてください"));
+            }
+            if self.current().kind == Kind::Ident && self.current().span.start != dot.end {
+                return Err(Diagnostic::new(
+                    self.current().span,
+                    "`.` とモジュール名の間に空白やコメントは書けません".into(),
+                )
+                .with_hint("`import .名前` と書いてください"));
+            }
+            crate::ImportKind::Local
+        } else {
+            crate::ImportKind::Standard
+        };
+        let name = self.name()?;
+        let selection = if self.take(Kind::LeftBracket) {
+            let selected = if self.take(Kind::Star) {
+                ImportSelection::All(self.tokens[self.cursor - 1].span)
+            } else {
+                let mut names = vec![self.member_name()?];
+                while self.take(Kind::Comma) && self.current().kind != Kind::RightBracket {
+                    names.push(self.member_name()?);
+                }
+                ImportSelection::Names(names)
+            };
+            self.expect(Kind::RightBracket, "`]`")?;
+            selected
+        } else {
+            ImportSelection::Module
+        };
+        Ok(crate::Import {
+            name,
+            kind,
+            selection,
         })
     }
 
@@ -1681,6 +1730,51 @@ mod tests {
             "interface A\nfunc f() -> int\n",
         ] {
             assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn import_groups_preserve_order_and_selection() {
+        use crate::ImportSelection;
+        let source =
+            "import (math, .sample [first,\n second,], .other[*],)\nimport string[trim], gc";
+        let program = parse(source).unwrap();
+        let imports = program
+            .items
+            .iter()
+            .map(|item| {
+                let Item::Import(import) = item else { panic!() };
+                import
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            imports
+                .iter()
+                .map(|i| i.name.text.as_str())
+                .collect::<Vec<_>>(),
+            ["math", "sample", "other", "string", "gc"]
+        );
+        assert!(matches!(imports[0].selection, ImportSelection::Module));
+        assert!(
+            matches!(&imports[1].selection, ImportSelection::Names(names) if names.iter().map(|n| n.text.as_str()).collect::<Vec<_>>() == ["first", "second"])
+        );
+        assert!(matches!(imports[2].selection, ImportSelection::All(_)));
+        assert_eq!(imports[1].kind, crate::ImportKind::Local);
+        for invalid in [
+            "import ()",
+            "import(math)",
+            "import math[]",
+            "import (math,,)",
+            "import math[* , PI]",
+            "import math[PI,*]",
+            "import math[PI][E]",
+            "import (math,(gc))",
+            "import math,",
+            "import math,\ngc",
+            "import math. PI",
+            "import math[[PI]]",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
         }
     }
 

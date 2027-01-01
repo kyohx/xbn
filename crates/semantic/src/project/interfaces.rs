@@ -12,7 +12,12 @@ impl<'a> World<'a> {
         let ns = &self.modules[caller.0];
         match qualifier {
             None => {
-                ns.contracts.contains_key(name.text.as_str())
+                self.selected_module(caller, name)
+                    .and_then(|id| self.modules.get(id.0))
+                    .and_then(|ns| ns.contracts.get(name.text.as_str()))
+                    .copied()
+                    .unwrap_or(false)
+                    || ns.contracts.contains_key(name.text.as_str())
                     || (matches!(name.text.as_str(), closeable::NAME | context_manager::NAME)
                         && !ns.types.contains_key(name.text.as_str())
                         && !ns.symbols.contains_key(name.text.as_str()))

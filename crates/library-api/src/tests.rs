@@ -482,3 +482,13 @@ fn shared_structure_reference_cannot_cross_public_package_api() {
         assert!(crate::encode("sample", &program).unwrap_err().contains("shared structure references"), "{declaration}");
     }
 }
+
+#[test]
+fn selected_standard_type_names_keep_the_same_wire_api() {
+    let qualified = parse("import datetime\npub alias Dates = datetime.Date[]\npub func when() -> datetime.DateTime?\nendfunc").unwrap();
+    let selected = parse("import datetime[Date, DateTime]\npub alias Dates = Date[]\npub func when() -> DateTime?\nendfunc").unwrap();
+    assert_eq!(
+        encode("sample", &qualified).unwrap(),
+        encode("sample", &selected).unwrap()
+    );
+}

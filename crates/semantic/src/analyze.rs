@@ -5,6 +5,7 @@ use super::*;
 pub fn analyze(program: &Program) -> Result<HirProgram, Diagnostic> {
     analyze_project(
         &[Module {
+            selected_imports: Vec::new(),
             program,
             imports: HashMap::new(),
         }],

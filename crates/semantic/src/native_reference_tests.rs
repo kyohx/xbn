@@ -72,6 +72,7 @@ fn check_with_sdk(source: &str, a: Program, b: Program) -> Result<HirProgram, Di
     analyze_linked_project(
         &[
             Module {
+                selected_imports: Vec::new(),
                 program: &program,
                 imports: HashMap::from([
                     ("alpha".into(), ModuleId(1)),
@@ -83,10 +84,12 @@ fn check_with_sdk(source: &str, a: Program, b: Program) -> Result<HirProgram, Di
                 ]),
             },
             Module {
+                selected_imports: Vec::new(),
                 program: &a,
                 imports: HashMap::new(),
             },
             Module {
+                selected_imports: Vec::new(),
                 program: &b,
                 imports: HashMap::new(),
             },

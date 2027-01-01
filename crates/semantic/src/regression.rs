@@ -9,6 +9,7 @@ fn check(source: &str) -> Result<HirProgram, Diagnostic> {
         .collect();
     analyze_project(
         &[Module {
+            selected_imports: Vec::new(),
             program: &program,
             imports,
         }],
@@ -508,10 +509,12 @@ fn foreign_struct_default_diagnostics_use_the_declaring_module() {
         let error = analyze_project(
             &[
                 Module {
+                    selected_imports: Vec::new(),
                     program: &entry,
                     imports: HashMap::from([("values".into(), ModuleId(1))]),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &library,
                     imports: HashMap::new(),
                 },

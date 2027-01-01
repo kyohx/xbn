@@ -1424,10 +1424,12 @@ endfunc
         let (hir, _) = analyze_linked_project(
             &[
                 Module {
+                    selected_imports: Vec::new(),
                     program: &source,
                     imports: HashMap::from([("sdk".into(), ModuleId(1))]),
                 },
                 Module {
+                    selected_imports: Vec::new(),
                     program: &sdk,
                     imports: HashMap::new(),
                 },

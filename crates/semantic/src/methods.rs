@@ -464,10 +464,12 @@ mod tests {
         .unwrap();
         let modules = [
             Module {
+                selected_imports: Vec::new(),
                 program: &main,
                 imports: HashMap::from([("lib".into(), ModuleId(1))]),
             },
             Module {
+                selected_imports: Vec::new(),
                 program: &lib,
                 imports: HashMap::new(),
             },

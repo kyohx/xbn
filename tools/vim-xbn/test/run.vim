@@ -30,6 +30,19 @@ try
   for line in [3, 4, 5]
     call s:Group(line, 'import', 'xbnDeclaration')
   endfor
+  call s:Open(['import math[sqrt, PI], .local[Cell]', 'import (', '  string,', '  http [*],', '  .helpers [', '    greet,', '    make,', '  ],', ')', 'let ok = true'])
+  call s:Group(1, 'math', 'xbnImportModule')
+  call s:Group(1, 'sqrt', 'xbnImportName')
+  call s:Group(1, 'local', 'xbnImportModule')
+  call s:Group(1, 'Cell', 'xbnImportName')
+  call s:Group(3, 'string', 'xbnImportModule')
+  call s:Group(4, 'http', 'xbnImportModule')
+  call s:Group(4, '*', 'xbnOperator')
+  call s:Group(5, 'helpers', 'xbnImportModule')
+  call s:Group(6, 'greet', 'xbnImportName')
+  call s:Group(7, 'make', 'xbnImportName')
+  call s:Group(10, 'let', 'xbnDeclaration')
+  call s:Group(10, 'true', 'xbnBoolean')
   enew!
   " BufRead and BufNewFile, including names containing spaces.
   execute 'edit ' . fnameescape(s:plugin . '/test/fixtures/highlights.xbn')
@@ -105,7 +118,7 @@ try
   " Every plugin group delegates its color to a standard Vim group.
   for [group, target] in items({
         \ 'Statement': 'Statement', 'Declaration': 'Statement', 'Type': 'Type',
-        \ 'DeclaredType': 'Type', 'Exception': 'Type', 'Function': 'Function',
+        \ 'DeclaredType': 'Type', 'ImportModule': 'Type', 'ImportName': 'Identifier', 'Exception': 'Type', 'Function': 'Function',
         \ 'DeclaredFunction': 'Function', 'Builtin': 'Function', 'Boolean': 'Boolean',
         \ 'Null': 'Constant', 'Number': 'Number', 'Operator': 'Operator',
         \ 'Delimiter': 'Delimiter', 'LineComment': 'Comment', 'BlockComment': 'Comment',

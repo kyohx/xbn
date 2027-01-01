@@ -98,6 +98,27 @@ test('import highlighting requires a separator and at most one dot', () => {
   assert.equal(highlight('"import.sample"').lines[0].scope('sample'), 'string.quoted.double.xbn');
 });
 
+test('selective, wildcard and grouped imports highlight each module name', () => {
+  const { lines } = highlight(`import math[sqrt, PI], .local[Cell]
+import (
+    string,
+    http [*],
+    .helpers [
+        greet,
+        make,
+    ],
+)
+let ok = true`);
+  for (const [line, name] of [[0, 'math'], [0, 'local'], [2, 'string'], [3, 'http'], [4, 'helpers']]) {
+    assert.equal(lines[line].scope(name), 'entity.name.namespace.xbn');
+  }
+  for (const [line, name] of [[0, 'sqrt'], [0, 'PI'], [0, 'Cell'], [5, 'greet'], [6, 'make']]) {
+    assert.equal(lines[line].scope(name), 'variable.other.xbn');
+  }
+  assert.equal(lines[3].scope('*'), 'keyword.operator.xbn');
+  assert.equal(lines[9].scope('let'), 'storage.type.xbn');
+});
+
 test('integer division is an operator, comments do not nest', () => {
   const { lines } = highlight("let n = 8 // 2 ' comment\n/* outer /* inner\n*/ print(n)");
   assert.equal(lines[0].scope('//'), 'keyword.operator.xbn');

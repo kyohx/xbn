@@ -114,8 +114,10 @@ impl NamedCall<'_> {
         module == StandardModule::Json && matches!(self.name.text.as_str(), "decode" | "encode")
     }
     pub(super) fn standard(self, a: &Analyzer<'_, '_>) -> Option<StandardModule> {
-        self.module
-            .and_then(|q| a.world.standard_module(a.module, q))
+        match self.module {
+            Some(q) => a.world.standard_module(a.module, q),
+            None => a.world.selected_module(a.module, self.name).and_then(ModuleId::standard),
+        }
     }
     pub(super) fn record(self, a: &Analyzer<'_, '_>) -> Option<xb_syntax::Nominal> {
         match a.world.type_named(a.module, self.module, self.name) {

@@ -62,6 +62,7 @@ fn encode_api(
     references: &[String],
 ) -> Result<Vec<u8>, String> {
     let mut api = Api::from_program(module, root, safe, references)?;
+    encode::qualify_selected_standard_types(&mut api, root)?;
     if !references.is_empty() {
         api.native_ref_abi = Some(wire::NativeRefAbi::OpaqueV1);
         api.native_refs = references.to_vec();
