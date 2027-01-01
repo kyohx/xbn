@@ -7,6 +7,26 @@ struct Node
     next_node: &Node? = null
 endstruct
 
+func make_self_cycle(n: int) -> &Node
+    let node = &Node(n)
+    node.next_node = node
+    return node
+endfunc
+
+let fail_default = false
+
+func number_default() -> int
+    if fail_default then
+        throw ValueError("default failed")
+    endif
+    return 1
+endfunc
+
+struct Defaults
+    root: &Node = make_self_cycle(61)
+    number: int = number_default()
+endstruct
+
 struct Owner
     root: &Node
 
@@ -48,10 +68,23 @@ func failed_creation()
     endtry
 endfunc
 
+func failed_default_creation()
+    let old = &Defaults()
+    fail_default = true
+    try
+        old = &Defaults()
+    catch e: ValueError
+        print(old.root.number, support.drain() > 0)
+    endtry
+    fail_default = false
+endfunc
+
 func main()
     cycles()
     print(support.drain() > 0, gc.pending())
     failed_creation()
+    print(support.drain() > 0, gc.pending())
+    failed_default_creation()
     print(support.drain() > 0, gc.pending())
     try
         let gone = &Owner(2)

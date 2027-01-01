@@ -38,6 +38,10 @@ func relay(value: &Counter) -> &Counter
     return value
 endfunc
 
+func shared_box[T](item: T) -> &Box[T]
+    return &Box[T](item)
+endfunc
+
 func unwrap[T](box: &Box[T]) -> T
     return box.item
 endfunc
@@ -86,7 +90,7 @@ func test_shared_storage_and_calls()
     let box = Box[&Counter](c)
     let box2 = box
     box2.item.increment()
-    let rbox = &Box[Counter](Counter(100))
+    let rbox = shared_box(Counter(100))
     let alias_box = rbox
     rbox.item.value += 1
     let op_box: &Box[Counter]? = rbox
@@ -110,6 +114,36 @@ func test_shared_storage_and_calls()
     let old = reading
     reading.bump()
     test.assert_equal(old.value, 31)
+
+    func captured()
+        c.increment()
+    endfunc
+    captured()
+    test.assert_equal(c.value, 14)
+endfunc
+
+let effects = 0
+
+struct Temporary
+    value: int
+
+    init(n: int)
+        self.value = n
+        effects += n
+    endinit
+
+    func bump()
+        effects += self.value
+    endfunc
+endstruct
+
+func test_temporary_shared_receivers()
+    effects = 0
+    &Temporary(1)
+    &Temporary(2).bump()
+    &Temporary(3).value = 99
+    test.assert_equal(&Temporary(4).value, 4)
+    test.assert_equal(effects, 12)
 endfunc
 
 struct Guard implements Closeable, ContextManager[int]

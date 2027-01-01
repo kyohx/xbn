@@ -125,5 +125,7 @@ gc_case shared-struct 1 0 23 <<'OUTPUT'
 true false
 53 true
 true false
+61 true
+true false
 exit true false
 OUTPUT

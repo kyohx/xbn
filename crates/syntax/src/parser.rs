@@ -759,7 +759,7 @@ impl Parser<'_> {
         let start = self.current().span;
         let kind = match self.current().kind {
             Kind::Let | Kind::Const => StmtKind::Declare(self.declaration()?),
-            Kind::Ident | Kind::Byte | Kind::Str | Kind::LeftParen => {
+            Kind::Ident | Kind::Byte | Kind::Str | Kind::LeftParen | Kind::BitAnd => {
                 let expr = self.expression(0)?;
                 let operator = match self.current().kind {
                     Kind::PlusEqual => Some(BinaryOp::Add),

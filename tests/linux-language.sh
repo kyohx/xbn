@@ -42,7 +42,7 @@ check_xbn_test "$fixtures/m8/interfaces/test_generic_contracts.xbn" 2
 
 check_xbn_test "$fixtures/m8/interfaces/test_context_manager.xbn" 4
 
-check_xbn_test "$fixtures/m8/shared-struct/test_shared_struct.xbn" 2
+check_xbn_test "$fixtures/m8/shared-struct/test_shared_struct.xbn" 3
 
 build examples/logged-file.xbn
 mkdir -p "$workdir/logged-example"
