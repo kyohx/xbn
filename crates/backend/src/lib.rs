@@ -76,10 +76,12 @@ fn emit_for_target(
         .parse()
         .map_err(|error| format!("ターゲット {target} を解釈できません: {error}"))?;
     let isa = isa::lookup(triple)?.finish(settings::Flags::new(flags))?;
+    // ELF linkers discard unused text sections. Mach-O already uses symbol
+    // subsections; non-COMDAT COFF sections are retained, and COFF has a limited
+    // section count. Leave the latter formats on their existing layout.
+    let split_function_sections = isa.triple().binary_format.into_str() == "elf";
     let mut object_builder = ObjectBuilder::new(isa, "xbn", default_libcall_names())?;
-    // Let the final linker discard unused functions without keeping the whole module's text.
-    // Mach-O already uses symbol-based subsections, so its layout is unchanged.
-    object_builder.per_function_section(true);
+    object_builder.per_function_section(split_function_sections);
     let mut module = ObjectModule::new(object_builder);
     let mut builder_context = FunctionBuilderContext::new();
 
@@ -1099,13 +1101,13 @@ endfunc"#,
             .collect::<Vec<_>>();
         assert!(sections.len() >= 3, "missing generated functions");
         for (i, section) in sections.iter().enumerate() {
-            if file.format() == object::BinaryFormat::MachO {
-                assert_eq!(*section, sections[0], "Mach-O already uses symbol subsections");
-            } else {
+            if file.format() == object::BinaryFormat::Elf {
                 assert!(
                     !sections[..i].contains(section),
-                    "each generated function must have its own discardable section"
+                    "ELF functions must have independent sections for linker GC"
                 );
+            } else {
+                assert_eq!(*section, sections[0], "non-ELF layout must stay unchanged");
             }
         }
     }

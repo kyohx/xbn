@@ -39,6 +39,32 @@ standalone_build --emit=obj "$workdir/hello.xbn"
 readelf -h "$workdir/hello.o" > "$workdir/object-header"
 grep -q 'REL (Relocatable file)' "$workdir/object-header"
 
+# A generated but unreferenced function should not reach the linked executable.
+# A function used as a value must survive the same linker GC.
+cat > "$workdir/function-sections.xbn" <<'XBN'
+func unused(n: int) -> int
+    return n + 100
+endfunc
+
+func selected(n: int) -> int
+    return n + 1
+endfunc
+
+func main()
+    let call = selected
+    print(call(41))
+endfunc
+XBN
+standalone_build --emit=obj "$workdir/function-sections.xbn"
+standalone_build "$workdir/function-sections.xbn"
+test "$("$workdir/function-sections")" = 42
+readelf -sW "$workdir/function-sections.o" > "$workdir/function-sections-object-symbols"
+readelf -sW "$workdir/function-sections" > "$workdir/function-sections-exe-symbols"
+object_functions=$(awk '$NF ~ /^xb_fn_[0-9]+$/ && $7 != "UND" { count++ } END { print count+0 }' "$workdir/function-sections-object-symbols")
+linked_functions=$(awk '$NF ~ /^xb_fn_[0-9]+$/ && $7 != "UND" { count++ } END { print count+0 }' "$workdir/function-sections-exe-symbols")
+test "$object_functions" -gt "$linked_functions"
+test "$linked_functions" -ge 1
+
 build() {
     standalone_build "$1" -o "$workdir/program"
 }
