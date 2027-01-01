@@ -76,7 +76,14 @@ fn emit_for_target(
         .parse()
         .map_err(|error| format!("ターゲット {target} を解釈できません: {error}"))?;
     let isa = isa::lookup(triple)?.finish(settings::Flags::new(flags))?;
-    let mut module = ObjectModule::new(ObjectBuilder::new(isa, "xbn", default_libcall_names())?);
+    // ELF linkers discard unused text sections. Mach-O already uses symbol
+    // subsections; non-COMDAT COFF sections are retained, and COFF has a limited
+    // section count. Leave the latter formats on their existing layout.
+    let split_sections = isa.triple().binary_format.into_str() == "elf";
+    let mut object_builder = ObjectBuilder::new(isa, "xbn", default_libcall_names())?;
+    object_builder.per_function_section(split_sections);
+    object_builder.per_data_object_section(split_sections);
+    let mut module = ObjectModule::new(object_builder);
     let mut builder_context = FunctionBuilderContext::new();
 
     let runtime_ids = RuntimeIds::declare(&mut module, program)?;
@@ -1060,6 +1067,80 @@ endfunc"#,
                 .find(|symbol| symbol_name(symbol.name().ok(), name))
                 .unwrap();
             assert_eq!(symbol.is_undefined(), undefined);
+        }
+    }
+
+    #[test]
+    fn emits_independent_sections_for_linker_gc() {
+        let program = test_program(
+            r#"func unused(n: int) -> int
+    print("discard this literal")
+    return n + 1
+endfunc
+func used(n: int) -> int
+    print("keep this literal")
+    return n + 2
+endfunc
+func main()
+    let call = used
+    print(call(3))
+endfunc"#,
+        );
+        let bytes = emit_object(&program).unwrap();
+        assert_linker_gc_sections(&bytes);
+        let bundled = emit_standalone_object(&program).unwrap();
+        assert_linker_gc_sections(&bundled);
+
+        #[cfg(target_arch = "x86_64")]
+        assert_linker_gc_sections(
+            &emit_for_target(&program, "main", WINDOWS_X64_TARGET, None).unwrap(),
+        );
+    }
+
+    fn assert_linker_gc_sections(bytes: &[u8]) {
+        let file = object::File::parse(bytes).unwrap();
+        let sections = file
+            .symbols()
+            .filter_map(|symbol| {
+                let name = symbol.name().ok()?;
+                let name = name.strip_prefix('_').unwrap_or(name);
+                if name.starts_with("xb_fn_") || name == "xb_user_main" {
+                    symbol.section_index()
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(sections.len() >= 3, "missing generated functions");
+        for (i, section) in sections.iter().enumerate() {
+            if file.format() == object::BinaryFormat::Elf {
+                assert!(
+                    !sections[..i].contains(section),
+                    "ELF functions must have independent sections for linker GC"
+                );
+            } else {
+                assert_eq!(*section, sections[0], "non-ELF layout must stay unchanged");
+            }
+        }
+
+        use object::ObjectSection;
+        let section_with_literal = |literal: &[u8]| {
+            file.sections()
+                .find(|section| {
+                    section.kind() == object::SectionKind::ReadOnlyData
+                        && section.data().is_ok_and(|bytes| {
+                            bytes.windows(literal.len()).any(|part| part == literal)
+                        })
+                })
+                .expect("missing literal data")
+                .index()
+        };
+        let unused = section_with_literal(b"discard this literal");
+        let used = section_with_literal(b"keep this literal");
+        if file.format() == object::BinaryFormat::Elf {
+            assert_ne!(unused, used, "ELF data must have independent sections");
+        } else {
+            assert_eq!(unused, used, "non-ELF data layout must stay unchanged");
         }
     }
 
