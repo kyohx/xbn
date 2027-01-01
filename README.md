@@ -79,6 +79,9 @@ endfunc
 - [組み込み関数・標準ライブラリ リファレンス](docs/XBN-LIBRARY-REFERENCE.md)
 - [標準例外リファレンス](docs/XBN-EXCEPTION-REFERENCE.md)
 
+#### 外部ライブラリ
+- [Rust SDK チュートリアル](crates/library-sdk/README.md#チュートリアル)
+
 #### XBNサンプルソースコード
 - [サンプル一覧と実行方法](examples/README.md)
 
