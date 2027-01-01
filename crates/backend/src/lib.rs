@@ -67,6 +67,7 @@ fn emit_for_target(
 ) -> BackendResult<Vec<u8>> {
     let mut flags = settings::builder();
     flags.set("is_pic", "true")?;
+    flags.set("opt_level", "speed")?;
     if target == WINDOWS_X64_TARGET {
         // Touch each guard page when a frame spans multiple Windows stack pages.
         flags.set("enable_probestack", "true")?;

@@ -67,6 +67,17 @@ build examples/generic-sink.xbn
 test ! -s "$workdir/stderr"
 printf '7\n8\n0\n' | cmp - "$workdir/stdout"
 
+# Optimizing code generation must preserve floating-point and side-effect semantics.
+check_language_output optimization-observability.xbn <<'OUTPUT'
+true true
+true
+true true true true
+true true
+2 1 2
+3 4
+9 17
+OUTPUT
+
 check_language_output exceptions.xbn <<'OUTPUT'
 index
 index done
