@@ -87,12 +87,16 @@ impl Module {
             .iter()
             .filter(move |f| f.module == self)
             .map(|f| f.name)
-            .chain(
-                (self == Self::Json)
-                    .then_some(["encode", "decode"])
-                    .into_iter()
-                    .flatten(),
-            )
+            .chain(self.compiler_functions().iter().copied())
+    }
+
+    /// Compiler-lowered functions whose signatures are not in the runtime table.
+    fn compiler_functions(self) -> &'static [&'static str] {
+        match self {
+            Self::Json => &["encode", "decode"],
+            Self::Test => &["assert", "assert_equal", "assert_throws"],
+            _ => &[],
+        }
     }
 
     pub fn constant_names(self) -> &'static [&'static str] {

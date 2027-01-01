@@ -54,6 +54,24 @@ for first in 'import string' 'import .string'; do
 done
 printf 'Explicit local import smoke tests passed\n'
 
+# Test-module intrinsics are public names even though they do not use the
+# standard runtime signature table.
+cat > "$imports_dir/src/test_selected.xbn" <<'XBN'
+import test[*]
+func fail()
+    throw ValueError("expected")
+endfunc
+func test_selected()
+    assert(true)
+    assert_equal(1, 1)
+    assert_throws[ValueError](fail)
+endfunc
+XBN
+check_xbn_test "$imports_dir/src/test_selected.xbn"
+sed 's/import test\[\*\]/import test[assert, assert_equal, assert_throws]/' \
+    "$imports_dir/src/test_selected.xbn" > "$imports_dir/src/test_individual.xbn"
+check_xbn_test "$imports_dir/src/test_individual.xbn"
+
 # Grouped import, selection, public aliases, enum values, standard constants,
 # function values, duplicate selection and ordinary qualification coexist.
 build "$fixtures/imports/selected.xbn"
