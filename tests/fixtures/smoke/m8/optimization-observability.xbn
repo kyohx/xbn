@@ -1,0 +1,32 @@
+func mark(log: int[], id: int, value: int) -> int
+    append(log, id)
+    return value
+endfunc
+func f64_order(a: float, b: float, c: float)
+    print((a + 1.0) - a == 0.0, (a - a) + 1.0 == 1.0)
+    print(b * c - 1.0 == 0.0)
+endfunc
+func specials(z: float, inf: float, nan: float)
+    print(1.0 / z == -inf, nan != nan, not(nan == nan), not(nan < 0.0))
+    print((inf - inf) != (inf - inf), 0.0 * inf != 0.0 * inf)
+endfunc
+func alias_write(a: int[], b: int[])
+    let before = a[0]
+    b[0] = 17
+    print(before, a[0])
+endfunc
+func main()
+    f64_order(10000000000000000.0, 1.0000000074505806, 0.9999999925494194)
+    specials(-0.0, 1.0 / 0.0, 0.0 / 0.0)
+    let trace: int[] = []
+    try
+        print(mark(trace, 1, 9223372036854775807) + mark(trace, 2, 1) + mark(trace, 3, 0))
+    catch e: OverflowError
+        print(len(trace), trace[0], trace[1])
+    finally
+        append(trace, 4)
+    endtry
+    print(len(trace), trace[2])
+    let v = [9]
+    alias_write(v, v)
+endfunc

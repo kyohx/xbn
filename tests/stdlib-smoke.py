@@ -127,6 +127,8 @@ def windows_native(xbn, work):
     run([xbn, "build", hello, "-o", executable])
     run([executable], stdout=b"30\n")
     fixture(xbn, FIXTURES / "windows/native.xbn", "two words", stdout=b"9 80 99\ncaught\ntwo words\n")
+    fixture(xbn, FIXTURES / "m8/optimization-observability.xbn",
+            stdout=b"true true\ntrue\ntrue true true true\ntrue true\n2 1 2\n3 4\n9 17\n")
     fixture(xbn, FIXTURES / "m8/exit.xbn", status=23, stdout=b"inner\nouter\n")
     source = work / "with input.txt"
     source.write_bytes(b"with test\r\n")
