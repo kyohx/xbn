@@ -582,6 +582,13 @@ class CacheAdmissionTest(unittest.TestCase):
                                              rotate=True)), {"rust"})
         self.assertEqual(self.deleted, [old_id])
 
+    def assert_upload_unconfirmed(self, state):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(CACHE.prepare_save(self.api, state), {})
+        self.assertEqual(output.getvalue(),
+                         "::warning::Cache upload not confirmed; subsequent uploads skipped\n")
+
     def test_unconfirmed_save_never_retires_a_second_family(self):
         target = ("windows", "x86_64")
         keys, old = self.keys(target, 2), self.keys(target, 1)
@@ -590,8 +597,8 @@ class CacheAdmissionTest(unittest.TestCase):
              patch.object(CACHE, "upload_bytes", return_value=800*self.MB) as probe:
             state = Path(temp)/"state"
             self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"rust"})
-            self.assertEqual(CACHE.prepare_save(self.api, state), {})
-            self.assertEqual(CACHE.prepare_save(self.api, state), {})
+            self.assert_upload_unconfirmed(state)
+            self.assert_upload_unconfirmed(state)
             probe.assert_called_once()
             self.assertEqual(self.deleted, [old_ids[0]])
 
@@ -611,7 +618,7 @@ class CacheAdmissionTest(unittest.TestCase):
             with patch.object(self.api, "request", side_effect=interrupted):
                 with self.assertRaises(urllib.error.URLError):
                     CACHE.prepare_save(self.api, state)
-            self.assertEqual(CACHE.prepare_save(self.api, state), {})
+            self.assert_upload_unconfirmed(state)
             self.assertFalse(self.deleted)
         self.entries.clear()
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, old)), \
@@ -672,7 +679,7 @@ class CacheAdmissionTest(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "released capacity not confirmed"):
                             CACHE.prepare_save(self.api, state)
                         self.assertEqual(json.loads(state.read_text())["pending"], ["rust", None])
-                        self.assertEqual(CACHE.prepare_save(self.api, state), {})
+                        self.assert_upload_unconfirmed(state)
                     self.assertEqual(calls, 3)
                     self.assertEqual(sleep.call_count, 2)
                 self.assertEqual(len(self.deleted), 1)
