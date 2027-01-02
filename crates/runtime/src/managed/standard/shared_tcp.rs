@@ -19,6 +19,16 @@ struct State {
     socket: Option<Arc<TcpStream>>,
     reading: bool,
     writing: bool,
+    #[cfg(test)]
+    read_waits: usize,
+    #[cfg(test)]
+    write_gate: Option<WriteWaitGate>,
+}
+
+#[cfg(test)]
+struct WriteWaitGate {
+    reached: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,10 +126,36 @@ fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<Readiness, i32
 
 impl Lease<'_> {
     fn wait_ready(&self) -> Result<Readiness, i32> {
+        #[cfg(test)]
+        let gate = {
+            let mut state = self.connection.0.lock().unwrap();
+            match self.direction {
+                Direction::Read => {
+                    state.read_waits += 1;
+                    None
+                }
+                Direction::Write => state.write_gate.take(),
+            }
+        };
         let readiness = if self.connection.closed() {
             Err(NETWORK_ERROR)
         } else {
-            wait_ready(&self.socket, self.direction)
+            // The test observes a genuine WouldBlock before the OS poll.
+            // Hold the *retry* after poll, never the state lock or socket
+            // poll itself. This prevents successful buffering racing the
+            // test's explicit close / peer-drain action.
+            #[cfg(test)]
+            if let Some(gate) = &gate {
+                gate.reached.send(()).unwrap();
+            }
+            let readiness = wait_ready(&self.socket, self.direction);
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.resume
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+            readiness
         };
         match readiness {
             Ok(readiness) if !self.connection.closed() => Ok(readiness),
@@ -187,6 +223,10 @@ impl SharedTcp {
             socket: Some(Arc::new(source.take().unwrap())),
             reading: false,
             writing: false,
+            #[cfg(test)]
+            read_waits: 0,
+            #[cfg(test)]
+            write_gate: None,
         })))))
     }
 
@@ -247,35 +287,56 @@ impl SharedTcp {
     fn write(&self, data: &[u8]) -> Result<Word, i32> {
         let lease = self.0.lease(Direction::Write)?;
         let mut socket = &*lease.socket;
-        let mut remaining = data;
-        while !remaining.is_empty() {
-            match socket.write(remaining) {
-                Ok(0) => {
-                    self.0.close();
-                    return Err(NETWORK_ERROR);
-                }
-                Ok(size) => remaining = &remaining[size..],
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if matches!(lease.wait_ready()?, Readiness::Hangup) {
-                        self.0.close();
-                        return Err(NETWORK_ERROR);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    self.0.close();
+        write_ready(
+            data,
+            |remaining| socket.write(remaining),
+            || lease.wait_ready(),
+            || self.0.closed(),
+            || {
+                self.0.close();
+            },
+        )
+    }
+}
+
+// Advance only by bytes the provider reports as sent. Keep this loop shared
+// between the real socket and deterministic partial-write regression tests.
+#[inline(always)]
+fn write_ready(
+    data: &[u8],
+    mut write: impl FnMut(&[u8]) -> io::Result<usize>,
+    mut wait_ready: impl FnMut() -> Result<Readiness, i32>,
+    closed: impl Fn() -> bool,
+    close: impl Fn(),
+) -> Result<Word, i32> {
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        match write(remaining) {
+            Ok(0) => {
+                close();
+                return Err(NETWORK_ERROR);
+            }
+            Ok(size) => remaining = &remaining[size..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if matches!(wait_ready()?, Readiness::Hangup) {
+                    close();
                     return Err(NETWORK_ERROR);
                 }
             }
-            if !remaining.is_empty() && self.0.closed() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => {
+                close();
                 return Err(NETWORK_ERROR);
             }
         }
-        if self.0.closed() {
+        if !remaining.is_empty() && closed() {
             return Err(NETWORK_ERROR);
         }
-        Ok(0)
     }
+    if closed() {
+        return Err(NETWORK_ERROR);
+    }
+    Ok(0)
 }
 
 impl WeakSharedTcp {
@@ -339,13 +400,21 @@ mod tests {
         Ok(result)
     }
 
-    fn wait_reading(socket: &SharedTcp) {
+    fn read_waits(socket: &SharedTcp) -> usize {
+        socket.0.0.lock().unwrap().read_waits
+    }
+
+    fn wait_reading(socket: &SharedTcp, previous: usize) {
         let until = Instant::now() + Duration::from_secs(3);
         loop {
-            if socket.0.0.lock().unwrap().reading {
+            let waiting = {
+                let state = socket.0.0.lock().unwrap();
+                state.reading && state.read_waits > previous
+            };
+            if waiting {
                 return;
             }
-            assert!(Instant::now() < until, "no read reservation");
+            assert!(Instant::now() < until, "no read backpressure");
             std::thread::yield_now();
         }
     }
@@ -363,9 +432,10 @@ mod tests {
         assert!(!socket.0.closed());
         drop(write);
 
+        let previous = read_waits(&socket);
         let receiver = socket.clone();
         let thread = std::thread::spawn(move || read_bytes(&receiver, 1));
-        wait_reading(&socket);
+        wait_reading(&socket, previous);
         // A real reading lease is active, not just a worker-start notification.
         assert!(matches!(socket.read(1), Err(TCP_DIRECTION_BUSY_ERROR)));
         assert_eq!(socket.write(b"A"), Ok(0));
@@ -376,12 +446,13 @@ mod tests {
         assert_eq!(thread.join().unwrap(), Ok(b"B".to_vec()));
         assert!(!socket.0.closed());
 
+        let previous = read_waits(&socket);
         let receiver = socket.clone();
         let (sent, result) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             sent.send(read_bytes(&receiver, 1)).unwrap();
         });
-        wait_reading(&socket);
+        wait_reading(&socket, previous);
         assert_eq!(
             result.recv_timeout(Duration::from_millis(50)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
@@ -469,42 +540,237 @@ mod tests {
         filled
     }
 
-    #[test]
-    fn shared_tcp_close_wakes_a_blocked_write_and_releases_lease() {
-        let (socket, peer) = pair();
-        let filled = prefill(&socket, &peer);
-        let data = vec![b'x'; 256 * 1024];
+    fn chunk(index: usize) -> Vec<u8> {
+        (0..32 * 1024)
+            .map(|i| ((i + index * 17) % 251) as u8)
+            .collect()
+    }
+
+    struct PendingWrite {
+        command: std::sync::mpsc::Sender<usize>,
+        result: std::sync::mpsc::Receiver<Result<Word, i32>>,
+        resume: std::sync::mpsc::Sender<()>,
+        thread: std::thread::JoinHandle<()>,
+        index: usize,
+    }
+
+    fn begin_pending_write(socket: &SharedTcp) -> PendingWrite {
+        let (reached, observation) = std::sync::mpsc::channel();
+        let (resume, released) = std::sync::mpsc::channel();
+        socket.0.0.lock().unwrap().write_gate = Some(WriteWaitGate {
+            reached,
+            resume: released,
+        });
         let writer = socket.clone();
+        let (command, requests) = std::sync::mpsc::channel::<usize>();
         let (sent, result) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let _ = sent.send(writer.write(&data));
-        });
-        let until = Instant::now() + Duration::from_secs(3);
-        loop {
-            if socket.0.0.lock().unwrap().writing {
-                break;
+            while let Ok(index) = requests.recv() {
+                sent.send(writer.write(&chunk(index))).unwrap();
             }
-            assert!(
-                Instant::now() < until,
-                "no write reservation (prefilled {filled}, result {:?})",
-                result.try_recv()
-            );
-            std::thread::yield_now();
+        });
+
+        // Buffering can continue after prefill (e.g. as TCP ACKs arrive).
+        // A completed write is progress, not a failure. Observe the real
+        // WouldBlock path of the current request before testing its wait.
+        for index in 0..256 {
+            command.send(index).unwrap();
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                match observation.try_recv() {
+                    Ok(()) => {
+                        assert!(socket.0.0.lock().unwrap().writing);
+                        assert_eq!(result.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+                        return PendingWrite {
+                            command,
+                            result,
+                            resume,
+                            thread,
+                            index,
+                        };
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(error) => panic!("wait observation: {error:?}"),
+                }
+                match result.try_recv() {
+                    Ok(value) => {
+                        assert_eq!(value, Ok(0));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        panic!("writer disconnected before chunk {index}")
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+                assert!(Instant::now() < until, "no progress on chunk {index}");
+                std::thread::yield_now();
+            }
         }
-        assert_eq!(socket.write(b"other"), Err(TCP_DIRECTION_BUSY_ERROR));
+        panic!("no pending write after 8 MiB of chunked writes");
+    }
+
+    #[test]
+    fn shared_tcp_write_loop_preserves_partial_progress() {
+        use std::cell::Cell;
+        use std::collections::VecDeque;
+        let data = b"abcdefgh";
+        let mut steps = VecDeque::from([
+            Ok(3),
+            Err(io::ErrorKind::WouldBlock),
+            Err(io::ErrorKind::Interrupted),
+            Ok(2),
+            Err(io::ErrorKind::WouldBlock),
+            Ok(3),
+        ]);
+        let mut attempts = Vec::new();
+        let mut written = Vec::new();
+        let waits = Cell::new(0);
+        let closes = Cell::new(0);
         assert_eq!(
-            result.recv_timeout(Duration::from_millis(50)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-            "write completed before close (prefilled {filled})"
+            write_ready(
+                data,
+                |remaining| {
+                    attempts.push(remaining.to_vec());
+                    match steps.pop_front().expect("unexpected write") {
+                        Ok(n) => {
+                            written.extend_from_slice(&remaining[..n]);
+                            Ok(n)
+                        }
+                        Err(kind) => Err(kind.into()),
+                    }
+                },
+                || {
+                    waits.set(waits.get() + 1);
+                    Ok(Readiness::Retry)
+                },
+                || false,
+                || closes.set(closes.get() + 1),
+            ),
+            Ok(0)
         );
-        assert!(socket.0.0.lock().unwrap().writing);
-        assert!(socket.0.close());
+        assert!(steps.is_empty());
         assert_eq!(
-            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            attempts,
+            [
+                b"abcdefgh".as_slice(),
+                b"defgh",
+                b"defgh",
+                b"defgh",
+                b"fgh",
+                b"fgh"
+            ]
+        );
+        assert_eq!(written, data);
+        assert_eq!(waits.get(), 2);
+        assert_eq!(closes.get(), 0);
+    }
+
+    #[test]
+    fn shared_tcp_write_loop_stops_on_close_or_error() {
+        use std::cell::Cell;
+        for hangup in [false, true] {
+            let attempts = Cell::new(0);
+            let closes = Cell::new(0);
+            assert_eq!(
+                write_ready(
+                    b"abcdef",
+                    |remaining| {
+                        attempts.set(attempts.get() + 1);
+                        match attempts.get() {
+                            1 => {
+                                assert_eq!(remaining, b"abcdef");
+                                Ok(2)
+                            }
+                            2 => {
+                                assert_eq!(remaining, b"cdef");
+                                Err(io::ErrorKind::WouldBlock.into())
+                            }
+                            _ => panic!("write retried after close"),
+                        }
+                    },
+                    || {
+                        if hangup {
+                            Ok(Readiness::Hangup)
+                        } else {
+                            Err(NETWORK_ERROR)
+                        }
+                    },
+                    || false,
+                    || closes.set(closes.get() + 1),
+                ),
+                Err(NETWORK_ERROR)
+            );
+            assert_eq!(attempts.get(), 2);
+            assert_eq!(closes.get(), usize::from(hangup));
+        }
+    }
+
+    #[test]
+    fn shared_tcp_write_loop_handles_zero_and_transport_error() {
+        use std::cell::Cell;
+        for transport_error in [false, true] {
+            let attempts = Cell::new(0);
+            let closes = Cell::new(0);
+            assert_eq!(
+                write_ready(
+                    b"abcdef",
+                    |remaining| {
+                        attempts.set(attempts.get() + 1);
+                        match attempts.get() {
+                            1 => {
+                                assert_eq!(remaining, b"abcdef");
+                                Ok(2)
+                            }
+                            2 => {
+                                assert_eq!(remaining, b"cdef");
+                                if transport_error {
+                                    Err(io::ErrorKind::ConnectionReset.into())
+                                } else {
+                                    Ok(0)
+                                }
+                            }
+                            _ => panic!("write retried after transport failure"),
+                        }
+                    },
+                    || panic!("wait on transport failure"),
+                    || false,
+                    || closes.set(closes.get() + 1),
+                ),
+                Err(NETWORK_ERROR)
+            );
+            assert_eq!(attempts.get(), 2);
+            assert_eq!(closes.get(), 1);
+        }
+        for closed in [false, true] {
+            assert_eq!(
+                write_ready(
+                    b"",
+                    |_| panic!("empty write reached the socket"),
+                    || panic!("empty write waited"),
+                    || closed,
+                    || panic!("empty write closed the connection"),
+                ),
+                if closed { Err(NETWORK_ERROR) } else { Ok(0) }
+            );
+        }
+    }
+
+    #[test]
+    fn shared_tcp_close_interrupts_write_observed_at_backpressure() {
+        let (socket, peer) = pair();
+        prefill(&socket, &peer);
+        let pending = begin_pending_write(&socket);
+        assert_eq!(socket.write(b"other"), Err(TCP_DIRECTION_BUSY_ERROR));
+        assert!(socket.0.close());
+        pending.resume.send(()).unwrap();
+        assert_eq!(
+            pending.result.recv_timeout(Duration::from_secs(3)).unwrap(),
             Err(NETWORK_ERROR)
         );
-        thread.join().unwrap();
+        drop(pending.command);
+        pending.thread.join().unwrap();
         assert!(!socket.0.0.lock().unwrap().writing);
+        assert_eq!(socket.write(b"after close"), Err(NETWORK_ERROR));
         drop(peer);
     }
 
@@ -512,25 +778,23 @@ mod tests {
     fn shared_tcp_write_resumes_after_backpressure_without_duplicates() {
         let (socket, mut peer) = pair();
         let filled = prefill(&socket, &peer);
-        let expected: Vec<u8> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
-        let data = expected.clone();
-        let writer = socket.clone();
-        let (sent, result) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            sent.send(writer.write(&data)).unwrap();
-        });
-        assert_eq!(
-            result.recv_timeout(Duration::from_millis(50)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        );
+        let pending = begin_pending_write(&socket);
+        pending.resume.send(()).unwrap();
         let mut prefilled = vec![0; filled];
         peer.read_exact(&mut prefilled).unwrap();
         assert!(prefilled.iter().all(|byte| *byte == b'x'));
-        let mut received = vec![0; expected.len()];
-        peer.read_exact(&mut received).unwrap();
-        assert_eq!(received, expected);
-        assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), Ok(0));
-        thread.join().unwrap();
+        for index in 0..=pending.index {
+            let expected = chunk(index);
+            let mut received = vec![0; expected.len()];
+            peer.read_exact(&mut received).unwrap();
+            assert_eq!(received, expected, "chunk {index}");
+        }
+        assert_eq!(
+            pending.result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Ok(0)
+        );
+        drop(pending.command);
+        pending.thread.join().unwrap();
         assert!(!socket.closed());
         assert!(!socket.0.0.lock().unwrap().writing);
     }
@@ -538,12 +802,13 @@ mod tests {
     #[test]
     fn shared_tcp_idle_read_waits_across_internal_readiness_timeouts() {
         let (socket, mut peer) = pair();
+        let previous = read_waits(&socket);
         let receiver = socket.clone();
         let (sent, result) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             sent.send(read_bytes(&receiver, 1)).unwrap();
         });
-        wait_reading(&socket);
+        wait_reading(&socket, previous);
         assert_eq!(
             result.recv_timeout(Duration::from_millis(350)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
