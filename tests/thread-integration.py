@@ -253,6 +253,42 @@ def sdk_cases(xbn, work, app):
     print("  native SDK and external XBN thread checks passed", flush=True)
 
 
+def library_spawn_boundary(xbn, work, standalone):
+    """Local source modules may spawn; separately compiled libraries may not."""
+    project = work / "library-spawn"
+    project.mkdir()
+    module = project / "helper.xbn"
+    source = ("import thread\nfunc worker(n: int) -> int\n    return n + 1\nendfunc\n"
+              "pub func start() -> int\n    return thread.spawn(worker, 41).join()\nendfunc\n")
+    module.write_text(source, encoding="utf-8")
+    app = project / "app.xbn"
+    app.write_text("import .helper\nfunc main()\n    print(helper.start())\nendfunc\n",
+                   encoding="utf-8")
+    execute(program(xbn, app, project, standalone), cwd=project, out=b"42\n")
+
+    package = project / "helper.xbn.lib"
+    for producer in (module, project / "wrapper.xbn"):
+        if producer != module:
+            producer.write_text("import .helper\npub func start() -> int\n"
+                                "    return helper.start()\nendfunc\n", encoding="utf-8")
+        execute([xbn, "build", "--emit=lib", producer, "-o", package], cwd=project,
+                status=1, err=None, stderr_contains=("XBN 製外部ライブラリ内では thread.spawn を使用できません",))
+        assert not package.exists(), package
+
+    # Ordinary XBN external libraries remain usable by a threaded executable.
+    module.write_text(source.replace("thread.spawn(worker, 41).join()", "worker(41)"),
+                      encoding="utf-8")
+    execute([xbn, "build", "--emit=lib", module, "-o", package], cwd=project)
+    module.unlink()
+    (project / "xbn.toml").write_text('[dependencies]\nhelper = "helper.xbn.lib"\n',
+                                      encoding="utf-8")
+    app.write_text("import thread\nimport helper\nfunc worker() -> int\n    return 7\nendfunc\n"
+                   "func main()\n    print(helper.start(), thread.spawn(worker).join())\nendfunc\n",
+                   encoding="utf-8")
+    execute(program(xbn, app, project, standalone), cwd=project, out=b"42 7\n")
+    print("  external library spawn boundary passed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xbn", type=lambda p: Path(p).resolve())
@@ -267,6 +303,7 @@ def main():
             return
         case(args.xbn, work, "basic", b"basic ok\n", standalone=args.standalone)
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
+        library_spawn_boundary(args.xbn, work, args.standalone)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
                                 ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),
