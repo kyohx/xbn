@@ -21,6 +21,84 @@ import urllib.request
 
 # Accept only complete keys produced by this CI, including its old Linux schemas.
 CURRENT = r"[0-9a-f]{24}-[0-9a-f]{40}"
+# The incompatible environments still have separate restore prefixes. A
+# publication suffix identifies compiled inputs, not the checkout commit.
+# Unknown paths are included by default. These audited files are either
+# prose (not read by a build) or test-only harnesses using mock commands/
+# already-built XBN. Keep Rust/Cargo build drivers, the SDK fixture generator,
+# any embedded documentation, and test fixtures as inputs. If an excluded
+# harness/document becomes a build input, remove it from this list.
+NON_BUILD_INPUTS = {
+    b"docs/BUILD.md",
+    b"docs/CLI.md",
+    b"docs/SYNTAX-TESTING.md",
+    b"docs/TEST-CI.md",
+    b"docs/XBN-DESIGN-0-1.md",
+    b"docs/XBN-DESIGN-0-2.md",
+    b"docs/XBN-DESIGN-0-3.md",
+    b"docs/XBN-EXCEPTION-REFERENCE.md",
+    b"docs/XBN-LANGUAGE-SPEC.md",
+    b"docs/XBN-LIBRARY-REFERENCE.md",
+    b"docs/XBN-PITFALLS.md",
+    b"docs/XBN-STANDARD-LIBRARY.md",
+    b"tests/ci-scripts.py",
+    b"tests/local-build-test.py",
+    b"tests/fuzz-runner-test.py",
+    b"tests/stdlib-runner-test.py",
+    b"tests/check-smoke.sh",
+    b"tests/diagnostics-smoke.sh",
+    b"tests/examples-smoke.py",
+    b"tests/gc-smoke.sh",
+    b"tests/imports-smoke.sh",
+    b"tests/library-smoke.sh",
+    b"tests/linux-collections.sh",
+    b"tests/linux-functions.sh",
+    b"tests/linux-language.sh",
+    b"tests/linux-standalone.sh",
+    b"tests/linux-stdlib.sh",
+    b"tests/linux-test-module.sh",
+    b"tests/run-smoke.sh",
+    b"tests/runner-smoke.sh",
+    b"tests/standalone-execution.sh",
+    b"tests/stdlib-smoke.py",
+    b"tests/tcp-chat.py",
+    b"tests/thread-integration.py",
+    b"tests/windows-smoke.ps1",
+    b"tests/windows-smoke.py",
+}
+REFRESH_SECONDS = 14 * 24 * 60 * 60
+# Bump explicitly if measurement demonstrates that an otherwise identical
+# input snapshot needs rebuilding. Do not use misses alone as a save trigger.
+CACHE_REFRESH_REVISION = 1
+
+
+def publication_generation(root, commit, *, now=None):
+    """Hash the complete Git tree except reviewed non-build inputs."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid checkout commit")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if head != commit:
+        raise ValueError("cache identity commit differs from checkout HEAD")
+    # CI keys describe the actual checked-out tracked files, not a different
+    # commit or a modified worktree. This also rejects staged changes.
+    subprocess.run(["git", "diff", "--quiet", "--no-ext-diff", commit, "--"],
+                   cwd=root, check=True)
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--full-tree", commit],
+                                   cwd=root)
+    if not tree or not tree.endswith(b"\0"):
+        raise ValueError("incomplete cache input tree")
+    # An exact key is immutable; a bounded epoch permits periodic enrichment
+    # even if all build inputs remain unchanged. One key per 14-day UTC bucket,
+    # not one per workflow run. A cold restore is still saved immediately.
+    epoch = int((time.time() if now is None else now) // REFRESH_SECONDS)
+    digest = hashlib.sha256(f"xbn-input-v1:{CACHE_REFRESH_REVISION}:{epoch}\0".encode())
+    for entry in tree.split(b"\0")[:-1]:
+        _, path = entry.split(b"\t", 1)
+        if path not in NON_BUILD_INPUTS:
+            digest.update(entry + b"\0")
+    return digest.hexdigest()[:40]
+
+
 OLD_HASHES = r"[0-9a-f]{64}-[0-9a-f]{64}"
 LINUX_SCHEMAS = (
     ("rust", rf"linux-v3-(arm64|amd64)-sccache-0\.20\.0-{CURRENT}"),
@@ -262,6 +340,8 @@ def cache_space(api, ref, keys, matched):
     if len(targets) != 1 or any(f is None or f[2] != k for k, f in kinds.items()):
         raise ValueError("invalid cache keys for writer")
     target = targets.pop()
+    if len({key.rsplit("-", 1)[-1] for key in keys.values()}) != 1:
+        raise ValueError("mixed cache publication generations")
     entries = api.caches(repository_wide=True)
     free = available(entries, target)
     owned = [e for e in entries if family(e["key"]) in kinds.values()]
@@ -333,15 +413,14 @@ def measurement_limit(api, ref, keys, matched, kind=None):
     return max(0, min(BUDGET[target], capacity))
 
 
-def require_current_main(api, ref, keys):
+def require_current_main(api, ref, commit):
     if ref != MAIN:
         return
-    commits = {key.rsplit("-", 1)[-1] for key in keys.values()}
     remote = api.request("git/ref/heads/main")
     obj = remote.get("object") if isinstance(remote, dict) else None
     if (not isinstance(obj, dict) or remote.get("ref") != MAIN or obj.get("type") != "commit"
             or not isinstance(obj.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", obj["sha"])
-            or commits != {obj["sha"]}):
+            or commit != obj["sha"]):
         raise ValueError("cache publication skipped: this commit is not current main")
 
 
@@ -358,7 +437,7 @@ def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confir
     raise ValueError("cache retirement or released capacity not confirmed; stopping uploads")
 
 
-def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=()):
+def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=(), commit=None):
     """Reserve a completed archive; main may replace only its restored family."""
     if rotate and len(sizes) != 1:
         raise ValueError("rotation requires a single completed archive")
@@ -385,7 +464,7 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
             if rotate:
-                require_current_main(api, ref, keys)
+                require_current_main(api, ref, commit)
             try:
                 api.request(f"actions/caches/{cache_id}", method="DELETE")
             except urllib.error.HTTPError as error:
@@ -399,7 +478,7 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
             free = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
                                        sum(sizes[name] for name in admitted), confirmed)
         if rotate:
-            require_current_main(api, ref, keys)
+            require_current_main(api, ref, commit)
         free -= sizes[k]
         admitted[k] = {"key": keys[k], "matched": matched.get(k, ""),
                        "old_ids": [e["id"] for e in active if e["ref"] == ref and e["key"] == keys[k]]}
@@ -426,7 +505,10 @@ def prepare_save(api, state_path):
     if os.environ["GITHUB_REF"] != MAIN:
         return {}
     ref, keys, matched = save_inputs()
-    identity = {"ref": ref, "keys": keys, "matched": matched}
+    commit = os.environ["GITHUB_SHA"]
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid current commit")
+    identity = {"ref": ref, "commit": commit, "keys": keys, "matched": matched}
     if state_path.exists():
         state = json.loads(state_path.read_text())
         if state["identity"] != identity:
@@ -454,7 +536,7 @@ def prepare_save(api, state_path):
     pending = [k for k in keys if effective[k] != keys[k] and k not in state["attempted"]]
     if not pending:
         return {}
-    require_current_main(api, ref, keys)
+    require_current_main(api, ref, commit)
     _, _, _, _, active, _ = cache_space(api, ref, keys, effective)
     # Cold families first; on main rotate the least recently published family
     # before newer ones, so fixed kind order cannot starve a growing archive.
@@ -480,7 +562,7 @@ def prepare_save(api, state_path):
         checkpoint()
         started = time.monotonic()
         result = admission(api, ref, keys, {k: size}, effective, rotate=True,
-                           confirmed=state["saved"].values())
+                           confirmed=state["saved"].values(), commit=commit)
         print(f"Cache final admission: {time.monotonic() - started:.3f}s", flush=True)
         state["pending"] = [k, result[k]] if k in result else None
         checkpoint()
@@ -669,13 +751,14 @@ def main():
     sizes.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
     if args.command == "keys":
+        generation = publication_generation(args.root, args.commit)
         if args.os == "linux":
             if not args.image:
                 parser.error("Linux keys require --image")
-            result = identities(args.root, args.arch, args.image, args.commit)
+            result = identities(args.root, args.arch, args.image, generation)
         else:
             result = native_identities(args.root, args.os, args.arch,
-                                       args.environment or "", args.commit)
+                                       args.environment or "", generation)
         for key, value in result.items():
             print(f"{key}={value}")
     elif args.command == "prepare-save":

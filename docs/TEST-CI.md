@@ -92,7 +92,7 @@ Remove-Item Env:LIB, Env:LIBPATH, Env:XBN_RUNTIME -ErrorAction SilentlyContinue
 
 [Linux CI](../.github/workflows/ci.yml)、[macOS CI](../.github/workflows/macos.yml)、[Windows CI](../.github/workflows/windows.yml)は、依存パッケージと sccache、スモーク用の release ビルドを別々に保存します。対象は Linux ARM64 / x86-64、macOS ARM64、Windows x86-64 です。通常版のビルド先は、ワークスペースのテストや内蔵版のビルド先から分離します。内蔵版の Cargo 成果物とビルド入力も、専用のキャッシュに保存します。
 
-復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。sccache の版には、両ワークフローの `SCCACHE_VERSION` を使います。保存キーの末尾にコミット識別子を付け、同じコミットでは完全一致、変更後は共通の接頭辞で復元します。
+復元条件には OS、CPU、Rust ツールチェーン設定、Cargo プロファイルを含めます。Linux は Docker イメージの識別子と Compose 設定も使います。macOS と Windows は release プロファイルと `track-allocations` feature、ビルド引数に影響する環境変数も含めます。sccache の版には、両ワークフローの `SCCACHE_VERSION` を使います。保存キーの末尾には、Git の入力ツリーと更新期間から求めた世代識別子を付けます。変更のない入力は同じ世代を復元し、再圧縮・保存を省きます。入力が変わると共通の互換接頭辞から復元し、新しい世代を保存します。
 
 macOS はランナーイメージの版、Rust コンパイラの識別情報、SDK のビルド番号、Clang の版、配置先の最低 OS バージョンを条件に加えます。Windows はランナーイメージの版、Rust コンパイラの識別情報、MSVC ツールセット、MinGW-w64 GCC、LLD の版を使います。macOS と Windows では、これらの条件を省いた接頭辞への復元は行いません。
 
@@ -105,6 +105,12 @@ macOS はランナーイメージの版、Rust コンパイラの識別情報、
 | Windows | MSVC ターゲットの release | GNU ターゲットの release |
 
 `source` に Git 管理下のソースのコピーを保持します。`standalone-inputs` には、macOS と Windows の内蔵データ、Linux の結合済みランタイムを保持します。デバッグ用の成果物と、`standalone` 配下の出力・一時ファイルは保存対象から外します。
+
+世代の入力は、Git に登録したファイルのパス、種別、内容を原則すべて対象にします。例外は、保存対象を更新しない模擬検査、ビルド済みXBNを使う検査、およびビルドから参照しない文書です。対象は `NON_BUILD_INPUTS` にファイル名を明記します。新規ファイルは自動で除外しません。除外したファイルをビルドから参照する場合や、キャッシュ対象を更新する処理を追加する場合は、除外一覧から外します。Rust のテストで読み込むフィクスチャーや文書、Rust SDK、ビルドスクリプト、新規ファイルも対象です。コミット識別子は保存世代と分離し、現在の `main` の確認に使います。
+
+GitHub のキャッシュは同じキーで上書きできないため、入力が同じ場合も14日ごと（UTC基準）に更新の機会を設けます。頻繁に使う同一入力のキャッシュを永久に固定せず、通常の無更新期間には毎回保存しないためです。未アクセス7日で削除されるGitHub側の期限とは別です。キャッシュが見つからない場合は期間内でも保存します。
+
+アーカイブが完全一致しても、sccache のコンパイル単位ではミスが発生し得ます。ミスの増加が続く場合はパス、コンパイラ、引数、環境変数、キャッシュ対象外の呼び出しを調査します。改善のために同一入力のキャッシュを明示的に更新する場合は、`scripts/ci-cache.py` の `CACHE_REFRESH_REVISION` を増やします。ミスが1件でもあれば毎回保存する方法は採用しません。
 
 内蔵版の復元条件には、OS ごとの環境条件に加え、ビルド・パッケージ作成・入力同期のスクリプトの内容を使います。ターゲット、プロファイル、features、Linux の LTO 設定、Windows の CRT 設定を変更すると、内蔵版のキーが変わります。Rust の引数、SDK、ネイティブコンパイラ、リンカに影響する環境変数も区別します。対象のスクリプトと変数は [キー生成処理](../scripts/ci-cache.py)を参照してください。
 
