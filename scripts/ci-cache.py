@@ -465,7 +465,7 @@ def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confir
         if (retired.isdisjoint(e["id"] for e in entries)
                 and set(confirmed) <= {e["id"] for e in active}
                 and free - reserved >= size):
-            return free - reserved
+            return free - reserved, active
         if attempt < 2:
             time.sleep(0.5)
     raise ValueError("cache retirement or released capacity not confirmed; stopping uploads")
@@ -475,6 +475,24 @@ def primary_exists(active, ref, key):
     # The service's archive version is opaque. An existing primary key may
     # reject another save as immutable, even if the preceding restore missed.
     return any(e["ref"] == ref and e["key"] == key for e in active)
+
+
+def same_archive(current, planned):
+    # Last access can legitimately change; the archive identity and size must not.
+    return current is not None and all(current.get(field) == planned.get(field)
+                                       for field in ("id", "key", "ref", "version", "created_at", "size_in_bytes"))
+
+
+def current_victim(ref, keys, matched, current_owned, current_active, current_keep, kind, rank, planned):
+    if rank == 3:
+        return same_archive(restored_victim(ref, keys, matched, current_active, kind), planned)
+    if rank == 4:
+        return same_archive(incompatible_victim(ref, keys, matched, current_active, kind), planned)
+    current = next((e for e in current_owned if e["id"] == planned["id"]), None)
+    return (same_archive(current, planned) and planned["id"] not in current_keep
+            and (rank != 1 or planned["ref"] == ref)
+            and (rank != 2 or (ref == MAIN and planned["ref"] != ref
+                              and not planned["ref"].startswith("refs/tags/"))))
 
 
 def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=(), commit=None):
@@ -506,28 +524,29 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
             if rotate and ref == MAIN:
-                # The primary may have appeared since admission measured it.
-                # Recheck before DELETE, not after an immutable upload fails.
-                _, _, current_free, _, current_active, _ = cache_space(api, ref, keys, matched)
-                if not set(confirmed) <= {e["id"] for e in current_active}:
+                # Treat every pre-DELETE inventory as authoritative for both
+                # remaining capacity and protection, not just the primary key.
+                _, current_entries, free, current_owned, active, current_keep = cache_space(api, ref, keys, matched)
+                if not set(confirmed) <= {e["id"] for e in active}:
                     raise ValueError("a previously confirmed cache disappeared; stopping uploads")
-                if primary_exists(current_active, ref, keys[k]):
+                if primary_exists(active, ref, keys[k]):
                     if retired:
                         raise ValueError("primary archive appeared after retirement; stopping uploads")
-                    if current_free >= sizes[k]:
-                        free = current_free
+                    if free >= sizes[k]:
                         break
                     observe(f"Cache admission: {k} primary archive already exists; skipped")
                     return {}
-            if rank == 4:
-                # A cold migration must still be cold in the fresh inventory:
-                # do not retire a fallback if a compatible archive has appeared.
-                if current_free >= sizes[k]:
-                    free = current_free
+                if free >= sizes[k]:
                     break
-                if (incompatible_victim(ref, keys, matched, current_active, k) != entry
-                        or current_free + entry["size_in_bytes"] < sizes[k]):
-                    raise ValueError("incompatible replacement or available capacity changed; stopping uploads")
+                if not retired.isdisjoint(e["id"] for e in current_entries):
+                    raise ValueError("previous retirement not confirmed; stopping uploads")
+                if not current_victim(ref, keys, matched, current_owned, active, current_keep, k, rank, entry):
+                    raise ValueError("retirement candidate changed or became protected; stopping uploads")
+                capacity = free + entry["size_in_bytes"] + sum(
+                    v[-1]["size_in_bytes"] for v in victims
+                    if current_victim(ref, keys, matched, current_owned, active, current_keep, k, v[0], v[-1]))
+                if capacity < sizes[k]:
+                    raise ValueError("available retirement capacity changed; stopping uploads")
             if rotate:
                 require_current_main(api, ref, commit)
             try:
@@ -540,8 +559,10 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
             retired.add(cache_id)
             free += entry["size_in_bytes"]
         if retired:
-            free = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
-                                       sum(sizes[name] for name in admitted), confirmed)
+            free, active = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
+                                               sum(sizes[name] for name in admitted), confirmed)
+            if rotate and ref == MAIN and primary_exists(active, ref, keys[k]):
+                raise ValueError("primary archive appeared after retirement; stopping uploads")
         if rotate:
             require_current_main(api, ref, commit)
         free -= sizes[k]

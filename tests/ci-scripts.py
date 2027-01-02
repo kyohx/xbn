@@ -800,7 +800,7 @@ class CacheAdmissionTest(unittest.TestCase):
         self.put(self.keys(target, 3, recipe="new")["rust"], self.MB)
         later = list(self.entries)
         self.api.caches.side_effect = [initial, later]
-        with self.assertRaisesRegex(ValueError, "incompatible replacement"):
+        with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
             CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
                             rotate=True, commit=self.main_head)
         self.assertFalse(self.deleted)
@@ -883,6 +883,91 @@ class CacheAdmissionTest(unittest.TestCase):
             self.assertEqual(CACHE.prepare_save(self.api, Path(temp)/"state"), {})
             probe.assert_not_called()
             self.assertFalse(self.deleted)
+
+    def test_live_ordinary_retirement_checks_free_and_new_protection(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        for mode in ("free", "protected", "missing", "size", "ref", "version"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 300*self.MB)
+                self.put(self.keys(target, 3)["rust"], 800*self.MB)
+                self.put(old["smoke"], 1000*self.MB)
+                initial = [dict(e) for e in self.entries]
+                if mode in ("free", "protected"):
+                    self.entries.pop(1)
+                    if mode == "protected":
+                        self.put(old["standalone"], 800*self.MB)
+                elif mode == "missing":
+                    self.entries.pop(0)
+                    self.put(old["standalone"], 300*self.MB)
+                elif mode == "size":
+                    self.entries[0]["size_in_bytes"] += self.MB
+                elif mode == "ref":
+                    self.entries[0]["ref"] = "refs/heads/other"
+                else:
+                    self.entries[0]["version"] = "another-version"
+                self.api.caches.side_effect = [initial, list(self.entries)]
+                if mode == "free":
+                    result = CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                             {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+                    self.assertEqual(set(result), {"smoke"})
+                else:
+                    with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
+                        CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                        {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+                self.assertFalse(self.deleted)
+
+    def test_live_restored_retirement_revalidates_unique_archive(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        for mode in ("duplicate", "changed-size", "missing"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                self.put(old["smoke"], 1200*self.MB)
+                initial = [dict(e) for e in self.entries]
+                if mode == "duplicate":
+                    self.put(old["rust"], self.MB)
+                elif mode == "changed-size":
+                    self.entries[0]["size_in_bytes"] += self.MB
+                else:
+                    self.entries.pop(0)
+                    self.put(old["standalone"], 900*self.MB)
+                self.api.caches.side_effect = [initial, list(self.entries)]
+                with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
+                    CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB},
+                                    {"rust": old["rust"]}, rotate=True, commit=self.main_head)
+                self.assertFalse(self.deleted)
+
+    def test_live_primary_admission_records_existing_id_and_after_delete_stops(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        self.put(old["rust"], 300*self.MB)
+        latest = self.put(self.keys(target, 3)["rust"], 800*self.MB)
+        self.put(old["smoke"], 1000*self.MB)
+        initial = [dict(e) for e in self.entries]
+        self.entries[:] = [e for e in self.entries if e["id"] != latest]
+        primary = self.put(keys["smoke"], 100*self.MB)
+        self.api.caches.side_effect = [initial, list(self.entries)]
+        result = CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                 {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+        self.assertEqual(result["smoke"]["old_ids"], [primary])
+        self.assertFalse(self.deleted)
+        # Primary appears only after an ordinary retirement; do not authorize
+        # a save or use the appearing archive as evidence of our own upload.
+        self.entries[:] = initial
+        before = list(self.entries)
+        after = [e for e in before if e["id"] != before[0]["id"]]
+        after.append(dict(id=999, key=keys["smoke"], ref=CACHE.MAIN,
+                          version="v", created_at="999", size_in_bytes=self.MB))
+        self.api.caches.side_effect = [before, before, after]
+        with self.assertRaisesRegex(ValueError, "primary archive appeared after retirement"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                            {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+        self.assertEqual(self.deleted, [before[0]["id"]])
 
     def assert_upload_unconfirmed(self, state):
         output = io.StringIO()
