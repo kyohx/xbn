@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,13 +57,16 @@ def check_pack_destinations(packer, api, archive, target, tmp):
 def check_metadata_mismatch(compiler, package, original, consume):
     """Valid, independently parseable metadata must match the linked archive."""
     package.rename(original)
+    # Archive payloads are identical in all 16 malformed metadata cases. Read
+    # them once; reload api.json from its original bytes for each mutation.
+    with zipfile.ZipFile(original) as src:
+        members = [(name, src.read(name)) for name in src.namelist()]
     for change in ("scalar result", "nested field", "complex result", "unknown ABI", "missing ABI",
                    "removed copy ABI", "native result", "unknown native ABI", "missing native ABI",
                    "method result", "method contract", "unknown method ABI", "missing method ABI",
                    "stream result", "unknown stream ABI", "missing stream ABI"):
-        with zipfile.ZipFile(original) as src, zipfile.ZipFile(package, "w") as dest:
-            for member in src.namelist():
-                data = src.read(member)
+        with zipfile.ZipFile(package, "w") as dest:
+            for member, data in members:
                 if member == "api.json":
                     api = json.loads(data)
                     if change == "scalar result":
@@ -276,8 +280,12 @@ def main():
             for key in ("XBN_RUNTIME", "LIB", "LIBPATH"):
                 consume["env"].pop(key, None)
         # A stale field layout must be rejected before the first native call.
+        started = time.monotonic()
         check_metadata_mismatch(args.xbn, packages["words"], base / "original-words.lib", consume)
+        print(f"SDK metadata mismatch checks: {time.monotonic() - started:.3f}s", flush=True)
+        started = time.monotonic()
         check_native_rejections(args.xbn, app, consume)
+        print(f"SDK native reference rejection checks: {time.monotonic() - started:.3f}s", flush=True)
         run(args.xbn, "check", "main.xbn", **consume)
         assert run(args.xbn, "run", "main.xbn", capture_output=True, **consume).stdout == expected
         # Select public function/type names without introducing a qualifier.

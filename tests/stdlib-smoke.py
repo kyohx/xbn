@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shlex
 import struct
 import subprocess
 import sys
@@ -111,6 +112,45 @@ def fixture(xbn, path, *args, **kwargs):
     return run([xbn, "run", path, "--", *args], **kwargs)
 
 
+def prepare_program(xbn, source, work, *, build_once=False, native_runtime=None, native_libs=""):
+    """Reuse only a fixture's executable; every case starts a fresh process.
+
+    Unix development smoke tests already link emitted objects against the
+    track-allocations runtime. The same linker inputs are supplied explicitly
+    here; standalone and Windows builds instead exercise the CLI's build path.
+    Fixtures with separately published libraries must use the CLI.
+    """
+    if native_runtime is None and not build_once:
+        return [xbn, "run", source, "--"]
+    exe = work / (source.stem + (".exe" if os.name == "nt" else ".bin"))
+    if native_runtime is not None:
+        if os.name != "posix":
+            raise ValueError("native smoke linker inputs are only supported on Unix")
+        obj = exe.with_suffix(".o")
+        run([xbn, "build", "--emit=obj", source, "-o", obj])
+        run(["cc", obj, native_runtime, *shlex.split(native_libs), "-o", exe])
+    else:
+        run([xbn, "build", source, "-o", exe])
+    return [exe]
+
+
+def add_program_options(parser):
+    parser.add_argument("--build-once", action="store_true",
+                        help="compile an executable once per repeated fixture")
+    parser.add_argument("--native-runtime", type=lambda p: Path(p).resolve(),
+                        help="Unix smoke runtime archive for repeated fixture links")
+    parser.add_argument("--native-libs", default="",
+                        help="Unix smoke runtime's native static link flags")
+
+
+def program_options(args):
+    if args.native_runtime is not None and "XBN_RUNTIME" in os.environ:
+        # The run command intentionally uses the caller's runtime override.
+        return {}
+    return dict(build_once=args.build_once, native_runtime=args.native_runtime,
+                native_libs=args.native_libs)
+
+
 def windows_native(xbn, work):
     import tomllib
 
@@ -146,8 +186,10 @@ def system_exit(xbn, work, *, build_once=False):
     entered = b"enter 1\nenter 2\n"
     ended = entered + b"exit 2\nexit 1\n"
     fixture(xbn, custom, "normal", status=12, stdout=ended)
-    fixture(xbn, custom, "now", status=12, stdout=entered)
-    fixture(xbn, custom, "cancel", stdout=ended + b"caught\n")
+    context = prepare_program(xbn, custom, work,
+                              build_once=build_once and "XBN_RUNTIME" not in os.environ)
+    run([*context, "now"], status=12, stdout=entered)
+    run([*context, "cancel"], stdout=ended + b"caught\n")
     source = FIXTURES / "m8/exit-now.xbn"
     cli = [xbn, "run", source, "--"]
     runtime = cli

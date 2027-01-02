@@ -271,9 +271,12 @@ fi
 # Worker/channel coverage on every development compiler. The local macOS
 # smoke does not open network listeners outside its dedicated CI tests.
 if [ "$(uname -s)" = Linux ]; then
-    python3 tests/thread-integration.py "$xbn" --network
+    python3 tests/thread-integration.py "$xbn" --network \
+        --native-runtime "$workdir/target/release/libxb_runtime.a" --native-libs="$native_libs"
 else
-    python3 tests/thread-integration.py "$xbn"
+    python3 tests/thread-integration.py "$xbn" \
+        --native-runtime "$workdir/target/release/libxb_runtime.a" --native-libs="$native_libs"
 fi
 
-python3 tests/examples-smoke.py "$xbn"
+python3 tests/examples-smoke.py "$xbn" \
+    --native-runtime "$workdir/target/release/libxb_runtime.a" --native-libs="$native_libs"

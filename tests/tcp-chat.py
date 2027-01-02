@@ -97,12 +97,12 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def chat(command):
+def chat(command, server_command):
     port = free_port()
     peers = []
 
     def start(mode):
-        peer = Peer(command, mode, port)
+        peer = Peer(server_command if mode == "server" else command, mode, port)
         peers.append(peer)
         return peer
 
@@ -217,6 +217,7 @@ def capacity(command):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("xbn", type=Path)
+    smoke["add_program_options"](parser)
     args = parser.parse_args()
     if sys.platform == "darwin":
         raise SystemExit("Run in Linux/Windows; do not open a loopback listener on the macOS host")
@@ -228,8 +229,11 @@ def main():
         # Keep those files within this enclosing temporary directory.
         for name in ("TMPDIR", "TMP", "TEMP"):
             os.environ[name] = directory
-        command = [xbn, "run", source, "--"]
-        chat(command)
+        command = smoke["prepare_program"](xbn, source, Path(directory),
+                                           **smoke["program_options"](args))
+        # Keep one server launched by the CLI to exercise live stdin/stdout
+        # forwarding. The five other processes reuse the suite's executable.
+        chat(command, [xbn, "run", source, "--"])
         capacity(command)
 
 
