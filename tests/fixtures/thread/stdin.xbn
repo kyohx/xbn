@@ -1,0 +1,71 @@
+import thread
+import files
+import system
+import env
+
+func wait_gate(gate: str)
+    while not files.exists(gate)
+        system.sleep(0.001)
+    endwhile
+endfunc
+
+func owner() -> str
+    return input("worker owner\n")
+endfunc
+
+func read_required() -> str
+    return input()
+endfunc
+
+func read_optional() -> str?
+    return read_line()
+endfunc
+
+func contender(gate: str)
+    wait_gate(gate)
+    try
+        read_line()
+        print("unexpected read")
+    catch err: ResourceLimitError
+        print("worker rejected")
+    endtry
+endfunc
+
+func main()
+    let mode = env.args()[0]
+    let gate = env.args()[1]
+    if mode == "worker" then
+        let reader = thread.spawn(owner)
+        wait_gate(gate)
+        try
+            input("unexpected prompt\n")
+        catch err: ResourceLimitError
+            print("main rejected")
+        endtry
+        print("first", reader.join())
+        print("second", read_line())
+        try
+            thread.spawn(read_required).join()
+        catch err: ValueError
+            print("invalid UTF-8")
+        endtry
+        print("after invalid", read_line())
+        try
+            thread.spawn(read_required).join()
+        catch err: EOFError
+            print("EOFError")
+        endtry
+        print("after EOF", thread.spawn(read_optional).join() == null)
+    elseif mode == "main" then
+        let rival = thread.spawn(contender, gate)
+        let line = input("main owner\n")
+        rival.join()
+        print("main", line)
+        print("worker", thread.spawn(read_optional).join())
+    else
+        let reader = thread.spawn(owner)
+        let rival = thread.spawn(contender, gate)
+        rival.join()
+        print("first", reader.join())
+    endif
+endfunc

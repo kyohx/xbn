@@ -423,7 +423,7 @@ pub(super) fn validate_workers(
     Ok(())
 }
 
-fn worker_operation(op: Operation) -> bool {
+pub(super) fn worker_operation(op: Operation) -> bool {
     if let Some(allowed) = xb_abi::standard::thread_allowed_operation(op) {
         return allowed;
     }
@@ -498,11 +498,17 @@ fn worker_operation(op: Operation) -> bool {
         | FilesListDir
         | FilesCreateDir
         | TcpConnect
+        | TcpShare
+        | TcpSharedRead
+        | TcpSharedWrite
+        | TcpSharedClose
+        | TcpSharedIsClosed
         | TcpRead
         | TcpWrite
         | TcpClose
         | TcpListen
         | TcpAccept
+        | TcpAcceptTimeout
         | TcpLocalPort
         | UdpBind
         | UdpLocalPort
@@ -653,7 +659,9 @@ fn worker_operation(op: Operation) -> bool {
         | ThreadReceive
         | ThreadClose
         | ThreadCount
-        | ThreadState => true,
-        SystemExit | Input | ReadLine | ThreadSpawn => false,
+        | ThreadState
+        | Input
+        | ReadLine => true,
+        SystemExit | ThreadSpawn => false,
     }
 }

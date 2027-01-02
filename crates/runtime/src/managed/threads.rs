@@ -371,6 +371,29 @@ fn exception_from(status: i32, pending: Word) -> Outcome {
     )
 }
 
+struct WorkerTcpFailure<'a> {
+    sockets: Vec<standard::WeakSharedTcp>,
+    acknowledged: &'a AtomicBool,
+}
+
+impl WorkerTcpFailure<'_> {
+    fn close(&mut self) {
+        if self.acknowledged.load(Ordering::Acquire) {
+            for socket in self.sockets.drain(..) {
+                socket.close();
+            }
+        }
+    }
+}
+
+impl Drop for WorkerTcpFailure<'_> {
+    fn drop(&mut self) {
+        // Includes an unwinding internal failure. A failed restoration or
+        // OS start is not a worker failure and must not close the parent.
+        self.close();
+    }
+}
+
 type Wrapper = unsafe extern "C" fn(*mut Word, Word) -> i32;
 
 fn run_worker(
@@ -435,11 +458,18 @@ fn spawn_graph(
                     .spawn(move || {
                         gc::mark_worker();
                         standard::install_thread_environment(environment);
+                        let mut tcp_failure = WorkerTcpFailure {
+                            sockets: graph.shared_tcp_refs(),
+                            acknowledged: &worker_ready,
+                        };
                         let mut outcome = run_worker(function, graph, storage, || {
                             worker_started.send(Ok(())).map_err(|_| PROCESS_ERROR)?;
                             worker_ready.store(true, Ordering::Release);
                             Ok(())
                         });
+                        if matches!(&outcome, Ok(value) if value.failed()) {
+                            tcp_failure.close();
+                        }
                         // All language owners have left scope. Collect unreachable
                         // cycles and release their endpoints before OS teardown.
                         while gc::pending() {
@@ -454,6 +484,9 @@ fn spawn_graph(
                             && matches!(&outcome, Ok(value) if !value.failed())
                         {
                             outcome = Ok(Outcome::Error(VALUE_ERROR));
+                        }
+                        if matches!(&outcome, Ok(value) if !value.failed()) {
+                            tcp_failure.sockets.clear();
                         }
                         outcome
                     });
@@ -1009,6 +1042,42 @@ mod tests {
         assert_eq!(rx.receive(None), Ok(9));
         assert_eq!(rx.receive(None), Err(EOF_ERROR));
         assert!(matches!(original.share(), Err(VALUE_ERROR)));
+    }
+
+    #[test]
+    fn shared_tcp_restoration_failure_preserves_parent_connection() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let parent = standard::SharedTcp::new(&mut Some(socket)).unwrap();
+        let shared = parent.clone();
+        std::thread::spawn(move || {
+            gc::mark_worker();
+            let graph = Graph::malformed_with_shared_tcp_for_test(shared);
+            let acknowledged = AtomicBool::new(false);
+            let failure = WorkerTcpFailure {
+                sockets: graph.shared_tcp_refs(),
+                acknowledged: &acknowledged,
+            };
+            assert_eq!(graph.decode(), Err(VALUE_ERROR));
+            drop(graph);
+            drop(failure);
+            while gc::pending() {
+                gc::collect().unwrap();
+            }
+            assert_eq!(ownership::xb_check_allocations(), 0);
+        }).join().unwrap();
+        assert!(!parent.closed());
+        // Once start has been acknowledged, an unsuccessful worker has to
+        // stop the same shared connection, rather than leaving peers waiting.
+        let acknowledged = AtomicBool::new(true);
+        drop(WorkerTcpFailure {
+            sockets: vec![parent.downgrade()],
+            acknowledged: &acknowledged,
+        });
+        assert!(parent.closed());
+        drop(peer);
     }
 
     #[test]

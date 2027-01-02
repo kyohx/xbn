@@ -54,6 +54,7 @@ impl World<'_> {
                 Type::Thread(K::Sender | K::Receiver, t) if endpoints => {
                     check(world, t, false, visited, budget)
                 }
+                Type::Standard(P::SharedTcpStream) => endpoints,
                 Type::Standard(p) => matches!(
                     p,
                     P::ProcessResult

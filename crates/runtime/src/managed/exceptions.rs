@@ -140,6 +140,14 @@ fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
             ExceptionKind::ResourceLimitError,
             "ResourceLimitError: ワーカースレッド数の上限 (64) に達しました",
         ),
+        xb_abi::STDIN_BUSY_ERROR => (
+            ExceptionKind::ResourceLimitError,
+            "ResourceLimitError: 別のスレッドが標準入力を読み取り中です",
+        ),
+        xb_abi::TCP_DIRECTION_BUSY_ERROR => (
+            ExceptionKind::ResourceLimitError,
+            "ResourceLimitError: TCP 接続で同じ方向の通信処理を実行中です",
+        ),
         _ => (ExceptionKind::Error, "不明な実行時エラーです"),
     }
 }
@@ -268,4 +276,25 @@ pub unsafe extern "C" fn xb_report_runtime_error(status: i32, slot: *mut Word) -
 pub unsafe extern "C" fn xb_restore_pending(value: Word, slot: *mut Word) {
     let handle = unsafe { Handle::acquire(value) }.expect("saved transfer is nonnull");
     unsafe { pending(slot, handle) };
+}
+
+#[cfg(test)]
+mod resource_limit_tests {
+    use super::*;
+
+    #[test]
+    fn resource_limits_preserve_kind_and_identify_the_resource() {
+        let (kind, workers) = runtime_error(xb_abi::RESOURCE_LIMIT_ERROR);
+        assert_eq!(kind, ExceptionKind::ResourceLimitError);
+        assert_eq!(
+            workers,
+            "ResourceLimitError: ワーカースレッド数の上限 (64) に達しました"
+        );
+        let (kind, stdin) = runtime_error(xb_abi::STDIN_BUSY_ERROR);
+        assert_eq!(kind, ExceptionKind::ResourceLimitError);
+        assert!(stdin.contains("標準入力"));
+        let (kind, tcp) = runtime_error(xb_abi::TCP_DIRECTION_BUSY_ERROR);
+        assert_eq!(kind, ExceptionKind::ResourceLimitError);
+        assert!(tcp.contains("TCP"));
+    }
 }

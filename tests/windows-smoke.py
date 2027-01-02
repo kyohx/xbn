@@ -59,7 +59,7 @@ def main():
     # subset there, while the development compiler runs the full thread suite.
     thread_args = [sys.executable, TESTS / "thread-integration.py", args.xbn.resolve(strict=True)]
     if shutil.which("cargo") is None:
-        thread_args.append("--standalone")
+        thread_args.extend(["--standalone", "--shared-tcp"])
     else:
         thread_args.append("--network")
     SMOKE.run(thread_args, stdout=None, timeout=600)

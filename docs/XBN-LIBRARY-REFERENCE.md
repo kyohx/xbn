@@ -89,7 +89,7 @@ input(prompt: str) -> str
 
 **戻り値**　行末を除いた文字列。空行は空文字列。
 
-**機能説明**　標準入力を1行読む。LF と CRLF を取り除く。改行のない最終行も返す。入力が尽きた場合は EOFError、不正な UTF-8 には ValueError を送出する。
+**機能説明**　標準入力を1行読む。LF と CRLF を取り除く。改行のない最終行も返す。入力が尽きた場合は EOFError、不正な UTF-8 には ValueError を送出する。main とワーカーで利用できる。他スレッドが読み取り中なら ResourceLimitError を送出し、プロンプトを表示しない。
 
 **サンプルコード**
 
@@ -126,7 +126,7 @@ read_line() -> str?
 
 **戻り値**　行末を除いた文字列。空行は空文字列、読み切った後の EOF は null。
 
-**機能説明**　標準入力を1行読む。改行のない最終行も返す。不正な UTF-8 には ValueError を送出する。
+**機能説明**　標準入力を1行読む。改行のない最終行も返す。不正な UTF-8 には ValueError を送出する。main とワーカーで利用できる。他スレッドが読み取り中なら ResourceLimitError を送出する。
 
 **サンプルコード**
 
@@ -5367,6 +5367,54 @@ endfunc
 true
 ```
 
+### `net.tcp_share`
+
+**関数の書式**　`net.tcp_share(stream: net.TcpStream) -> net.SharedTcpStream`
+
+**引数**　`stream` は開いているTCP接続。
+
+**戻り値**　ワーカーの開始引数として共有できる接続。
+
+**機能説明**　元の接続を共有型に変換する。成功後は元の `TcpStream` とその別名が閉じた状態になる。同時に読み取り1件と書き込み1件を行える。同方向の競合では待機せず `ResourceLimitError` を送出する。閉じた接続の変換では `NetworkError` を送出する。 変換時の通信設定に失敗した場合も `NetworkError` を送出し、元の状態を復元できない接続は閉じる。
+
+共有型は `Closeable` と `ContextManager[net.SharedTcpStream]` に対応する。どの共有先から閉じても接続全体を閉じる。ワーカーの通常終了ではほかの共有先があれば接続を維持する。開始引数に含む共有接続は、ワーカーの異常終了時に閉じる。
+
+**サンプルコード**
+
+```basic
+import net
+import thread
+
+func receive(peer: net.SharedTcpStream) -> str
+    return decode(net.tcp_read(peer, 1))
+endfunc
+
+func main()
+    with listener = net.tcp_listen("127.0.0.1", 0)
+        with client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+            with peer = net.tcp_share(net.tcp_accept(listener))
+                let worker = thread.spawn(receive, peer)
+                net.tcp_write(client, b"A")
+                print(worker.join())
+            endwith
+        endwith
+    endwith
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+A
+```
+
+**制約**
+
+- 開始引数以外のスレッド間転送、外部ライブラリの公開引数・戻り値への指定はできない。
+- 半閉鎖や利用者向けのロックは提供しない。
+
+詳細は [共有TCP接続の仕様](XBN-STANDARD-LIBRARY.md#共有-tcp-接続) と [TCPチャット](../examples/tcp-chat.xbn) を参照する。
+
 ### `net.tcp_accept`
 
 **関数名**　`tcp_accept`
@@ -5377,15 +5425,17 @@ true
 
 ```text
 net.tcp_accept(listener: net.TcpListener) -> net.TcpStream
+net.tcp_accept(listener: net.TcpListener, timeout: float) -> net.TcpStream
 ```
 
 **引数**
 
 - `listener` — 接続の受け付けを行う待ち受けハンドル。
+- `timeout` — 省略可能。秒単位の待機時間。有限の非負数。
 
 **戻り値**　受け付けた接続のストリーム。
 
-**機能説明**　接続が来るまで待つ。閉鎖済みのハンドルや受け付けの失敗には NetworkError。受け付けた接続は待ち受けを閉じた後も使える。
+**機能説明**　接続が来るまで待つ。閉鎖済みのハンドルや受け付けの失敗には NetworkError。受け付けた接続は待ち受けを閉じた後も使える。待機時間を省略すると無期限、`0.0` は待たずに試行する。範囲外は `ValueError`、単調時計の期限切れは `TimeoutError`。時間切れ後も同じ待ち受けを利用できる。
 
 **サンプルコード**
 
@@ -5456,6 +5506,7 @@ true
 
 ```text
 net.tcp_read(stream: net.TcpStream, count: int) -> bytes
+net.tcp_read(stream: net.SharedTcpStream, count: int) -> bytes
 ```
 
 **引数**
@@ -5465,7 +5516,7 @@ net.tcp_read(stream: net.TcpStream, count: int) -> bytes
 
 **戻り値**　読み取ったバイト列。0バイト要求時と受信データを読み切った後の EOF は空。
 
-**機能説明**　最大 count バイトを同期で受信する。要求したバイト数より少なく返すことがある。閉鎖済みの接続や受信失敗には NetworkError。
+**機能説明**　最大 count バイトを同期で受信する。要求したバイト数より少なく返すことがある。閉鎖済みの接続や受信失敗には NetworkError。共有型の正の読み取り要求でEOFを検出した場合は空のバイト列を返し、接続を閉じる。同時読み取りの競合は ResourceLimitError。
 
 **サンプルコード**
 
@@ -5498,6 +5549,7 @@ A 0
 
 ```text
 net.tcp_write(stream: net.TcpStream, data: bytes) -> void
+net.tcp_write(stream: net.SharedTcpStream, data: bytes) -> void
 ```
 
 **引数**
@@ -5507,7 +5559,7 @@ net.tcp_write(stream: net.TcpStream, data: bytes) -> void
 
 **戻り値**　戻り値はない。
 
-**機能説明**　指定された全バイトを同期で書き込む。閉鎖済みの接続や送信失敗には NetworkError。
+**機能説明**　指定された全バイトを同期で書き込む。閉鎖済みの接続や送信失敗には NetworkError。共有型の同時書き込みの競合は ResourceLimitError。送信失敗時は共有接続を閉じ、送信済みバイトは取り消さない。
 
 **サンプルコード**
 
@@ -5539,6 +5591,7 @@ A
 
 ```text
 net.tcp_close(target: net.TcpStream) -> void
+net.tcp_close(target: net.SharedTcpStream) -> void
 net.tcp_close(target: net.TcpListener) -> void
 ```
 
@@ -5548,7 +5601,7 @@ net.tcp_close(target: net.TcpListener) -> void
 
 **戻り値**　戻り値はない。
 
-**機能説明**　全別名で閉じた状態を共有する。再度閉じても正常終了する。待ち受けを閉じても受け付け済みの接続は使える。最後の参照がなくなった場合も自動で閉じる。
+**機能説明**　全別名で閉じた状態を共有する。再度閉じても正常終了する。待ち受けを閉じても受け付け済みの接続は使える。最後の参照がなくなった場合も自動で閉じる。共有型では別スレッドの共有先を含めて接続全体を閉じ、読み書きの待機を解除する。
 
 **サンプルコード**
 
@@ -6019,7 +6072,7 @@ thread.spawn(function) -> thread.Thread[T]
 thread.spawn(function, value) -> thread.Thread[T]
 ```
 
-引数を0個または1個受け取るトップレベルの名前付き関数を開始する。値と既定引数を開始元で一度だけ評価し、別スレッドにコピーする。チャネル端点は開始時の引数だけに含められる。
+引数を0個または1個受け取るトップレベルの名前付き関数を開始する。値と既定引数を開始元で一度だけ評価し、別スレッドにコピーする。チャネル端点と `net.SharedTcpStream` は開始時の引数だけに含められる。
 
 戻り値がある関数では `T` がその型になり、戻り値がない関数では `thread.Thread[void]` となる。開始対象の具体的な関数と引数型はコンパイル時に確定する。使用中の枠が `thread.MAX_THREADS` に達した場合は、待たずに `ResourceLimitError` を送出する。
 
@@ -6166,9 +6219,9 @@ endfunc
 
 ### 制約
 
-- ワーカーから `spawn`、標準入力、`system.exit` を呼べない。未知の呼出先や変更可能なモジュール変数も使用できない。
+- ワーカーから `spawn`、`system.exit` を呼べない。未知の呼出先や変更可能なモジュール変数も使用できない。
 - `thread.spawn()` は実行プログラムに限る。ローカルモジュールでは利用できるが、XBN 製外部ライブラリ（`--emit=lib`）では使えない。
-- ファイル・ソケット・stream・関数値・Rust管理参照・Threadハンドルを転送できない。端点以外の値は別スレッドのヒープと共有しない。
-- チャネル端点を送受信メッセージや戻り値に含められない。Channel生成値は開始引数としても転送できない。
+- ファイル・通常のソケット・stream・関数値・Rust管理参照・Threadハンドルを転送できない。共有TCPとチャネル端点を除き、別スレッドのヒープと所有参照を共有しない。
+- チャネル端点や `net.SharedTcpStream` を送受信メッセージや戻り値に含められない。Channel生成値は開始引数としても転送できない。
 - 共有メモリ、mutex、アトミック操作、デタッチ、強制終了は提供しない。
 - 外部資源の競合、一般のデッドロック、外部I/Oの強制中断は扱わない。

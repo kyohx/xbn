@@ -8,11 +8,11 @@
 - **条件付き**：利用できるが、下記の条件を満たす必要がある。静的に確認できない呼出先や転送禁止型はコンパイル時に拒否する。
 - **mainのみ**：ワーカーからは直接・間接ともに呼べない。
 
-利用可否は、値を別スレッドへ転送できるかとは異なる。標準のファイルやソケットは同じスレッド内で利用できるが、別スレッドへ転送できない。外部資源の競合は利用者が管理する。
+利用可否は、値を別スレッドへ転送できるかとは異なる。標準のファイルや通常のソケットは同じスレッド内で利用できる。別スレッドへ渡せるソケットは `net.SharedTcpStream` に限り、開始時の引数として共有できる。外部資源の競合は利用者が管理する。
 
 ## 標準モジュールの関数
 
-次の表はABIに登録された全151署名を列挙する。引数型の順序と戻り値型を示す。ABIの宣言と表の一致は単体テストで確認する。名前付き引数の名前はリファレンス本文を参照する。
+次の表はABIに登録された全156署名を列挙する。引数型の順序と戻り値型を示す。ABIの宣言と表の一致は単体テストで確認する。名前付き引数の名前はリファレンス本文を参照する。
 
 <!-- abi-functions-begin -->
 
@@ -235,17 +235,22 @@ JSONの生成・変更は自スレッドのヒープに作用する。
 
 ### `net`
 
-ソケットは生成したスレッド内だけで利用できる。接続先、ポート、通信相手との競合は利用者が管理する。
+通常のソケットは生成したスレッド内だけで利用できる。共有TCPは読み取り1件と書き込み1件を同時に利用できる。同方向の競合は `ResourceLimitError`。接続先、ポート、通信相手との競合は利用者が管理する。
 
 | API | 引数型 | 戻り値型 | 判定 |
 | --- | --- | --- | --- |
 | `net.tcp_connect` | `str, int` | `net.TcpStream` | 条件付き |
+| `net.tcp_share` | `net.TcpStream` | `net.SharedTcpStream` | 条件付き |
 | `net.tcp_read` | `net.TcpStream, int` | `bytes` | 条件付き |
+| `net.tcp_read` | `net.SharedTcpStream, int` | `bytes` | 条件付き |
 | `net.tcp_write` | `net.TcpStream, bytes` | `void` | 条件付き |
+| `net.tcp_write` | `net.SharedTcpStream, bytes` | `void` | 条件付き |
 | `net.tcp_close` | `net.TcpStream` | `void` | 条件付き |
+| `net.tcp_close` | `net.SharedTcpStream` | `void` | 条件付き |
 | `net.tcp_close` | `net.TcpListener` | `void` | 条件付き |
 | `net.tcp_listen` | `str, int` | `net.TcpListener` | 条件付き |
 | `net.tcp_accept` | `net.TcpListener` | `net.TcpStream` | 条件付き |
+| `net.tcp_accept` | `net.TcpListener, float` | `net.TcpStream` | 条件付き |
 | `net.tcp_local_port` | `net.TcpListener` | `int` | 条件付き |
 | `net.udp_bind` | `str, int` | `net.UdpSocket` | 条件付き |
 | `net.udp_local_port` | `net.UdpSocket` | `int` | 条件付き |
@@ -276,16 +281,16 @@ JSONの生成・変更は自スレッドのヒープに作用する。
 
 ## 組み込み関数
 
-配列、辞書、集合、文字列は自スレッドのヒープ内で操作する。`print` は1回の出力をひとまとまりにするが、スレッド間の出力順は保証しない。標準入力はmainのみ。`is_closed` の条件は「契約と標準メソッド」を参照。ジェネリック型族・可変長引数はまとめて示す。
+配列、辞書、集合、文字列は自スレッドのヒープ内で操作する。`print` は1回の出力をひとまとまりにするが、スレッド間の出力順は保証しない。標準入力は main とワーカーで利用できる。同時読み取りは1本だけに制限し、競合した呼び出しは `ResourceLimitError` で拒否する。`is_closed` の条件は「契約と標準メソッド」を参照。ジェネリック型族・可変長引数はまとめて示す。
 
 <!-- builtins-begin -->
 
 | API | 書式 | 判定 |
 | --- | --- | --- |
 | `print` | `(scalar/Optional/null ... 0+) -> void` | 利用可 |
-| `input` | `() -> str` | mainのみ |
-| `input` | `(prompt: str) -> str` | mainのみ |
-| `read_line` | `() -> str?` | mainのみ |
+| `input` | `() -> str` | 条件付き |
+| `input` | `(prompt: str) -> str` | 条件付き |
+| `read_line` | `() -> str?` | 条件付き |
 | `int` | `(value: int) -> int` | 利用可 |
 | `int` | `(value: byte) -> int` | 利用可 |
 | `int` | `(value: float) -> int` | 利用可 |
@@ -315,6 +320,7 @@ JSONの生成・変更は自スレッドのヒープに作用する。
 | `len` | `(value: T array, dimension: int) -> int` | 利用可 |
 | `is_closed` | `(value: files.File) -> bool` | 条件付き |
 | `is_closed` | `(value: net.TcpStream) -> bool` | 条件付き |
+| `is_closed` | `(value: net.SharedTcpStream) -> bool` | 条件付き |
 | `is_closed` | `(value: net.TcpListener) -> bool` | 条件付き |
 | `is_closed` | `(value: net.UdpSocket) -> bool` | 条件付き |
 | `is_closed` | `(value: stream[T]) -> bool` | 条件付き |
@@ -400,6 +406,10 @@ JSONの型制約は通常どおり適用される。testの失敗は自スレッ
 | `net.TcpStream.is_closed` | `() -> bool` | 条件付き |
 | `net.TcpStream.enter` | `() -> net.TcpStream` | 条件付き |
 | `net.TcpStream.exit` | `() -> void` | 条件付き |
+| `net.SharedTcpStream.close` | `() -> void` | 条件付き |
+| `net.SharedTcpStream.is_closed` | `() -> bool` | 条件付き |
+| `net.SharedTcpStream.enter` | `() -> net.SharedTcpStream` | 条件付き |
+| `net.SharedTcpStream.exit` | `() -> void` | 条件付き |
 | `net.TcpListener.close` | `() -> void` | 条件付き |
 | `net.TcpListener.is_closed` | `() -> bool` | 条件付き |
 | `net.TcpListener.enter` | `() -> net.TcpListener` | 条件付き |
@@ -468,6 +478,7 @@ JSONの型制約は通常どおり適用される。testの失敗は自スレッ
 | --- | --- | --- |
 | `files.File` | 条件付き | 転送禁止 |
 | `net.TcpStream` | 条件付き | 転送禁止 |
+| `net.SharedTcpStream` | 条件付き | 開始引数に限り接続を共有 |
 | `net.TcpListener` | 条件付き | 転送禁止 |
 | `net.UdpSocket` | 条件付き | 転送禁止 |
 | `system.ProcessResult` | 利用可 | record再帰コピー |
@@ -557,5 +568,5 @@ JSONインデックスの読み取り、DateTimeとDurationの加減算・差分
 - 変更可能なモジュール変数をワーカーから参照・変更しない。
 - `thread.spawn()` は実行プログラムでのみ利用できる。XBN 製外部ライブラリ（`--emit=lib`）からスレッドを開始できない。
 - 未確認の標準API、呼出先が不明な関数値、許可がない外部APIを利用しない。Rust製外部APIの `thread_safe` は作者の保証を必要とする。
-- ファイル、ソケット、stream、Rust管理参照、Threadハンドル、Channel生成値を別スレッドへ転送しない。チャネル端点の共有は開始時の引数に限る。
+- ファイル、通常のソケット、stream、Rust管理参照、Threadハンドル、Channel生成値を別スレッドへ転送しない。チャネル端点と共有TCPを共有できるのは開始時の引数に限る。
 - 同じファイルへの変更、外部のネットワーク資源、一般のデッドロックは自動調整しない。

@@ -251,6 +251,12 @@ operations! {
     ThreadClose,
     ThreadCount,
     ThreadState,
+    TcpShare,
+    TcpSharedRead,
+    TcpSharedWrite,
+    TcpSharedClose,
+    TcpSharedIsClosed,
+    TcpAcceptTimeout,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -296,6 +302,8 @@ pub const INTEGER_OVERFLOW: i32 = 16;
 pub const STREAM_ACTIVE: i32 = 17;
 pub const TIMEOUT_ERROR: i32 = 18;
 pub const RESOURCE_LIMIT_ERROR: i32 = 19;
+pub const STDIN_BUSY_ERROR: i32 = 20;
+pub const TCP_DIRECTION_BUSY_ERROR: i32 = 21;
 pub const THREAD_MAX_THREADS: usize = 64;
 
 #[repr(i64)]
@@ -362,6 +370,9 @@ impl Operation {
         match self {
             ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
             | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
+            TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
+            | TcpSharedIsClosed => "xb_shared_tcp_op",
+            TcpAcceptTimeout => "xb_tcp_accept_timeout",
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
             SystemOs | SystemMonotonic | SystemRun => "xb_system_op",

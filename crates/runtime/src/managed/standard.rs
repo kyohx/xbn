@@ -8,6 +8,9 @@ mod http;
 mod json;
 pub(super) use json::{Json, JsonDrain};
 mod net;
+mod shared_tcp;
+pub(super) use shared_tcp::{SharedTcp, WeakSharedTcp};
+mod timed_accept;
 mod number;
 pub(super) use number::display_float;
 mod string;
@@ -26,9 +29,10 @@ use std::{
     cell::{Ref, RefMut},
     io::BufRead,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
-use xb_abi::{EOF_ERROR, FILE_ERROR, NETWORK_ERROR, PROCESS_ERROR};
+use xb_abi::{EOF_ERROR, FILE_ERROR, NETWORK_ERROR, PROCESS_ERROR, STDIN_BUSY_ERROR};
 
 macro_rules! export {
     ($name:ident, $dispatch:path) => {
@@ -64,6 +68,8 @@ export!(xb_env_op, system::environment);
 export!(xb_system_op, system::dispatch);
 export!(xb_system_sleep, system::sleep);
 export!(xb_net_op, net::dispatch);
+export!(xb_shared_tcp_op, shared_tcp::dispatch);
+export!(xb_tcp_accept_timeout, timed_accept::dispatch);
 export!(xb_console_op, console);
 export!(xb_numeric_op, number::dispatch);
 export!(xb_math_op, number::math);
@@ -254,7 +260,30 @@ fn path(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     })
 }
 
+// Standard input is process-wide. Do not wait on std::io's blocking lock
+// when another XBN call already owns the next line. The reservation also
+// covers the prompt, so unsuccessful acquisition has no visible side effect.
+static STDIN_READING: AtomicBool = AtomicBool::new(false);
+
+struct StdinReservation<'a>(&'a AtomicBool);
+
+impl<'a> StdinReservation<'a> {
+    fn acquire(reading: &'a AtomicBool) -> Result<Self, i32> {
+        reading
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self(reading))
+            .map_err(|_| STDIN_BUSY_ERROR)
+    }
+}
+
+impl Drop for StdinReservation<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn console(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
+    let _reservation = StdinReservation::acquire(&STDIN_READING)?;
     if !args.0.is_empty() {
         let mut stdout = io::stdout().lock();
         stdout
@@ -287,4 +316,33 @@ fn console(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     } else {
         optional(Some(managed(Object::Text(line.into()))))
     })
+}
+
+#[cfg(test)]
+mod console_reservation_tests {
+    use super::*;
+
+    #[test]
+    fn competing_input_does_not_wait_and_reservation_releases_on_error() {
+        let reading = AtomicBool::new(false);
+        let owner = StdinReservation::acquire(&reading).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(matches!(
+                    StdinReservation::acquire(&reading),
+                    Err(STDIN_BUSY_ERROR)
+                ));
+            });
+        });
+        drop(owner);
+        fn read_fails(reading: &AtomicBool, error: i32) -> Result<(), i32> {
+            let _reservation = StdinReservation::acquire(reading)?;
+            Err(error)
+        }
+        for error in [FILE_ERROR, EOF_ERROR, VALUE_ERROR] {
+            assert_eq!(read_fails(&reading, error), Err(error));
+            assert!(!reading.load(Ordering::Relaxed));
+        }
+        assert!(StdinReservation::acquire(&reading).is_ok());
+    }
 }

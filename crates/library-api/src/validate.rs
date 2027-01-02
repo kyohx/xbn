@@ -28,6 +28,9 @@ impl Types<'_> {
         let mut b = |t: &Ty| self.ty(t, next).map(Box::new);
         let ty = match t {
             Ty::Name(n) => {
+                if n == "net.SharedTcpStream" {
+                    return Err("net.SharedTcpStream cannot be exported".into());
+                }
                 if let Some(alias) = self.aliases.get(n.as_str()).copied() {
                     return self.ty(alias, next);
                 } else {

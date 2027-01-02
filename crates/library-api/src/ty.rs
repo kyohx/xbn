@@ -71,6 +71,9 @@ impl Ty {
     pub fn from_ast(ty: &Type) -> Result<Self, String> {
         let b = |t: &Type| Self::from_ast(t).map(Box::new);
         Ok(match ty {
+            Type::Standard(PublicType::SharedTcpStream) => {
+                return Err("net.SharedTcpStream cannot be exported".into());
+            }
             Type::Int
             | Type::Float
             | Type::Bool
@@ -120,6 +123,9 @@ impl Ty {
                 "str" => Type::String,
                 "bytes" => Type::Bytes,
                 "byte" => Type::Byte,
+                "net.SharedTcpStream" => {
+                    return Err("net.SharedTcpStream cannot be exported".into());
+                }
                 other => {
                     let (module, name) = if let Some((m, t)) = other.split_once('.') {
                         if Module::named(m)
