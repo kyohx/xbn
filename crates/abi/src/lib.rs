@@ -302,6 +302,8 @@ pub const INTEGER_OVERFLOW: i32 = 16;
 pub const STREAM_ACTIVE: i32 = 17;
 pub const TIMEOUT_ERROR: i32 = 18;
 pub const RESOURCE_LIMIT_ERROR: i32 = 19;
+pub const STDIN_BUSY_ERROR: i32 = 20;
+pub const TCP_DIRECTION_BUSY_ERROR: i32 = 21;
 pub const THREAD_MAX_THREADS: usize = 64;
 
 #[repr(i64)]

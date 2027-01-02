@@ -6,7 +6,7 @@ use std::{
     net::{Shutdown, TcpStream},
     sync::{Arc, Mutex, Weak},
 };
-use xb_abi::RESOURCE_LIMIT_ERROR;
+use xb_abi::TCP_DIRECTION_BUSY_ERROR;
 
 #[derive(Clone)]
 pub(in crate::managed) struct SharedTcp(Arc<Connection>);
@@ -54,7 +54,7 @@ impl Connection {
         let socket = state.socket.as_ref().ok_or(NETWORK_ERROR)?.clone();
         let busy = state.busy(direction);
         if *busy {
-            return Err(RESOURCE_LIMIT_ERROR);
+            return Err(TCP_DIRECTION_BUSY_ERROR);
         }
         *busy = true;
         Ok(Lease {
@@ -84,12 +84,16 @@ impl Connection {
 }
 
 impl SharedTcp {
-    fn new(socket: TcpStream) -> Self {
+    pub(in crate::managed) fn new(socket: TcpStream) -> Self {
         Self(Arc::new(Connection(Mutex::new(State {
             socket: Some(Arc::new(socket)),
             reading: false,
             writing: false,
         }))))
+    }
+
+    pub(in crate::managed) fn closed(&self) -> bool {
+        self.0.closed()
     }
 
     pub(in crate::managed) fn downgrade(&self) -> WeakSharedTcp {
@@ -168,7 +172,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             socket.0.close();
             Ok(0)
         }
-        TcpSharedIsClosed => Ok(Word::from(socket.0.closed())),
+        TcpSharedIsClosed => Ok(Word::from(socket.closed())),
         _ => Err(VALUE_ERROR),
     }
 }
@@ -218,8 +222,8 @@ mod tests {
         let (socket, mut peer) = pair();
         let read = socket.0.lease(Direction::Read).unwrap();
         let write = socket.0.lease(Direction::Write).unwrap();
-        assert!(matches!(socket.read(1), Err(RESOURCE_LIMIT_ERROR)));
-        assert_eq!(socket.write(b"x"), Err(RESOURCE_LIMIT_ERROR));
+        assert!(matches!(socket.read(1), Err(TCP_DIRECTION_BUSY_ERROR)));
+        assert_eq!(socket.write(b"x"), Err(TCP_DIRECTION_BUSY_ERROR));
         assert!(!socket.0.closed());
         drop(read);
         assert_eq!(read_bytes(&socket, 0), Ok(vec![]));
@@ -230,7 +234,7 @@ mod tests {
         let thread = std::thread::spawn(move || read_bytes(&receiver, 1));
         wait_reading(&socket);
         // A real reading lease is active, not just a worker-start notification.
-        assert!(matches!(socket.read(1), Err(RESOURCE_LIMIT_ERROR)));
+        assert!(matches!(socket.read(1), Err(TCP_DIRECTION_BUSY_ERROR)));
         assert_eq!(socket.write(b"A"), Ok(0));
         let mut data = [0];
         peer.read_exact(&mut data).unwrap();
@@ -248,6 +252,62 @@ mod tests {
         assert_eq!(thread.join().unwrap(), Err(NETWORK_ERROR));
         assert_eq!(socket.write(b"x"), Err(NETWORK_ERROR));
         assert_eq!(read_bytes(&socket, 0), Err(NETWORK_ERROR));
+    }
+
+    #[test]
+    fn shared_tcp_close_wakes_a_blocked_write_and_releases_lease() {
+        let (socket, peer) = pair();
+        // No reads from the peer. A large write exceeds the socket buffers;
+        // verify the real write is unfinished, rather than only testing a flag.
+        let data = vec![b'x'; 64 * 1024 * 1024];
+        let writer = socket.clone();
+        let (sent, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _ = sent.send(writer.write(&data));
+        });
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if socket.0.0.lock().unwrap().writing {
+                break;
+            }
+            assert!(Instant::now() < until, "no write reservation");
+            std::thread::yield_now();
+        }
+        assert_eq!(socket.write(b"other"), Err(TCP_DIRECTION_BUSY_ERROR));
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(socket.0.0.lock().unwrap().writing);
+        assert!(socket.0.close());
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(NETWORK_ERROR)
+        );
+        thread.join().unwrap();
+        assert!(!socket.0.0.lock().unwrap().writing);
+        drop(peer);
+    }
+
+    #[test]
+    fn shared_tcp_real_read_error_closes_both_directions() {
+        let (socket, mut peer) = pair();
+        socket
+            .0
+            .0
+            .lock()
+            .unwrap()
+            .socket
+            .as_ref()
+            .unwrap()
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        // The peer deliberately does not write. This yields a genuine OS I/O
+        // error, not the language's own resource-limit or value validation.
+        assert_eq!(read_bytes(&socket, 1), Err(NETWORK_ERROR));
+        assert!(socket.closed());
+        assert_eq!(socket.write(b"x"), Err(NETWORK_ERROR));
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
@@ -311,5 +371,11 @@ mod tests {
         assert_eq!(data, *b"x");
         weak.close();
         assert!(socket.0.closed());
+        drop(record);
+        drop(handle);
+        while gc::pending() {
+            gc::collect().unwrap();
+        }
+        assert_eq!(ownership::xb_check_allocations(), 0);
     }
 }

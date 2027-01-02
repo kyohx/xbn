@@ -183,10 +183,13 @@ impl Graph {
     // Only invoked at worker start, never for ordinary channel payloads.
     // Weak references do not prolong the connection after argument cleanup.
     pub(super) fn shared_tcp_refs(&self) -> Vec<standard::WeakSharedTcp> {
-        self.nodes.iter().filter_map(|(node, _)| match node {
-            Node::SharedTcp(socket) => Some(socket.downgrade()),
-            _ => None,
-        }).collect()
+        self.nodes
+            .iter()
+            .filter_map(|(node, _)| match node {
+                Node::SharedTcp(socket) => Some(socket.downgrade()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The generated caller provides a live, type-checked word. Managed values
@@ -471,6 +474,17 @@ mod tests {
 
 #[cfg(test)]
 impl Graph {
+    pub(super) fn malformed_with_shared_tcp_for_test(socket: standard::SharedTcp) -> Self {
+        let mut graph = Self::malformed_for_test();
+        let index = graph.nodes.len();
+        graph.nodes.push((Node::SharedTcp(socket), false));
+        let Node::Record(fields) = &mut graph.nodes[0].0 else {
+            unreachable!()
+        };
+        fields.push(Edge::Ref(index));
+        graph
+    }
+
     pub(super) fn malformed_for_test() -> Self {
         // A repeated key is rejected after another target has acquired a
         // cyclic reference. This injects a recoverable failure after publish

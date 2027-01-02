@@ -32,7 +32,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use xb_abi::{EOF_ERROR, FILE_ERROR, NETWORK_ERROR, PROCESS_ERROR, RESOURCE_LIMIT_ERROR};
+use xb_abi::{EOF_ERROR, FILE_ERROR, NETWORK_ERROR, PROCESS_ERROR, STDIN_BUSY_ERROR};
 
 macro_rules! export {
     ($name:ident, $dispatch:path) => {
@@ -272,7 +272,7 @@ impl<'a> StdinReservation<'a> {
         reading
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self(reading))
-            .map_err(|_| RESOURCE_LIMIT_ERROR)
+            .map_err(|_| STDIN_BUSY_ERROR)
     }
 }
 
@@ -330,7 +330,7 @@ mod console_reservation_tests {
             scope.spawn(|| {
                 assert!(matches!(
                     StdinReservation::acquire(&reading),
-                    Err(RESOURCE_LIMIT_ERROR)
+                    Err(STDIN_BUSY_ERROR)
                 ));
             });
         });

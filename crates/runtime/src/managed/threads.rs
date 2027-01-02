@@ -1045,6 +1045,42 @@ mod tests {
     }
 
     #[test]
+    fn shared_tcp_restoration_failure_preserves_parent_connection() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let parent = standard::SharedTcp::new(socket);
+        let shared = parent.clone();
+        std::thread::spawn(move || {
+            gc::mark_worker();
+            let graph = Graph::malformed_with_shared_tcp_for_test(shared);
+            let acknowledged = AtomicBool::new(false);
+            let failure = WorkerTcpFailure {
+                sockets: graph.shared_tcp_refs(),
+                acknowledged: &acknowledged,
+            };
+            assert_eq!(graph.decode(), Err(VALUE_ERROR));
+            drop(graph);
+            drop(failure);
+            while gc::pending() {
+                gc::collect().unwrap();
+            }
+            assert_eq!(ownership::xb_check_allocations(), 0);
+        }).join().unwrap();
+        assert!(!parent.closed());
+        // Once start has been acknowledged, an unsuccessful worker has to
+        // stop the same shared connection, rather than leaving peers waiting.
+        let acknowledged = AtomicBool::new(true);
+        drop(WorkerTcpFailure {
+            sockets: vec![parent.downgrade()],
+            acknowledged: &acknowledged,
+        });
+        assert!(parent.closed());
+        drop(peer);
+    }
+
+    #[test]
     fn receive_failure_does_not_consume_message() {
         std::thread::spawn(|| {
             gc::mark_worker();
