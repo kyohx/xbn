@@ -9,10 +9,10 @@ rust-version.workspace = true
 # into a Cargo build script just by discarding unused functions.
 [dependencies]
 same-file = "1"
-xb-abi = { path = "../../abi" }
-xb-syntax = { path = "../../syntax" }
-xb-library-api = { path = "../../library-api" }
-xb-library-package = { path = "../../library-package" }
+xb-abi = { path = "../../../crates/abi" }
+xb-syntax = { path = "../../../crates/syntax" }
+xb-library-api = { path = "../../../crates/library-api" }
+xb-library-package = { path = "../../../crates/library-package" }
 serde_json = "1"
 
 [[bin]]

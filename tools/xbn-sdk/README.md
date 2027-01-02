@@ -10,16 +10,16 @@ SDK は Rust 製ライブラリの開発者向けです。利用者は `.xbn.lib
 
 #### SDK とコンパイラを用意する
 
-この例では XBN v0.2.5、Rust 1.100.0 を使います。別のバージョンで作る場合は、配布先と同じ XBN のタグ、SDK のバージョン、そのタグの [rust-toolchain.toml](../../rust-toolchain.toml) に合わせてください。
+この例では現行の XBN リポジトリ（v0.2.5、Rust 1.100.0）から SDK とコンパイラを用意します。配布版を使う場合は、配布先と同じタグの SDK ガイドと [rust-toolchain.toml](../../rust-toolchain.toml) に合わせてください。公開済みの v0.2.5 タグでは SDK の配置が異なります。
 
 [ビルド手順](../../docs/BUILD.md) に従って、対象 OS の Rust と C ツールチェーンを用意します。空の作業ディレクトリで次を実行します。
 
 ```sh
-git clone --branch v0.2.5 --depth 1 https://github.com/kyohx/xbn.git xbn-sdk
+git clone --branch main --depth 1 https://github.com/kyohx/xbn.git xbn-sdk
 rustup toolchain install 1.100.0
 ```
 
-XBN コンパイラは Linux ARM64・x86-64 のみ [リリース](https://github.com/kyohx/xbn/releases/tag/v0.2.5) にあります。Linux の利用者は解凍したコンパイラを PATH に置きます。macOS ARM64 と Windows x86-64 では、取得した `xbn-sdk` のソースから内蔵ビルドを行います。
+現行 SDK と一致するコンパイラを、取得した `xbn-sdk` のソースから内蔵ビルドします。公開済みの Linux 配布版は [リリース](https://github.com/kyohx/xbn/releases) から取得できます。
 
 macOS では作業ディレクトリから次を実行します。
 
@@ -39,7 +39,15 @@ $xbn = "$PWD\xbn-sdk\target\standalone\xbn.exe"
 & $xbn --version
 ```
 
-Linux では `xbn=$(command -v xbn)` とし、`"$xbn" --version` を実行します。いずれも `XBN v0.2.5` と表示されることを確認します。生成先を変更した場合は実際のパスを指定してください。
+Linux では作業ディレクトリから次を実行します。
+
+```sh
+(cd xbn-sdk && host=$(rustc -vV | sed -n 's/^host: //p') && rustup target add "${host%-gnu}-musl" && sh scripts/build-linux-standalone.sh)
+xbn="$PWD/xbn-sdk/target/standalone/xbn"
+"$xbn" --version
+```
+
+いずれも `XBN v0.2.5` と表示されることを確認します。生成先を変更した場合は実際のパスを指定してください。
 
 #### 4ファイルを作る
 
@@ -68,10 +76,10 @@ edition = "2024"
 crate-type = ["staticlib"]
 
 [dependencies]
-xb-library-sdk = { path = "../xbn-sdk/crates/library-sdk", version = "=0.2.5" }
+xb-library-sdk = { path = "../xbn-sdk/tools/xbn-sdk", version = "=0.2.5" }
 
 [build-dependencies]
-xb-library-sdk-publisher = { path = "../xbn-sdk/crates/library-sdk/publisher", version = "=0.2.5" }
+xb-library-sdk-publisher = { path = "../xbn-sdk/tools/xbn-sdk/publisher", version = "=0.2.5" }
 ```
 
 **answer/build.rs**

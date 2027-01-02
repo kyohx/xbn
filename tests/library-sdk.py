@@ -176,7 +176,7 @@ def main():
         author.mkdir()
         shutil.copy(FIXTURE / "hooks.rs", author)
         meta = author / "metadata"
-        sdk = ROOT / "crates/library-sdk"
+        sdk = ROOT / "tools/xbn-sdk"
         cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", base / "target")).resolve()
         author_env = {**os.environ, "XBN_SDK_METADATA_DIR": str(meta), "CARGO_TARGET_DIR": str(cargo_target)}
         packages = {}
@@ -187,8 +187,8 @@ def main():
             # Serialize paths as TOML basic strings (including Windows backslashes).
             manifest.write_text(
                 manifest.read_text()
-                .replace('"../../../../crates/library-sdk"', json.dumps(str(sdk)))
-                .replace('"../../../../crates/library-sdk/publisher"', json.dumps(str(sdk / "publisher")))
+                .replace('"../../../../tools/xbn-sdk"', json.dumps(str(sdk)))
+                .replace('"../../../../tools/xbn-sdk/publisher"', json.dumps(str(sdk / "publisher")))
             )
             shutil.copy(ROOT / "Cargo.lock", crate / "Cargo.lock")
             run("cargo", "build", "--release", "--target", args.target, "--manifest-path", manifest, env=author_env)

@@ -4,8 +4,8 @@ members = [
     "crates/abi",
     "crates/library-package",
     "crates/library-api",
-    "crates/library-sdk",
-    "crates/library-sdk/publisher",
+    "tools/xbn-sdk",
+    "tools/xbn-sdk/publisher",
 
     "crates/xbn",
     "crates/syntax",

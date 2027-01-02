@@ -1437,7 +1437,7 @@ class CiScriptsTest(unittest.TestCase):
                             self.assertEqual(rows[0][0], "probe")
                             self.assertEqual(int(rows[0][2]), status)
 
-    def test_linux_prepare_copies_thread_safety_reference(self):
+    def test_linux_prepare_copies_sdk_and_thread_safety_reference(self):
         # Use the real preparation function with an isolated checkout and workdir.
         # Simulate the container architecture; do not require Docker on other CI.
         source = self.root / "source"
@@ -1448,6 +1448,12 @@ class CiScriptsTest(unittest.TestCase):
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "compose.yaml"):
             (source / name).touch()
         reference = Path("docs/XBN-THREAD-SAFETY-REFERENCE.md")
+        sdk_manifests = (Path("tools/xbn-sdk/Cargo.toml"), Path("tools/xbn-sdk/publisher/Cargo.toml"))
+        for manifest in sdk_manifests:
+            (source / manifest).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / manifest, source / manifest)
+        (source / "tools/xbn-mcp").mkdir()
+        (source / "tools/xbn-mcp/Cargo.toml").touch()
         shutil.copyfile(ROOT / reference, source / reference)
         shutil.copyfile(ROOT / "scripts/ci-timing.sh", source / "scripts/ci-timing.sh")
         script = source / "scripts/test-linux.sh"
@@ -1460,9 +1466,13 @@ class CiScriptsTest(unittest.TestCase):
                                 env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((work / reference).read_bytes(), (source / reference).read_bytes())
+        for manifest in sdk_manifests:
+            self.assertEqual((work / manifest).read_bytes(), (source / manifest).read_bytes())
+        self.assertFalse((work / "tools/xbn-mcp").exists())
         # Changes to a compile-time test input must trigger Linux CI by themselves.
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertEqual(workflow.count(f"      - '{reference.as_posix()}'\n"), 2)
+        self.assertEqual(workflow.count("      - 'tools/xbn-sdk/**'\n"), 2)
 
     def test_sccache_cleanup_preserves_test_status(self):
         script = self.copy("scripts/test-linux.sh")
