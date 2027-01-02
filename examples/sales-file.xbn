@@ -1,6 +1,7 @@
 ' 1行に1件の売上金額（整数）が入った UTF-8 ファイルを集計する。
 import env
 import files
+import system
 
 ' 金額を1件ずつ受け取り、明細を配列にためずに合計する。
 func total_sales(path: str) -> int
@@ -16,7 +17,20 @@ func main()
     let args = env.args()
     if len(args) != 1 then
         print("使い方: xbn run examples/sales-file.xbn -- 売上ファイル")
+        system.exit(1)
         return
     endif
-    print(total_sales(args[0]))
+
+    try
+        print(total_sales(args[0]))
+    catch e: FileError
+        print("売上ファイルを読み取れませんでした。")
+        system.exit(1)
+    catch e: ValueError
+        print("売上ファイルには1行ずつ整数を入力してください。")
+        system.exit(1)
+    catch e: OverflowError
+        print("売上の合計が整数の範囲を超えました。")
+        system.exit(1)
+    endtry
 endfunc

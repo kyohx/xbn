@@ -1,3 +1,4 @@
+' ループバック接続でテキストメッセージを交互に送受信する。
 import env
 import net
 import system

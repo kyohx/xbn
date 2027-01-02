@@ -1,0 +1,116 @@
+' 二人の探検家が別々のスレッドで宝を探し、得点を競うゲーム。
+import (env, random, system, thread)
+
+' 一人の探検家が発見した宝を記録する。
+struct Expedition
+    name: str
+    coins: int = 0
+    jewels: int = 0
+
+    ' 金貨は1点、宝石は5点として合計点を計算する。
+    func score() -> int
+        return self.coins + self.jewels * 5
+    endfunc
+endstruct
+
+' 何回目の探索かと、その時点までの発見記録を伝える。
+struct Progress
+    round_no: int
+    result: Expedition
+endstruct
+
+' 探検家の名前、探索回数、進捗の送信端点をワーカーへ渡す。
+struct ExplorationPlan
+    name: str
+    searches: int
+    tx: thread.Sender[Progress]
+endstruct
+
+' 指定回数だけ探索し、発見した宝の記録を返す。
+' ワーカーごとの乱数状態とローカル変数だけを使う。
+func explore(plan: ExplorationPlan) -> Expedition
+    let result = Expedition(plan.name)
+    for i = 1 to plan.searches
+        let roll = random.int(1, 6)
+        if roll == 6 then
+            result.jewels += 1
+        elseif roll >= 4 then
+            result.coins += 1
+        endif
+        plan.tx.send(Progress(i, result))
+    next
+    return result
+endfunc
+
+' 進捗イベントを受信し、探検家ごとの発見数を表示する。
+func show_progress(rx: thread.Receiver[Progress])
+    while true
+        try
+            let event = rx.receive()
+            let result = event.result
+            print(f"{result.name}: {event.round_no}回目、金貨 {result.coins}枚、宝石 {result.jewels}個")
+        catch e: EOFError
+            break
+        endtry
+    endwhile
+endfunc
+
+' 集計した宝と得点を表示する。
+func print_result(result: Expedition)
+    print(f"{result.name}: 金貨 {result.coins}枚、宝石 {result.jewels}個、{result.score()}点")
+endfunc
+
+' 二人の探索結果を比較し、探索速度ではなく得点で勝敗を決める。
+func announce_winner(a: Expedition, b: Expedition)
+    if a.score() > b.score() then
+        print(f"{a.name}の勝ち！")
+    elseif b.score() > a.score() then
+        print(f"{b.name}の勝ち！")
+    else
+        print("引き分け！")
+    endif
+endfunc
+
+' 探索回数を検査する。引数を省略すると10回、不正な指定はnullを返す。
+func parse_searches(args: str[]) -> int?
+    if len(args) == 0 then
+        return 10
+    elseif len(args) != 1 then
+        return null
+    endif
+    try
+        let searches = int(args[0])
+        if 1 <= searches and searches <= 100 then
+            return searches
+        endif
+    catch e: ValueError
+        return null
+    endtry
+    return null
+endfunc
+
+' 同じ回数を探索する二人を起動し、結果を待ってから勝敗を表示する。
+func main()
+    let searches = parse_searches(env.args())
+    if searches == null then
+        print("使い方: xbn run examples/thread-treasure.xbn -- <探索回数 1〜100>")
+        system.exit(1)
+        return
+    endif
+    print(f"宝探しレース！ 二人で{searches}回ずつ探索します。")
+    let ch = thread.channel[Progress](2)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    let a = thread.spawn(explore, ExplorationPlan("アオ", searches, tx))
+    let b = thread.spawn(explore, ExplorationPlan("ミドリ", searches, tx))
+
+    ' ワーカーは別々の送信権限を持つ。main の送信端点は閉じる。
+    tx.close()
+    ' 両ワーカーが終了すると最後の送信権限が消え、EOF まで受信できる。
+    show_progress(rx)
+    let first = a.join()
+    let second = b.join()
+    print_result(first)
+    print_result(second)
+    announce_winner(first, second)
+endfunc

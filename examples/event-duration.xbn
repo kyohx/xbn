@@ -1,0 +1,13 @@
+' 異なる UTC オフセットを持つ日時から経過時間を計算する。
+import datetime
+
+' 開始時刻と終了時刻を同じ基準にそろえて結果を表示する。
+func main()
+    let started = datetime.parse_rfc3339("2026-12-20T09:00:00+09:00")
+    let finished = datetime.parse_rfc3339("2026-12-20T00:02:30Z")
+    let elapsed = finished - started
+
+    print(datetime.format_rfc3339(started))
+    print(datetime.format_rfc3339(finished))
+    print(f"経過時間: {datetime.total_seconds(elapsed):.1f} 秒")
+endfunc

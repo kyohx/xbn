@@ -1,3 +1,4 @@
+' ContextManager と Closeable でファイルの後始末を管理する。
 import files
 
 ' ファイルを管理し、閉じたときに名前を表示する。
@@ -28,8 +29,10 @@ struct LoggedFile implements ContextManager[files.File], Closeable
 
     ' ファイルを閉じ、閉じたファイルの名前を表示する。
     func close()
-        files.close(self.handle)
-        print(f"closed: {self.name}")
+        if not is_closed(self.handle) then
+            files.close(self.handle)
+            print(f"closed: {self.name}")
+        endif
     endfunc
 
     ' 内部のファイルが閉じているかを返す。
@@ -44,5 +47,7 @@ func main()
     with file = log
         files.write(file, b"hello")
     endwith
+    ' 閉じた後にもう一度 close しても、同じ処理を繰り返さない。
+    log.close()
     print(is_closed(log))  ' true
 endfunc

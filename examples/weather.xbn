@@ -1,6 +1,7 @@
 ' 気象庁の府県天気予報を予報エリアコードで取得する。
 ' 実行例: ./weather 130000
 import env
+import files
 import http
 import json
 import regex
@@ -37,6 +38,7 @@ endstruct
 func usage(exit_code: int = 0)
     print("使い方: weather <予報エリアコード>")
     print("例: 130000（東京都）、270000（大阪府）、340000（広島県）")
+    print("デバッグ用: weather --debug <保存済みJSON>")
     print("エリアコード一覧: https://www.jma.go.jp/bosai/common/const/area.json の offices")
     system.exit(exit_code)
 endfunc
@@ -46,8 +48,14 @@ func print_area(name: str, times: str[], values: str[]?, unit: str, date_length:
     if values == null then
         throw ValueError(f"{name} の予報値が見つかりません")
     endif
+    if len(times) != len(values) then
+        throw ValueError(f"{name} の予報時刻と値の件数が一致しません")
+    endif
     print(f"  {name}")
     for i = 0 to len(times) - 1
+        if string.len(times[i]) < date_length then
+            throw ValueError(f"{name} の予報時刻が不正です")
+        endif
         let label = string.substr(times[i], 0, date_length)
         let value = values[i]
         if value == "" then
@@ -61,6 +69,9 @@ endfunc
 ' 取得済みの天気予報を発表情報・天気・降水確率に分けて表示する。
 func print_forecast(forecast: Forecast)
     let series = forecast.timeSeries
+    if len(series) == 0 then
+        throw ValueError("予報時系列がありません")
+    endif
     print(f"{forecast.publishingOffice}  {forecast.reportDatetime} 発表")
     print()
     print("天気")
@@ -88,8 +99,17 @@ func fetch_forecast(code: str) -> Forecast
     if response.status != 200 then
         throw NetworkError(f"気象庁の予報を取得できませんでした（HTTP {response.status}）")
     endif
+    return parse_forecast(decode(response.body_bytes))
+endfunc
+
+' HTTP応答と保存済みファイルの両方を同じ型に変換する。
+func parse_forecast(text: str) -> Forecast
+    let forecasts = json.decode[Forecast[]](text)
+    if len(forecasts) == 0 then
+        throw ValueError("府県天気予報がありません")
+    endif
     ' 配列の先頭は府県天気予報。週間天気予報は後続の要素に入る。
-    return json.decode[Forecast[]](decode(response.body_bytes))[0]
+    return forecasts[0]
 endfunc
 
 ' 引数を検査し、予報の取得と表示を順に行う。
@@ -99,10 +119,22 @@ func main()
         usage()
         return
     endif
-    if len(args) != 1 or not regex.is_match("^[0-9]{6}$", args[0]) then
-        usage(2)
-        return
-    endif
-    let forecast = fetch_forecast(args[0])
-    print_forecast(forecast)
+    try
+        if len(args) == 1 and regex.is_match("^[0-9]{6}$", args[0]) then
+            print_forecast(fetch_forecast(args[0]))
+        elseif len(args) == 2 and args[0] == "--debug" then
+            print_forecast(parse_forecast(files.read_text(args[1])))
+        else
+            usage(2)
+        endif
+    catch e: FileError
+        print("保存済みの予報ファイルを読み取れませんでした。")
+        system.exit(1)
+    catch e: NetworkError
+        print("気象庁の予報を取得できませんでした。")
+        system.exit(1)
+    catch e: ValueError
+        print("予報データの形式、または予報エリアコードを確認してください。")
+        system.exit(1)
+    endtry
 endfunc

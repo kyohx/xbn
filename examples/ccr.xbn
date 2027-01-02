@@ -1,3 +1,4 @@
+' サイコロ3個の役でコンピューターと対戦する。
 import env
 import random
 import system
@@ -83,7 +84,7 @@ endfunc
 
 ' ラウンド数を検査し、不正な指定なら終了する。
 func parse_args(args: str[]) -> int
-    if len(args) < 1 then
+    if len(args) != 1 then
         print(f"使い方: ccr <ラウンド数(1-{MAX_ROUND}まで)>")
         system.exit(1)
     endif

@@ -1,0 +1,57 @@
+' 注文明細の JSON を型付きの値に変換し、分類ごとの売上を集計する。
+import json
+
+' 1件の注文明細。割引が指定されていない場合は null になる。
+struct OrderLine
+    category: str
+    unit_price: int
+    quantity: int
+    discount: int?
+
+    ' 入力値を検査し、割引後の明細金額を返す。
+    func subtotal() -> int
+        let reduction = self.discount ?? 0
+        if self.unit_price < 0 or self.quantity <= 0 or reduction < 0 then
+            throw ValueError("単価・数量・割引が不正です")
+        endif
+        let gross = self.unit_price * self.quantity
+        if reduction > gross then
+            throw ValueError("割引は明細金額以下にしてください")
+        endif
+        return gross - reduction
+    endfunc
+endstruct
+
+' 集計結果を JSON に変換するための値。
+struct CategoryTotal
+    category: str
+    total: int
+endstruct
+
+' 分類ごとに金額を合計して、分類名の順に返す。
+func summarize(lines: OrderLine[]) -> CategoryTotal[]
+    let totals: dict[str, int] = {}
+    for line in lines
+        ' 未登録の分類は0として加算する。
+        totals[line.category] = (get(totals, line.category) ?? 0) + line.subtotal()
+    next
+
+    let categories = keys(totals)
+    sort(categories)
+    let result: CategoryTotal[] = []
+    for category in categories
+        append(result, CategoryTotal(category, totals[category]))
+    next
+    return result
+endfunc
+
+' 外部通信せず、JSON の入力から集計結果までを試す。
+func main()
+    let text = (
+        "[{\"category\":\"books\",\"unit_price\":120,\"quantity\":2},"
+        + "{\"category\":\"food\",\"unit_price\":300,\"quantity\":1,\"discount\":50},"
+        + "{\"category\":\"books\",\"unit_price\":60,\"quantity\":1}]"
+    )
+    let lines = json.decode[OrderLine[]](text)
+    print(json.encode(summarize(lines)))
+endfunc

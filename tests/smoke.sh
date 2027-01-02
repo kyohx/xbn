@@ -275,3 +275,5 @@ if [ "$(uname -s)" = Linux ]; then
 else
     python3 tests/thread-integration.py "$xbn"
 fi
+
+python3 tests/examples-smoke.py "$xbn"

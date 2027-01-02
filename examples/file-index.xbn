@@ -1,0 +1,40 @@
+' ディレクトリ直下のファイル名とサイズを一覧にする。
+import env
+import files
+import path
+import system
+
+' ディレクトリを除き、拡張子で絞り込んだファイルの情報を表示する。
+func list_files(directory: str, extension: str = "")
+    for name in files.list_dir(directory)
+        let entry = path.join(directory, name)
+        if files.is_dir(entry) then
+            continue
+        endif
+        if extension != "" and (path.extension(name) ?? "") != extension then
+            continue
+        endif
+        print(name, files.size(entry))
+    next
+endfunc
+
+' 引数を検査して、読み取り専用の一覧を表示する。
+func main()
+    let args = env.args()
+    if len(args) < 1 or len(args) > 2 then
+        print("使い方: xbn run examples/file-index.xbn -- <ディレクトリ> [拡張子]")
+        system.exit(1)
+        return
+    endif
+
+    let extension = ""
+    if len(args) == 2 then
+        extension = args[1]
+    endif
+    try
+        list_files(args[0], extension)
+    catch e: FileError
+        print("ファイルの情報を取得できませんでした。")
+        system.exit(1)
+    endtry
+endfunc

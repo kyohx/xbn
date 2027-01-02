@@ -1,3 +1,4 @@
+' ゼロ埋めしたバイト列で素数を数え、計算時間を表示する。
 import env
 import files
 import system
@@ -26,7 +27,25 @@ endfunc
 ' ふるい用のバイト列をファイルから読み取り、素数の個数と計算時間を表示する。
 func main()
     let arguments = env.args()
-    let flags = files.read_bytes(arguments[0])
+    if len(arguments) != 1 then
+        print("使い方: xbn run examples/sieve.xbn -- ゼロ埋めファイル")
+        system.exit(1)
+        return
+    endif
+
+    let flags = b""
+    try
+        flags = files.read_bytes(arguments[0])
+    catch e: FileError
+        print("ふるい用のファイルを読み取れませんでした。")
+        system.exit(1)
+        return
+    endtry
+    if len(flags) == 0 then
+        print("ふるい用のファイルは1バイト以上必要です。")
+        system.exit(1)
+        return
+    endif
     let limit = len(flags) - 1
     let started = system.monotonic_ns()
     let count = sieve(flags, limit)
