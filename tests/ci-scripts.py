@@ -134,9 +134,19 @@ class CachePolicyTest(unittest.TestCase):
             (root / "crates/example/src/lib.rs").unlink()
             current = commit()
             self.assertNotEqual(before, CACHE.publication_generation(root, current, now=0))
+            saved = (root / "Cargo.lock").read_bytes()
             write("Cargo.lock", "dirty")
             with self.assertRaises(subprocess.CalledProcessError):
                 CACHE.publication_generation(root, current, now=0)
+            # A staged modification followed by a worktree restoration must
+            # not evade the independent index check.
+            git("add", "Cargo.lock")
+            (root / "Cargo.lock").write_bytes(saved)
+            git("diff", "--quiet", current, "--")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CACHE.publication_generation(root, current, now=0)
+            git("reset", "-q", "HEAD", "--", "Cargo.lock")
+            CACHE.publication_generation(root, current, now=0)
 
     def test_excluded_sources_are_not_directly_embedded_by_rust(self):
         for directory in (ROOT / "crates", ROOT / "tools/xbn-sdk"):

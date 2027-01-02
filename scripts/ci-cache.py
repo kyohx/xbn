@@ -80,7 +80,10 @@ def publication_generation(root, commit, *, now=None):
     if head != commit:
         raise ValueError("cache identity commit differs from checkout HEAD")
     # CI keys describe the actual checked-out tracked files, not a different
-    # commit or a modified worktree. This also rejects staged changes.
+    # commit or a modified worktree. Check the index independently: staged
+    # changes can be canceled by opposite worktree changes.
+    subprocess.run(["git", "diff", "--cached", "--quiet", "--no-ext-diff", commit, "--"],
+                   cwd=root, check=True)
     subprocess.run(["git", "diff", "--quiet", "--no-ext-diff", commit, "--"],
                    cwd=root, check=True)
     tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--full-tree", commit],
