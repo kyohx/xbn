@@ -18,6 +18,7 @@ pub fn lower(program: &HirProgram) -> MirProgram {
         .collect();
     tiny_calls::expand(&mut functions);
     MirProgram {
+        uses_threads: program.uses_threads,
         libraries:program.libraries.clone(),
         functions,
         entry: program.entry,

@@ -147,7 +147,7 @@ try
     call s:Open([word])
     call s:Group(1, word, 'xbnOperator')
   endfor
-  for word in ['Error', 'FileError', 'NetworkError', 'ProcessError', 'ValueError', 'IndexError', 'KeyError', 'ZeroDivisionError', 'OverflowError', 'EOFError', 'AssertionError']
+  for word in ['Error', 'FileError', 'NetworkError', 'ProcessError', 'ValueError', 'IndexError', 'KeyError', 'ZeroDivisionError', 'OverflowError', 'EOFError', 'AssertionError', 'TimeoutError', 'ResourceLimitError']
     call s:Open([word])
     call s:Group(1, word, 'xbnException')
   endfor

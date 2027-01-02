@@ -267,3 +267,11 @@ fi
 
 . ./tests/linux-test-module.sh
 . ./tests/runner-smoke.sh
+
+# Worker/channel coverage on every development compiler. The local macOS
+# smoke does not open network listeners outside its dedicated CI tests.
+if [ "$(uname -s)" = Linux ]; then
+    python3 tests/thread-integration.py "$xbn" --network
+else
+    python3 tests/thread-integration.py "$xbn"
+fi

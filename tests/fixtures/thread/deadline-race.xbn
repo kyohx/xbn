@@ -1,0 +1,67 @@
+import thread
+import test
+import system
+
+struct SenderTask
+    tx: thread.Sender[int]
+    delay: float
+    value: int
+endstruct
+struct ReceiverTask
+    rx: thread.Receiver[int]
+    delay: float
+endstruct
+func delayed_send(job: SenderTask)
+    system.sleep(job.delay)
+    job.tx.send(job.value, timeout=5.0)
+endfunc
+func delayed_receive(job: ReceiverTask) -> int
+    system.sleep(job.delay)
+    return job.rx.receive(timeout=5.0)
+endfunc
+func main()
+    for i = 1 to 60
+        let ch = thread.channel[int](1)
+        let tx = ch.take_sender()
+        let rx = ch.take_receiver()
+        let h = thread.spawn(delayed_send, SenderTask(tx, (i % 3) * 0.0005, i))
+        tx.close()
+        let result = -1
+        try
+            result = rx.receive(timeout=0.0008)
+        catch e: TimeoutError
+            result = rx.receive(timeout=5.0)
+        endtry
+        test.assert_equal(result, i)
+        h.join(timeout=5.0)
+        try
+            rx.receive(timeout=0.0)
+            test.assert(false, "late or duplicate message after racing deadline")
+        catch e: EOFError
+        endtry
+
+        let full = thread.channel[int](1)
+        let send = full.take_sender()
+        let receive = full.take_receiver()
+        send.send(i)
+        let other = thread.spawn(delayed_receive, ReceiverTask(receive, (i % 3) * 0.0005))
+        let sent = false
+        try
+            send.send(i + 1, timeout=0.0008)
+            sent = true
+        catch e: TimeoutError
+        endtry
+        test.assert_equal(other.join(timeout=5.0), i)
+        if sent then
+            test.assert_equal(receive.receive(timeout=0.0), i + 1)
+        endif
+        try
+            receive.receive(timeout=0.0)
+            test.assert(false, "timed-out send committed later")
+        catch e: TimeoutError
+        endtry
+        send.close()
+        receive.close()
+    next
+    print("deadline race ok")
+endfunc

@@ -10,6 +10,39 @@ fn decorate(value: String) -> Result<String, Error> {
     Ok(format!("[{value}]"))
 }
 
+// Each OS worker must finish Rust TLS destruction before its XBN state and
+// slot are published as completed. A test-controlled gate makes this deterministic.
+struct ExitGate(std::path::PathBuf);
+
+impl Drop for ExitGate {
+    fn drop(&mut self) {
+        use std::time::{Duration, Instant};
+        let directory = &self.0;
+        if std::fs::write(directory.join("tls-started"), b"started").is_err() {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !directory.join("tls-release").exists() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = std::fs::write(directory.join("tls-completed"), b"complete");
+    }
+}
+
+thread_local! {
+    static EXIT_GATE: std::cell::RefCell<Option<ExitGate>> = const { std::cell::RefCell::new(None) };
+}
+
+fn tls_gate(directory: String) -> Result<(), Error> {
+    EXIT_GATE.with(|gate| {
+        *gate.borrow_mut() = Some(ExitGate(directory.into()));
+    });
+    Ok(())
+}
+
 fn reverse_bytes(value: BytesRef<'_>) -> Result<Vec<u8>, Error> {
     let mut owned = value.to_owned()?;
     owned.reverse();
@@ -21,6 +54,12 @@ fn start() -> Result<(), Error> {
 }
 
 fn finish() -> Result<(), Error> {
+    if let Ok(directory) = std::env::var("XBN_TEST_SDK_THREAD_TLS_DIR") {
+        let marker = std::path::Path::new(&directory).join("tls-completed");
+        if std::fs::read(marker).ok().as_deref() != Some(b"complete") {
+            return Err(Error::value("finalize preceded worker TLS cleanup"));
+        }
+    }
     hooks::record("words.finish")
 }
 

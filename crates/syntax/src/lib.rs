@@ -265,11 +265,37 @@ pub struct Case {
     pub body: Vec<Stmt>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThreadType {
+    Thread,
+    Channel,
+    Sender,
+    Receiver,
+}
+
+impl ThreadType {
+    pub const ALL: [Self;4] = [Self::Thread,Self::Channel,Self::Sender,Self::Receiver];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind|kind.name()==name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Thread => "Thread",
+            Self::Channel => "Channel",
+            Self::Sender => "Sender",
+            Self::Receiver => "Receiver",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Float,
     Standard(xb_abi::standard::PublicType),
+    Thread(ThreadType, Box<Type>),
     Bool,
     Void,
     Null,
@@ -334,6 +360,7 @@ impl Type {
             | Self::Dict(..)
             | Self::Set(..)
             | Self::Stream(..)
+            | Self::Thread(..)
             | Self::String
             | Self::Bytes
             | Self::Exception(_)
@@ -359,6 +386,7 @@ impl std::fmt::Display for Type {
             Self::Int => f.write_str("int"),
             Self::Float => f.write_str("float"),
             Self::Standard(ty) => write!(f, "{}.{}", ty.module().name(), ty.name()),
+            Self::Thread(kind, inner) => write!(f, "thread.{}[{inner}]", kind.name()),
             Self::Bool => f.write_str("bool"),
             Self::Void => f.write_str("void"),
             Self::Null => f.write_str("null"),

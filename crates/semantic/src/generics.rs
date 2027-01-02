@@ -23,9 +23,22 @@ pub(super) struct ContractWrapper {
     pub arity: usize,
 }
 
+pub(super) struct ThreadDefault {
+    pub module: ModuleId,
+    pub result: Type,
+    pub argument: Type,
+    pub default: Expr,
+    pub type_params: Vec<Name>,
+    pub applied: Vec<Type>,
+    pub wrapper: HirExpr,
+}
+
 #[derive(Default)]
 pub(super) struct Instances {
     pub next: usize,
+    pub uses_threads: bool,
+    pub thread_defaults: std::collections::BTreeMap<usize, ThreadDefault>,
+    pub thread_default_ids: HashMap<(usize, usize, usize), FunctionId>,
     pub nested: std::collections::BTreeMap<usize, HirFunction>,
     pub nested_arities: HashMap<usize, usize>,
     pub items: Vec<Instance>,
@@ -59,6 +72,7 @@ pub(super) fn fill(pattern: &Type, actual: &Type, slots: &mut [Option<Type>]) ->
         (Type::Param(_), _) => false,
         (Type::Array(a, left), Type::Array(b, right)) if left == right => fill(a, b, slots),
         (Type::SharedStruct(a), Type::SharedStruct(b)) => fill(a, b, slots),
+        (Type::Thread(ak, a), Type::Thread(bk, b)) if ak == bk => fill(a, b, slots),
         (Type::Optional(a), Type::Optional(b))
         | (Type::Set(a), Type::Set(b))
         | (Type::Stream(a), Type::Stream(b)) => fill(a, b, slots),

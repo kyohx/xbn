@@ -1,0 +1,15 @@
+import thread
+
+' ワーカーへ渡された配列を更新して返す。
+func double_first(values: int[]) -> int[]
+    values[0] *= 2
+    return values
+endfunc
+
+' 更新結果を受け取り、元の配列が変化しないことを確認する。
+func main()
+    let original = [10, 20]
+    let worker = thread.spawn(double_first, original)
+    let updated = worker.join()
+    print(original[0], updated[0])
+endfunc

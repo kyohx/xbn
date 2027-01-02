@@ -1,0 +1,13 @@
+import thread
+
+' 受け取った整数を二乗する。
+func square(value: int) -> int
+    return value * value
+endfunc
+
+' 二つの計算を開始し、どちらも終わってから合計する。
+func main()
+    let a = thread.spawn(square, 3)
+    let b = thread.spawn(square, 4)
+    print(a.join() + b.join())
+endfunc

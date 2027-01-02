@@ -8,6 +8,8 @@ mod ownership;
 mod standard;
 mod streams;
 mod text_bytes;
+mod threads;
+mod thread_transfer;
 
 use text_bytes::{Text, byte};
 
@@ -50,6 +52,10 @@ enum Object {
     UdpSocket(Option<std::net::UdpSocket>),
     OpaqueNative(library_sdk::OpaqueNative),
     NativeStream(library_sdk::NativeStream),
+    Thread(threads::ThreadHandle),
+    Channel(threads::Channel),
+    Sender(threads::Sender),
+    Receiver(threads::Receiver),
 }
 
 fn object(value: Object) -> Word {

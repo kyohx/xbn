@@ -1,0 +1,50 @@
+import thread
+import test
+import system
+import env
+
+let retained: thread.Sender[int]? = null
+
+func waiting(rx: thread.Receiver[int])
+    try
+        rx.receive()
+    catch e: EOFError
+        print("worker eof")
+    finally
+        print("worker finally")
+    endtry
+endfunc
+
+func failed(rx: thread.Receiver[int])
+    try
+        rx.receive()
+    catch e: EOFError
+        throw KeyError("unreceived worker failure")
+    finally
+        print("worker finally")
+    endtry
+endfunc
+
+func main()
+    let mode = env.args()[0]
+    let ch = thread.channel[int](1)
+    retained = ch.take_sender()
+    let rx = ch.take_receiver()
+    if mode == "fail" or mode == "both-fail" or mode == "exit-priority" then
+        thread.spawn(failed, rx)
+    else
+        thread.spawn(waiting, rx)
+    endif
+    rx.close()
+    try
+        if mode == "exit" or mode == "exit-priority" then
+            system.exit(23)
+        elseif mode == "now" then
+            system.exit(24, now=true)
+        elseif mode == "both-fail" then
+            throw ValueError("main failure priority")
+        endif
+    finally
+        print("main finally")
+    endtry
+endfunc

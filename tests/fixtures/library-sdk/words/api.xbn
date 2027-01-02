@@ -1,6 +1,9 @@
 pub func decorate(value: str) -> str
 endfunc
 
+pub func tls_gate(directory: str)
+endfunc
+
 pub func reverse_bytes(value: bytes) -> bytes
 endfunc
 

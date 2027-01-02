@@ -390,6 +390,7 @@ endfunc
         assert run(args.xbn, "run", mixed.name, capture_output=True, **consume).stdout == mixed_output
         mixed_exe = app / ("mixed-app.exe" if os.name == "nt" else "mixed-app")
         run(args.xbn, "build", mixed.name, "-o", mixed_exe, **consume)
+        run(sys.executable, ROOT / "tests/thread-integration.py", args.xbn, "--sdk-app", app, **consume)
         shutil.rmtree(libs)
         assert run(mixed_exe, capture_output=True, **consume).stdout == mixed_output
         assert run(exe, capture_output=True, **consume).stdout == expected

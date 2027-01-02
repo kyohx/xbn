@@ -35,7 +35,7 @@
 ((identifier) @type.builtin
   (#any-of? @type.builtin "Error" "FileError" "NetworkError" "ProcessError"
     "ValueError" "IndexError" "KeyError" "ZeroDivisionError" "OverflowError"
-    "EOFError" "AssertionError"))
+    "EOFError" "AssertionError" "TimeoutError" "ResourceLimitError"))
 
 (line_comment) @comment
 (block_comment) @comment

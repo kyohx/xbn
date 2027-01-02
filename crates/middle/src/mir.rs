@@ -208,6 +208,7 @@ pub struct BasicBlock {
 
 #[derive(Debug)]
 pub struct MirProgram {
+    pub uses_threads: bool,
     pub libraries: LibraryLinkage,
     pub functions: Vec<MirFunction>,
     pub entry: FunctionId,

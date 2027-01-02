@@ -1,0 +1,42 @@
+import thread
+import files
+import path
+import system
+import env
+import words
+import test
+
+func worker(directory: str) -> str
+    words.tls_gate(directory)
+    return words.decorate("safe")
+endfunc
+
+func main()
+    let directory = env.args()[0]
+    let h = thread.spawn(worker, directory)
+    let started = path.join(directory, "tls-started")
+    let release = path.join(directory, "tls-release")
+    let completed = path.join(directory, "tls-completed")
+    try
+        let t = system.monotonic_ns()
+        while not files.exists(started)
+            test.assert(system.monotonic_ns() - t < 5000000000, "TLS destructor not called")
+            system.sleep(0.002)
+        endwhile
+        test.assert(not files.exists(completed))
+        test.assert(h.state() == thread.State.Running)
+        test.assert_equal(thread.count(), 1)
+        try
+            h.join(timeout=0.0)
+            test.assert(false, "join before TLS destructor")
+        catch e: TimeoutError
+        endtry
+    finally
+        files.write_text(release, "release")
+    endtry
+    test.assert_equal(h.join(timeout=10.0), "[safe]")
+    test.assert_equal(files.read_text(completed), "complete")
+    test.assert(h.state() == thread.State.Completed)
+    test.assert_equal(thread.count(), 0)
+    print("sdk tls ok")
+endfunc

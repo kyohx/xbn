@@ -28,6 +28,9 @@ mod nested_captures;
 mod project;
 mod standard;
 mod testing;
+mod threads;
+#[cfg(test)]
+mod thread_reference_tests;
 pub use analyze::analyze;
 pub use hir::{
     Assertion, AssertionComparison, Callee, ConstantValue, ConstructorFrame, FunctionId, GlobalId,
@@ -448,7 +451,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     return Err(non_constant(expr.span));
                 }
                 self.shape_check.set(collections::ShapeCheck::Discard);
-                return self.call(target, args, expr.span, expected);
+                return self.call(target, args, expr.span, expected, false);
             }
             ExprKind::SharedStruct(call) => {
                 if constant {
@@ -466,7 +469,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                     ));
                 }
                 self.shape_check.set(collections::ShapeCheck::Discard);
-                let mut value = self.call(target, args, expr.span, None)?;
+                let mut value = self.call(target, args, expr.span, None, false)?;
                 // The ordinary constructor returns a newly owned, completely initialized
                 // record. Retag only that fresh handle; do not expose the constructor receiver.
                 value.ty = Type::SharedStruct(Box::new(value.ty));
@@ -555,6 +558,7 @@ impl<'world, 'source> Analyzer<'world, 'source> {
         actual: &CallArguments,
         span: Span,
         expected: Option<&Type>,
+        thread_entry: bool,
     ) -> Result<HirExpr, Diagnostic> {
         let head = self.call_target(target)?;
         if let CallTarget::Nested {
@@ -577,6 +581,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             let explicit = named.type_args.resolve(self, span)?;
             let dispatch = named.dispatch(self, Check::Concrete);
             if let Dispatch::Standard(standard) = dispatch {
+                if standard == xb_abi::standard::Module::Thread {
+                    return self.thread_call(name, actual, explicit, span);
+                }
                 if named.is_json_codec(standard) {
                     argument_names::check(
                         actual,
@@ -895,6 +902,12 @@ impl<'world, 'source> Analyzer<'world, 'source> {
                 target.span,
             )?;
             let (function, inferred) = resolved.candidate;
+            if thread_entry && !function.valid_thread_entry() {
+                return Err(Diagnostic::new(
+                    span,
+                    "thread.spawn の開始先には0または1引数のトップレベル関数が必要です".into(),
+                ));
+            }
             check_names(function)?;
             // A concrete type may implement more contracts than the template
             // promises. Keep its checked declaration; re-type the arguments.
@@ -928,6 +941,9 @@ impl<'world, 'source> Analyzer<'world, 'source> {
             } = &target.kind
             {
                 let receiver = self.receiver_value(source)?;
+                if let Some(call) = self.thread_method(&receiver, name, actual, span)? {
+                    return Ok(call);
+                }
                 if matches!(name.text.as_str(), "enter" | "exit")
                     && let Some(close) = closeable::close_op(&receiver.ty)
                 {

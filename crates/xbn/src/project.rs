@@ -149,8 +149,9 @@ impl Project {
         let package = xb_library_package::load(&path, name, target)?;
         xb_library_api::verify_signature(name, &package.api, &package.symbols)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let (ast, api_symbols) = xb_library_api::decode_with_symbols(name, &package.api)
+        let (ast, api_symbols, thread_safe) = xb_library_api::decode_with_thread_safety(name, &package.api)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.plan.thread_safe_symbols.extend(thread_safe);
         let expected = api_symbols.into_iter().collect::<BTreeSet<_>>();
         let actual = package
             .symbols

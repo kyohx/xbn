@@ -1,0 +1,88 @@
+import thread
+import test
+import system
+
+struct Pair
+    tx: thread.Sender[int]
+    ready: thread.Sender[int]
+endstruct
+
+func send_more(pair: Pair) -> int
+    pair.tx.send(1)
+    pair.ready.send(1)
+    try
+        pair.tx.send(2, timeout=5.0)
+        return 2
+    catch e: ValueError
+        return 1
+    endtry
+endfunc
+
+func wait_recv(rx: thread.Receiver[int]) -> int
+    try
+        return rx.receive(timeout=5.0)
+    catch e: EOFError
+        return -1
+    endtry
+endfunc
+
+func fifo(tx: thread.Sender[int])
+    for i = 1 to 30
+        tx.send(i, timeout=5.0)
+    next
+endfunc
+
+func main()
+    for i = 1 to 100
+        let ch = thread.channel[int](1)
+        let tx = ch.take_sender()
+        let rx = ch.take_receiver()
+        let ready = thread.channel[int](1)
+        let ready_tx = ready.take_sender()
+        let ready_rx = ready.take_receiver()
+        let worker = thread.spawn(send_more, Pair(tx, ready_tx))
+        tx.close()
+        ready_tx.close()
+        test.assert_equal(ready_rx.receive(timeout=5.0), 1)
+        ready_rx.close()
+        if i % 2 == 0 then
+            test.assert_equal(rx.receive(timeout=5.0), 1)
+        endif
+        rx.close()
+        let result = worker.join(timeout=5.0)
+        test.assert(result == 1 or (i % 2 == 0 and result == 2))
+        let ch2 = thread.channel[int](1)
+        let tx2 = ch2.take_sender()
+        let rx2 = ch2.take_receiver()
+        let worker2 = thread.spawn(wait_recv, rx2)
+        rx2.close()
+        if i % 2 == 0 then
+            tx2.send(i, timeout=5.0)
+        endif
+        tx2.close()
+        let expected = -1
+        if i % 2 == 0 then
+            expected = i
+        endif
+        test.assert_equal(worker2.join(timeout=5.0), expected)
+    next
+    for i = 1 to 20
+        let ch = thread.channel[int](2)
+        let tx = ch.take_sender()
+        let rx = ch.take_receiver()
+        let h = thread.spawn(fifo, tx)
+        tx.close()
+        for j = 1 to 30
+            test.assert_equal(rx.receive(timeout=5.0), j)
+        next
+        h.join(timeout=5.0)
+        try
+            rx.receive(timeout=0.0)
+            test.assert(false, "duplicate message")
+        catch e: EOFError
+        endtry
+        rx.close()
+    next
+    test.assert_equal(thread.count(), 0)
+    print("race ok")
+endfunc

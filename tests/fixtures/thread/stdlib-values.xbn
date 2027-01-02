@@ -1,0 +1,60 @@
+import thread
+import test
+import datetime
+import regex
+import json
+import http
+import url
+
+struct Values
+    moment: datetime.DateTime
+    day: datetime.Date
+    clock: datetime.Time
+    span: datetime.Duration
+    zone: datetime.Zone
+    pattern: regex.Regex
+    json_value: json.Json
+    duplicate: json.Json
+    options: http.Options
+    link: url.Url
+    matrix: int[,]
+    zero: int[,]
+    flags: bool?[]
+endstruct
+
+func worker(data: Values) -> Values
+    test.assert_equal(datetime.format(data.moment, "%Y-%m-%d", data.zone), "2026-12-01")
+    test.assert_equal(data.day.day, 29)
+    test.assert_equal(data.clock.hour, 23)
+    test.assert_equal(datetime.total_seconds(data.span), 3600.0)
+    test.assert_equal(regex.find(data.pattern, "x123") ?? "", "123")
+    data.json_value["nested"] = json.parse("[8]")
+    test.assert_equal(json.as_int(data.duplicate["nested"][0]), 8)
+    data.options.headers["X"] = "worker"
+    test.assert_equal(data.link.host, "example.com")
+    test.assert_equal(len(data.matrix, 0), 2)
+    test.assert_equal(len(data.matrix, 1), 3)
+    data.matrix[1, 2] = 99
+    test.assert_equal(len(data.zero, 0), 3)
+    test.assert_equal(len(data.zero, 1), 0)
+    test.assert(data.flags[0] == null)
+    test.assert((data.flags[1] ?? true) == false)
+    data.flags[2] = false
+    return data
+endfunc
+
+func main()
+    let doc = json.parse("{\"nested\":[1]}")
+    let data = Values(datetime.datetime(2026, 12, 1, 10, 30, 0, datetime.Zone.Utc), datetime.date(2000, 2, 29), datetime.time(23, 59, 59), datetime.hours(1), datetime.Zone.Utc, regex.compile("[0-9]+"), doc, doc, http.request_options(timeout=5.0, headers={"X": "main"}), url.parse("https://example.com/"), array(0, 2, 3), array(0, 3, 0), [null, false, true])
+    let h = thread.spawn(worker, data)
+    let result = h.join(timeout=10.0)
+    test.assert_equal(data.matrix[1, 2], 0)
+    test.assert_equal(result.matrix[1, 2], 99)
+    test.assert_equal(data.options.headers["X"], "main")
+    test.assert_equal(result.options.headers["X"], "worker")
+    test.assert_equal(json.as_int(data.duplicate["nested"][0]), 1)
+    test.assert_equal(json.as_int(result.duplicate["nested"][0]), 8)
+    test.assert((data.flags[2] ?? false) == true)
+    test.assert((result.flags[2] ?? true) == false)
+    print("stdlib values ok")
+endfunc

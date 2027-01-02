@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Run XBN worker/channel end-to-end tests with bounded child processes."""
+
+import argparse
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+import re
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests/fixtures/thread"
+smoke = runpy.run_path(str(ROOT / "tests/stdlib-smoke.py"))
+spawn, stop_tree = smoke["spawn"], smoke["stop_tree"]
+
+
+def execute(command, *, status=0, out=b"", err=b"", stderr_contains=(), cwd=None,
+            env=None, timeout=60):
+    process = spawn(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, env=env)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException as error:
+        stop_tree(process, primary_error=error)
+        raise
+    message = (f"{command}\nstatus={process.returncode}\n"
+               f"stdout={stdout!r}\nstderr={stderr!r}")
+    assert process.returncode == status, message
+    if out is not None:
+        assert out == stdout, message
+    if err is not None:
+        assert err == stderr, message
+    for part in stderr_contains:
+        assert part.encode("utf-8") in stderr, message
+    assert "生存オブジェクト".encode() not in stderr, message
+    return stdout, stderr
+
+
+def build(xbn, source, work):
+    executable = work / (source.stem + (".exe" if os.name == "nt" else ".bin"))
+    execute([xbn, "build", source, "-o", executable], cwd=source.parent, timeout=90)
+    return executable
+
+
+def program(xbn, source, work, standalone=False):
+    if standalone:
+        return [build(xbn, source, work)]
+    return [xbn, "run", source, "--"]
+
+
+def case(xbn, work, name, out, *args, standalone=False, **options):
+    print(f"  {name}", flush=True)
+    command = program(xbn, FIXTURES / (name + ".xbn"), work, standalone)
+    return execute([*command, *args], cwd=work, out=out, **options)
+
+
+def checks(xbn, work):
+    # Each source is valid for a direct call on main, except signatures with
+    # prohibited channels and wrong spawn forms. Test both paths when possible
+    # to ensure that a diagnostic is specifically caused by thread safety.
+    tests = {
+        "global-read": ('let g = 1\nfunc worker()\n    print(g)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "global-write": ('let g = 1\nfunc worker()\n    g = 2\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "global-element": ('let g = [1]\nfunc worker()\n    g[0] = 2\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "indirect-call": ('func target()\nendfunc\nfunc worker()\n    let f = target\n    f()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "direct-input": ('func worker()\n    input()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "read-line": ('func worker()\n    read_line()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "indirect-input": ('func helper()\n    input()\nendfunc\nfunc worker()\n    helper()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "generic-global": ('let g = 1\nfunc helper[T](x: T) -> T\n    print(g)\n    return x\nendfunc\nfunc worker()\n    helper[int](3)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "worker-exit": ('import system\nfunc worker()\n    system.exit(0, now=true)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "worker-exit-normal": ('import system\nfunc worker()\n    system.exit(0)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "nested-spawn": ('func child()\nendfunc\nfunc worker()\n    thread.spawn(child)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "callback": ('import test\nfunc callback()\n    input()\n    throw ValueError("x")\nendfunc\nfunc worker()\n    test.assert_throws[ValueError](callback)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "unknown-callback": ('import test\nfunc callback()\n    throw ValueError("x")\nendfunc\nfunc worker()\n    let f = callback\n    test.assert_throws[ValueError](f)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "with-enter": ('struct Guard implements ContextManager[int]\n    func enter() -> int\n        input()\n        return 1\n    endfunc\n    func exit()\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "with-exit": ('struct Guard implements ContextManager[int]\n    func enter() -> int\n        return 1\n    endfunc\n    func exit()\n        input()\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "file-input": ('import files\nfunc worker(f: files.File)\n    files.close(f)\nendfunc', 'worker(files.open("x", "rb"))', 'thread.spawn(worker, files.open("x", "rb"))', ""),
+        "file-return": ('import files\nfunc worker() -> files.File\n    return files.open("x", "rb")\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "file-private": ('import files\nstruct Hidden\n    private file: files.File\n    init()\n        self.file = files.open("x", "rb")\n    endinit\nendstruct\nfunc worker(hidden: Hidden)\nendfunc', "worker(Hidden())", "thread.spawn(worker, Hidden())", ""),
+        "endpoint-return": ('func worker() -> thread.Sender[int]\n    let ch = thread.channel[int](1)\n    return ch.take_sender()\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "factory-input": ('func worker(ch: thread.Channel[int])\nendfunc', "worker(thread.channel[int](1))", "thread.spawn(worker, thread.channel[int](1))", ""),
+        "handle-input": ('func child()\nendfunc\nfunc worker(h: thread.Thread[void])\nendfunc', "worker(thread.spawn(child))", "thread.spawn(worker, thread.spawn(child))", ""),
+        "function-input": ('func target()\nendfunc\nfunc worker(f: func())\nendfunc', "worker(target)", "thread.spawn(worker, target)", ""),
+        "stream-input": ('import files\nfunc worker(s: stream[str])\nendfunc', 'worker(files.lines("x"))', 'thread.spawn(worker, files.lines("x"))', ""),
+        "stream-return": ('import files\nfunc worker() -> stream[str]\n    return files.lines("x")\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "socket-input": ('import net\nfunc worker(s: net.TcpStream)\nendfunc', 'worker(net.tcp_connect("127.0.0.1", 1234))', 'thread.spawn(worker, net.tcp_connect("127.0.0.1", 1234))', ""),
+        "function-value-target": ('func worker()\nendfunc', "", "let f = worker\n    thread.spawn(f)", ""),
+        "nested-target": ("", "", "func inner()\n    endfunc\n    thread.spawn(inner)", ""),
+        "method-target": ('struct Worker\n    func run()\n    endfunc\nendstruct', "", "let w = Worker()\n    thread.spawn(w.run)", ""),
+        "too-many-args": ('func worker(x: int, y: int)\nendfunc', "worker(1, 2)", "thread.spawn(worker, 1, 2)", ""),
+        "constant-write": ("", "", "thread.MAX_THREADS = 12", ""),
+        "endpoint-message": ("", "", "thread.channel[thread.Sender[int]](1)", ""),
+        "factory-message": ("", "", "thread.channel[thread.Channel[int]](1)", ""),
+        "handle-message": ("", "", "thread.channel[thread.Thread[int]](1)", ""),
+        "nested-message": ("struct Input\n    endpoints: thread.Sender[int][]\nendstruct", "", "thread.channel[Input](1)", ""),
+    }
+    for name, (decl, valid, invalid, marker) in tests.items():
+        fixture = work / f"negative-{name}.xbn"
+        def write(statement):
+            fixture.write_text("import thread\n" + decl + "\nfunc main()\n    "
+                               + statement + "\nendfunc\n", encoding="utf-8")
+        if valid:
+            write(valid)
+            execute([xbn, "check", fixture], cwd=work)
+        write(invalid)
+        execute([xbn, "check", fixture], cwd=work, status=1, err=None,
+                stderr_contains=(marker,) if marker else ())
+    print(f"  {len(tests)} compile-time rejections", flush=True)
+
+
+def existing_api_cases(xbn, work):
+    # Reuse the existing public API conformance tests inside four real workers.
+    # No duplicate expected values, no invocation through a dynamic callback.
+    suite = work / "api-suite"
+    suite.mkdir()
+    names = ("m9/test_base64", "m9/test_math", "m9/test_regex_matches",
+             "m9/test_rfc3339", "m9/test_string_operations", "m9/test_url",
+             "m9/test_http_options", "m7/test_array_order", "m7/test_associative_index")
+    modules = []
+    count = 0
+    for name in names:
+        original = ROOT / "tests/fixtures/smoke" / (name + ".xbn")
+        contents = original.read_text(encoding="utf-8")
+        tests = re.findall(r"^func (test_[A-Za-z0-9_]+)\(\)", contents, re.MULTILINE)
+        assert tests, name
+        count += len(tests)
+        module = original.stem.removeprefix("test_")
+        modules.append(module)
+        body = "\n".join("    " + test + "()" for test in tests)
+        (suite / (module + ".xbn")).write_text(contents + "\npub func exercise()\n"
+                                                + body + "\nendfunc\n", encoding="utf-8")
+    imports = "\n".join("import ." + module for module in modules)
+    calls = "\n".join("    " + module + ".exercise()" for module in modules)
+    source = suite / "main.xbn"
+    source.write_text(f"""import thread
+import test
+{imports}
+func worker(gate: thread.Receiver[int])
+    gate.receive(timeout=10.0)
+{calls}
+endfunc
+func main()
+    let ch = thread.channel[int](4)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    let workers: thread.Thread[void][] = []
+    for i = 1 to 4
+        append(workers, thread.spawn(worker, rx))
+    next
+    rx.close()
+    for i = 1 to 4
+        tx.send(i)
+    next
+    tx.close()
+    for h in workers
+        h.join(timeout=30.0)
+    next
+    print("API suite ok")
+endfunc
+""", encoding="utf-8")
+    execute([xbn, "run", source], cwd=suite, out=b"API suite ok\n", timeout=120)
+    print(f"  {count} existing API test functions in four workers", flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        message = self.path
+        if self.headers.get("X-Thread"):
+            message += ":" + self.headers["X-Thread"]
+        self.reply(message.encode())
+
+    do_DELETE = do_GET
+
+    def do_POST(self):
+        self.reply(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+
+    do_PUT = do_PATCH = do_POST
+
+    def reply(self, data):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@contextmanager
+def server():
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{http.server_port}"
+        finally:
+            http.shutdown()
+            worker.join(timeout=5)
+
+
+def sdk_cases(xbn, work, app):
+    # The caller has already built the signed packages and written xbn.toml.
+    for name in ("sdk-tls", "sdk-hooks"):
+        local = app / ("thread265-" + name + ".xbn")
+        directory = work / name
+        directory.mkdir()
+        local.write_bytes((FIXTURES / (name + ".xbn")).read_bytes())
+        try:
+            command = program(xbn, local, work)
+            env = dict(os.environ)
+            env["XBN_TEST_SDK_HOOKS"] = ""
+            env["XBN_TEST_SDK_DROPS"] = "1"
+            env["XBN_TEST_SDK_THREAD_TLS_DIR"] = str(directory)
+            if name == "sdk-tls":
+                _, err = execute([*command, directory], cwd=app, out=b"sdk tls ok\n",
+                                 err=None, env=env)
+            else:
+                _, err = execute([*command, directory], cwd=app,
+                                 out=b"main\n[worker]\n", err=None, env=env)
+                assert (directory / "before-thread-exit").read_text() == "done"
+                assert (directory / "tls-completed").read_text() == "complete"
+            hooks = [line for line in err.splitlines() if line.startswith(b"hook:")]
+            # sdk-tls imports words only; sdk-hooks imports both modules.
+            expected = [b"hook:words.init", b"hook:words.finish"] if name == "sdk-tls" else [
+                b"hook:words.init", b"hook:counts.init", b"hook:counts.finish", b"hook:words.finish"]
+            assert hooks == expected, (name, err)
+            assert b"finalize preceded worker TLS cleanup" not in err, err
+        finally:
+            local.unlink()
+    # Confirm the same signatures are callable on main, but the compiler must
+    # reject unverified native and precompiled XBN calls from worker code.
+    for module, expression in [("counts", 'counts.sum_values("1,2")'),
+                               ("words", "words.new_counter(1)"),
+                               ("numbers", "numbers.twice(3)")]:
+        local = app / "thread265-rejected.xbn"
+        try:
+            def write(call):
+                local.write_text(f"import thread\nimport {module}\nfunc worker()\n"
+                                 f"    {expression}\nendfunc\nfunc main()\n    {call}\nendfunc\n",
+                                 encoding="utf-8")
+            write("worker()")
+            execute([xbn, "check", local], cwd=app)
+            write("thread.spawn(worker)")
+            execute([xbn, "check", local], cwd=app, status=1, err=None,
+                    stderr_contains=("ワーカー",))
+        finally:
+            local.unlink()
+    print("  native SDK and external XBN thread checks passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("xbn", type=lambda p: Path(p).resolve())
+    parser.add_argument("--standalone", action="store_true", help="small distribution-only subset")
+    parser.add_argument("--network", action="store_true", help="loopback HTTP and TCP/UDP checks")
+    parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="xbn-thread265-") as temporary:
+        work = Path(temporary)
+        if args.sdk_app:
+            sdk_cases(args.xbn, work, args.sdk_app)
+            return
+        case(args.xbn, work, "basic", b"basic ok\n", standalone=args.standalone)
+        case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
+        if not args.standalone:
+            for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
+                                ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),
+                                ("gc-independent", "gc")):
+                case(args.xbn, work, name, (label + " ok\n").encode())
+            child_env = {**os.environ, "XBN_THREAD265_UNSET": "os-parent"}
+            lines, _ = case(args.xbn, work, "standard", None, work, sys.executable, FIXTURES / "process-env.py", env=child_env)
+            expected = [f"worker line {i} {n} {'x'*40}".encode() for i in range(1, 9) for n in range(1, 11)]
+            assert lines.splitlines()[-1] == b"standard ok", lines
+            assert sorted(lines.splitlines()[:-1]) == sorted(expected), lines
+            existing_api_cases(args.xbn, work)
+            checks(args.xbn, work)
+        if not args.standalone:
+            exe = program(args.xbn, FIXTURES / "exception-values.xbn", work)
+            execute([*exe, "caught"], cwd=work, out=b"exception values ok\n")
+            execute([*exe, "unhandled"], cwd=work, status=1, err=None,
+                    stderr_contains=("ValueError: copied exception marker", "exception-values.xbn:7:", "exception-values.xbn:36:"))
+        shutdown = program(args.xbn, FIXTURES / "shutdown.xbn", work, args.standalone)
+        normal = b"main finally\nworker eof\nworker finally\n"
+        failure = b"main finally\nworker finally\n"
+        execute([*shutdown, "normal"], cwd=work, out=normal)
+        execute([*shutdown, "exit"], cwd=work, out=normal, status=23)
+        execute([*shutdown, "now"], cwd=work, status=24)
+        if not args.standalone:
+            execute([*shutdown, "fail"], cwd=work, out=failure, status=1, err=None,
+                    stderr_contains=("KeyError: unreceived worker failure", "shutdown.xbn:22:"))
+            execute([*shutdown, "both-fail"], cwd=work, out=failure, status=1, err=None,
+                    stderr_contains=("KeyError: unreceived worker failure", "ValueError: main failure priority"))
+            execute([*shutdown, "exit-priority"], cwd=work, out=failure, status=23, err=None,
+                    stderr_contains=("KeyError: unreceived worker failure",))
+        case(args.xbn, work, "stack", b"", status=1, err=None,
+             stderr_contains=("ValueError: thread trace marker", "stack.xbn:3:", "stack.xbn:6:", "stack.xbn:9:"), standalone=args.standalone)
+        if args.network:
+            with server() as base:
+                case(args.xbn, work, "network", b"network ok\n", base, standalone=args.standalone)
+    print("Thread integration tests passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

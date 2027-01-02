@@ -1,0 +1,53 @@
+import thread
+import gc
+import test
+
+struct Node
+    links: Node[]
+endstruct
+struct Controls
+    ready: thread.Sender[int]
+    resume: thread.Receiver[int]
+endstruct
+func cycle()
+    let links: Node[] = []
+    append(links, Node(links))
+endfunc
+func drain()
+    let steps = 0
+    while gc.pending()
+        gc.collect()
+        steps += 1
+        test.assert(steps < 20000, "GC failed to drain")
+    endwhile
+endfunc
+func collect_worker(controls: Controls)
+    for i = 1 to 50
+        cycle()
+    next
+    controls.ready.send(1)
+    controls.resume.receive()
+    drain()
+    test.assert(not gc.pending())
+endfunc
+func main()
+    drain()
+    let ready = thread.channel[int](1)
+    let tx = ready.take_sender()
+    let rx = ready.take_receiver()
+    let resume = thread.channel[int](1)
+    let go = resume.take_sender()
+    let stop = resume.take_receiver()
+    let h = thread.spawn(collect_worker, Controls(tx, stop))
+    tx.close()
+    stop.close()
+    test.assert_equal(rx.receive(timeout=5.0), 1)
+    test.assert(not gc.pending(), "worker GC work leaked to main")
+    test.assert_equal(gc.collect(), 0)
+    cycle()
+    drain()
+    go.send(1)
+    h.join(timeout=5.0)
+    test.assert(not gc.pending())
+    print("gc ok")
+endfunc

@@ -5,6 +5,7 @@ pub(super) struct RuntimeIds {
     pub report: FuncId,
     pub check_allocations: Option<FuncId>,
     pub gc: Option<GcHooks>,
+    pub finish_threads: Option<FuncId>,
     pub start_clock: Option<FuncId>,
     pub retain: FuncId,
     pub release: FuncId,
@@ -16,7 +17,8 @@ pub(super) struct RuntimeIds {
 }
 
 pub(super) struct GcHooks {
-    pub has_work: DataId,
+    pub has_work: Option<DataId>,
+    pub local_pending: Option<FuncId>,
     pub safe_point: FuncId,
     pub exit_step: FuncId,
 }
@@ -60,10 +62,11 @@ impl RuntimeIds {
             module.declare_function("xb_report_runtime_error", Linkage::Import, &report_sig)?;
 
         let entry_sig = status_signature(module, 0);
-        let check_allocations = if !program.libraries.imports.is_empty() || program
-            .functions
-            .iter()
-            .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
+        let check_allocations = if !program.libraries.imports.is_empty()
+            || program
+                .functions
+                .iter()
+                .any(|function| !function.managed_slots.is_empty() || function.yield_kind.is_some())
         {
             Some(module.declare_function("xb_check_allocations", Linkage::Import, &entry_sig)?)
         } else {
@@ -75,7 +78,16 @@ impl RuntimeIds {
         let gc = if check_allocations.is_some() || program.libraries.cleanup.is_some() {
             let sig = module.make_signature();
             Some(GcHooks {
-                has_work: module.declare_data("xb_gc_has_work", Linkage::Import, true, false)?,
+                has_work: (!program.uses_threads)
+                    .then(|| module.declare_data("xb_gc_has_work", Linkage::Import, true, false))
+                    .transpose()?,
+                local_pending: if program.uses_threads {
+                    let mut sig = module.make_signature();
+                    sig.returns.push(AbiParam::new(types::I64));
+                    Some(module.declare_function("xb_gc_local_pending", Linkage::Import, &sig)?)
+                } else {
+                    None
+                },
                 safe_point: module.declare_function("xb_gc_safe_point", Linkage::Import, &sig)?,
                 exit_step: module.declare_function("xb_gc_exit_step", Linkage::Import, &sig)?,
             })
@@ -95,16 +107,22 @@ impl RuntimeIds {
                     })
                 )
             });
-        let start_clock = if uses_clock || !program.libraries.imports.is_empty() {
-            Some(module.declare_function(
-                "xb_start_clock",
-                Linkage::Import,
-                &module.make_signature(),
-            )?)
-        } else {
-            None
-        };
+        let start_clock =
+            if uses_clock || program.uses_threads || !program.libraries.imports.is_empty() {
+                Some(module.declare_function(
+                    "xb_start_clock",
+                    Linkage::Import,
+                    &module.make_signature(),
+                )?)
+            } else {
+                None
+            };
+        let finish_threads = program
+            .uses_threads
+            .then(|| module.declare_function("xb_thread_finish_main", Linkage::Import, &entry_sig))
+            .transpose()?;
         Ok(Self {
+            finish_threads,
             print,
             report,
             retain,

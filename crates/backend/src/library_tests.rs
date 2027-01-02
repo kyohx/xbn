@@ -52,6 +52,7 @@ endfunc
         imports: HashMap::new(),
     };
     let plan = LibraryPlan {
+        thread_safe_symbols: Default::default(),
         export: Some("demo".into()),
         imports: HashMap::new(),
     };
@@ -103,6 +104,7 @@ endfunc
         },
     ];
     let plan = LibraryPlan {
+        thread_safe_symbols: Default::default(),
         export: None,
         imports: HashMap::from([(1, "demo".into())]),
     };

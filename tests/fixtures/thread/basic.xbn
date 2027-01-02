@@ -1,0 +1,71 @@
+import thread
+import test
+
+let evaluations = 0
+const BONUS = 3
+func argument() -> int
+    evaluations += 1
+    return 4
+endfunc
+func calculate(n: int = argument()) -> int
+    return n * n + BONUS
+endfunc
+func calculate(n: str) -> str
+    return n + "!"
+endfunc
+func quiet()
+endfunc
+func fail_inner() -> int
+    throw ValueError("worker error")
+endfunc
+func fail_outer() -> int
+    return fail_inner()
+endfunc
+func generic_identity[T](value: T) -> T
+    return value
+endfunc
+func existing() -> int?
+    return 7
+endfunc
+func recursive_default(n: int = existing() ?? thread.spawn(recursive_default).join()) -> int
+    return n
+endfunc
+func main()
+    test.assert_equal(thread.spawn(recursive_default).join(), 7)
+    test.assert_equal(thread.count(), 0)
+    test.assert_equal(thread.MAX_THREADS, 64)
+    let explicit: thread.Thread[int] = thread.spawn(calculate, argument())
+    let defaulted = thread.spawn(function=calculate)
+    let named = thread.spawn(function=calculate, value=8)
+    let overloaded = thread.spawn(calculate, "abc")
+    let generic = thread.spawn(generic_identity[int], 9)
+    let empty: thread.Thread[void] = thread.spawn(quiet)
+    test.assert_equal(evaluations, 2)
+    test.assert_equal(explicit.join(), 19)
+    test.assert_equal(defaulted.join(), 19)
+    test.assert_equal(named.join(), 67)
+    test.assert_equal(overloaded.join(), "abc!")
+    test.assert_equal(generic.join(), 9)
+    empty.join()
+    test.assert(empty.state() == thread.State.Completed)
+    let copy = explicit
+    try
+        copy.join()
+        test.assert(false, "join twice")
+    catch e: ValueError
+    endtry
+    let failed = thread.spawn(fail_outer)
+    try
+        failed.join()
+        test.assert(false, "exception lost")
+    catch e: ValueError
+        test.assert(failed.state() == thread.State.Failed)
+    endtry
+    try
+        failed.join()
+        test.assert(false, "failed join twice")
+    catch e: ValueError
+    endtry
+    test.assert_equal(thread.count(), 0)
+    print("basic ok")
+endfunc

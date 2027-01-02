@@ -1,0 +1,11 @@
+import thread
+func deepest() -> int
+    throw ValueError("thread trace marker")
+endfunc
+func middle() -> int
+    return deepest()
+endfunc
+func main()
+    let h = thread.spawn(middle)
+    h.join()
+endfunc

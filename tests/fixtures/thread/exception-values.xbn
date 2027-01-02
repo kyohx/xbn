@@ -1,0 +1,48 @@
+import thread
+import test
+import env
+
+func capture() -> Error
+    try
+        throw ValueError("copied exception marker")
+    catch e: Error
+        return e
+    endtry
+endfunc
+func echo(value: Error?[]) -> Error?[]
+    return value
+endfunc
+func rethrow(value: Error)
+    throw value
+endfunc
+
+func main()
+    let e = capture()
+    let source: Error?[] = [null, e]
+    let h = thread.spawn(echo, source)
+    let result = h.join(timeout=5.0)
+    test.assert(result[0] == null)
+    let ch = thread.channel[Error?[]](1)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    tx.send(result)
+    tx.close()
+    let copied = rx.receive()
+    test.assert(copied[0] == null)
+    let exception = copied[1]
+    if exception == null then
+        throw AssertionError("exception dropped")
+    endif
+    let failed = thread.spawn(rethrow, exception)
+    if env.args()[0] == "unhandled" then
+        failed.join()
+    else
+        try
+            failed.join()
+            test.assert(false, "copied exception did not throw")
+        catch err: ValueError
+        endtry
+        test.assert(failed.state() == thread.State.Failed)
+        print("exception values ok")
+    endif
+endfunc

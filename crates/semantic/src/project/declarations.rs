@@ -87,6 +87,7 @@ impl<'a> World<'a> {
         exporting: bool,
     ) -> Result<(Self, EntryPoint), ProjectDiagnostic> {
         let mut world = Self {
+            exporting,
             modules: Vec::new(),
             contracts,
             contract_groups: HashMap::new(),

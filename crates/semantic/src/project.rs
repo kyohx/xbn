@@ -6,6 +6,7 @@ mod interfaces;
 pub(crate) mod library;
 mod resolve;
 mod specialization;
+mod threads;
 use library::LibraryPlan;
 
 use std::{
@@ -169,6 +170,11 @@ pub(super) struct DeclaredFunction<'a> {
 }
 
 impl DeclaredFunction<'_> {
+    pub(super) fn valid_thread_entry(&self) -> bool {
+        matches!(self.kind, FunctionKind::Ordinary) && self.ast.params.len() <= 1
+    }
+
+
     // The raw constructor accepts every physical slot. Its wrappers accept only
     // public arguments; even the maximum public arity needs a wrapper if a
     // hidden default must be evaluated. A required hidden field makes the type
@@ -218,6 +224,7 @@ struct DeclaredStruct<'a> {
 }
 
 pub(super) struct World<'a> {
+    pub(super) exporting: bool,
     modules: Vec<Namespace<'a>>,
     pub(super) contracts: types::InterfaceContracts,
     contract_groups: HashMap<types::DeclId, HashMap<&'a str, Vec<usize>>>,
@@ -380,7 +387,12 @@ impl World<'_> {
             libraries.exports.insert(entry.0, library::hook(name, "i"));
         }
         super::nested_captures::finalize(&mut functions, &self.instances.borrow().nested_arities);
+        let uses_threads = self.instances.borrow().uses_threads;
+        if uses_threads {
+            super::threads::validate_workers(&functions, &libraries, plan)?;
+        }
         Ok(HirProgram {
+            uses_threads,
             libraries,
             functions,
             entry,

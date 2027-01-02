@@ -40,10 +40,10 @@ fn limits() -> (usize, usize) {
 #[unsafe(no_mangle)]
 pub static xb_gc_has_work: AtomicUsize = AtomicUsize::new(0);
 
-struct Wake(Cell<bool>);
+struct Wake(Cell<bool>, Cell<bool>);
 impl Wake {
     fn set(&self, value: bool) {
-        if self.0.replace(value) != value {
+        if self.0.replace(value) != value && !self.1.get() {
             if value {
                 xb_gc_has_work.fetch_add(1, Ordering::Release);
             } else {
@@ -59,7 +59,7 @@ impl Drop for Wake {
 }
 
 thread_local! {
-    static WAKE: Wake = const { Wake(Cell::new(false)) };
+    static WAKE: Wake = const { Wake(Cell::new(false), Cell::new(false)) };
     static QUEUE: RefCell<Queue> = const { RefCell::new(Queue::new()) };
     static STATE: RefCell<State> = const { RefCell::new(State::new()) };
     static INVALID: Cell<bool> = const { Cell::new(false) };
@@ -181,6 +181,20 @@ fn pop_candidate() -> Option<Rc<Allocation>> {
         metric!(m, m.stale += 1);
         None
     }
+}
+
+/// A worker never changes the legacy main-only global wake flag. This
+/// preserves the ordinary single-threaded and old library fast path.
+pub(super) fn mark_worker() {
+    WAKE.with(|wake| {
+        assert!(!wake.0.get());
+        wake.1.set(true);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn xb_gc_local_pending() -> usize {
+    usize::from(pending())
 }
 
 pub(super) fn pending() -> bool {

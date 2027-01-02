@@ -1,0 +1,173 @@
+import thread
+import test
+import random
+import env
+import files
+import path
+import system
+import gc
+import json
+import regex
+import math
+import base64
+import url
+import datetime
+import string
+
+struct TypedJson
+    value: int
+endstruct
+func known_error()
+    throw ValueError("callback")
+endfunc
+struct Input
+    index: int
+    directory: str
+    python: str
+    helper: str
+endstruct
+struct Result
+    random_value: int
+    start_ns: int
+    end_ns: int
+    process: system.ProcessResult
+endstruct
+
+func work(input: Input) -> Result
+    test.assert_equal(env.get("XBN_THREAD265_TEST") ?? "", "parent")
+    let args = env.args()
+    test.assert_equal(args[0], input.directory)
+    args[0] = "worker-local"
+    test.assert_equal(env.args()[0], input.directory)
+    env.set("XBN_THREAD265_TEST", str(input.index))
+    test.assert(env.get("XBN_THREAD265_UNSET") == null)
+    env.set("XBN_THREAD265_UNSET", "worker-only")
+    env.unset("XBN_THREAD265_UNSET")
+    random.seed(37)
+    let value = random.int(0, 1000000)
+    let time_start = system.monotonic_ns()
+    let folder = path.join(input.directory, str(input.index))
+    files.create_dir(folder)
+    test.assert(files.is_dir(folder))
+    let file = path.join(folder, "test.txt")
+    test.assert_equal(path.basename(file), "test.txt")
+    test.assert_equal(path.dirname(file), folder)
+    test.assert_equal(path.extension(file) ?? "", "txt")
+    test.assert(path.is_absolute(file))
+    files.write_text(file, "worker-" + str(input.index))
+    test.assert_equal(files.read_text(file), "worker-" + str(input.index))
+    with reader = files.open(file, "rb")
+        test.assert_equal(decode(files.read(reader, 128)), "worker-" + str(input.index))
+    endwith
+    let copied = path.join(folder, "copy.txt")
+    let renamed = path.join(folder, "renamed.txt")
+    files.copy(file, copied)
+    files.rename(copied, renamed)
+    test.assert_equal(files.size(renamed), 8)
+    test.assert_equal(decode(files.read_bytes(renamed)), "worker-" + str(input.index))
+    files.remove(renamed)
+    test.assert(not files.exists(renamed))
+    test.assert_equal(len(files.list_dir(folder)), 1)
+    let lines_file = path.join(folder, "lines.txt")
+    files.write_bytes(lines_file, b"a\nb\n")
+    let writer = files.open(lines_file, "ab")
+    files.write(writer, b"c\n")
+    files.close(writer)
+    test.assert(is_closed(writer))
+    test.assert(writer.is_closed())
+    let reader = files.open(lines_file, "rb")
+    test.assert_equal(files.read_line(reader) ?? "", "a")
+    test.assert_equal(files.read_line(reader) ?? "", "b")
+    test.assert_equal(files.read_line(reader) ?? "", "c")
+    test.assert(files.read_line(reader) == null)
+    reader.close()
+    let joined = ""
+    for line in files.lines(lines_file)
+        joined += line
+    next
+    test.assert_equal(joined, "abc")
+    let json_value: json.Json = json.parse("{\"value\":[1,2]}")
+    test.assert_equal(json.as_int(json_value["value"][1]), 2)
+    let array = json.array()
+    json.append(array, json.number(input.index))
+    test.assert_equal(json.stringify(array), "[" + str(input.index) + "]")
+    let obj = json.object()
+    json.set(obj, "text", json.string("abc"))
+    json.set(obj, "flag", json.bool(true))
+    json.set(array, 0, json.null())
+    test.assert_equal(json.as_string(obj["text"]), "abc")
+    test.assert(json.as_bool(obj["flag"]))
+    test.assert_equal(json.stringify(array), "[null]")
+    test.assert_equal(json.as_float(json.number(2.5)), 2.5)
+    test.assert_equal(json.decode[TypedJson](json.encode(TypedJson(21))).value, 21)
+    test.assert_throws[ValueError](known_error)
+    test.assert_equal(math.abs(-4), 4)
+    test.assert_equal(math.floor(2.75), 2.0)
+    test.assert_equal(math.ceil(2.25), 3.0)
+    test.assert_equal(math.round(2.75), 3.0)
+    test.assert_equal(math.sin(0), 0.0)
+    test.assert_equal(math.cos(0), 1.0)
+    test.assert_equal(math.tan(0), 0.0)
+    test.assert(regex.is_match("abc", "abcdef"))
+    test.assert(regex.is_match(regex.compile("abc"), "abcdef"))
+    test.assert_equal(regex.find("[0-9]+", "a123") ?? "", "123")
+    test.assert_equal(string.bytelen("雪"), 3)
+    test.assert_equal(string.charat("雪A", 1), "A")
+    let r = random.float()
+    test.assert(r >= 0.0 and r < 1.0)
+    test.assert(contains(["linux", "macos", "windows"], system.os()))
+    test.assert(datetime.format_rfc3339(datetime.now()) != "")
+    let now = datetime.datetime(2026, 12, 1, 10, 30, 0, datetime.Zone.Utc)
+    test.assert_equal(datetime.format(now, "%Y-%m-%d", datetime.Zone.Utc), "2026-12-01")
+    test.assert_equal(datetime.total_seconds(now + datetime.days(1) - now), 86400.0)
+    test.assert_equal(datetime.date(now, datetime.Zone.Utc).day, 1)
+    let local = datetime.datetime(2026, 12, 1, 10, 30, 0)
+    test.assert_equal(datetime.date(local).day, 1)
+    test.assert_equal(datetime.format(local, "%H:%M"), "10:30")
+    test.assert_equal(datetime.total_seconds(datetime.seconds(0.25)), 0.25)
+    test.assert_equal(datetime.total_seconds(datetime.hours(1)), 3600.0)
+    test.assert_equal(datetime.date(2000, 2, 29).day, 29)
+    test.assert_equal(datetime.time(23, 59, 59).hour, 23)
+    let result = system.run(input.python, [input.helper])
+    test.assert_equal(result.exit_code ?? -1, 0)
+    test.assert_equal(decode(result.stdout), str(input.index))
+    let child = system.run(input.python, [input.helper, "echo"], b"explicit input")
+    test.assert_equal(child.exit_code ?? -1, 0)
+    test.assert_equal(decode(child.stdout), str(input.index) + ":explicit input")
+    system.sleep(0.015625)
+    for i = 1 to 10
+        print("worker line", input.index, i, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    next
+    return Result(value, time_start, system.monotonic_ns(), result)
+endfunc
+func main()
+    let args = env.args()
+    env.set("XBN_THREAD265_TEST", "parent")
+    env.unset("XBN_THREAD265_UNSET")
+    random.seed(37)
+    let expected = random.int(0, 1000000)
+    let expected_next = random.int(0, 1000000)
+    random.seed(37)
+    let first = random.int(0, 1000000)
+    test.assert_equal(first, expected)
+    let start = system.monotonic_ns()
+    let workers: thread.Thread[Result][] = []
+    for i = 1 to 8
+        append(workers, thread.spawn(work, Input(i, args[0], args[1], args[2])))
+    next
+    let n = 0
+    for h in workers
+        n += 1
+        let r = h.join(timeout=10.0)
+        test.assert_equal(r.random_value, expected)
+        test.assert(r.start_ns >= start)
+        test.assert(r.end_ns - r.start_ns >= 15625000)
+        test.assert_equal(decode(r.process.stdout), str(n))
+        test.assert_equal(r.process.exit_code ?? -1, 0)
+    next
+    test.assert_equal(env.get("XBN_THREAD265_TEST") ?? "", "parent")
+    test.assert(env.get("XBN_THREAD265_UNSET") == null)
+    test.assert_equal(random.int(0, 1000000), expected_next)
+    test.assert_equal(thread.count(), 0)
+    print("standard ok")
+endfunc

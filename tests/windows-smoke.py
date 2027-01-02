@@ -5,6 +5,7 @@ import argparse
 import ctypes
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -54,6 +55,14 @@ def main():
             del os.environ[name]
     with tempfile.TemporaryDirectory(prefix="xbn 日本語 smoke ") as directory:
         run_suite(args.xbn.resolve(strict=True), args.pwsh.resolve(strict=True), Path(directory))
+    # The no-tools invocation removes Cargo from PATH; use the distribution
+    # subset there, while the development compiler runs the full thread suite.
+    thread_args = [sys.executable, TESTS / "thread-integration.py", args.xbn.resolve(strict=True)]
+    if shutil.which("cargo") is None:
+        thread_args.append("--standalone")
+    else:
+        thread_args.append("--network")
+    SMOKE.run(thread_args, stdout=None, timeout=600)
     print("Windows standard library smoke tests passed", flush=True)
 
 

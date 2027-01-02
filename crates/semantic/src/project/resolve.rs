@@ -192,7 +192,7 @@ impl<'a> World<'a> {
         remaining_records: &mut usize,
     ) -> bool {
         match ty {
-            Type::String | Type::Bytes | Type::Exception(_) | Type::Set(_) => true,
+            Type::String | Type::Bytes | Type::Exception(_) | Type::Set(_) | Type::Thread(..) => true,
             Type::Array(inner, _) | Type::Dict(_, inner) | Type::Optional(inner) => {
                 self.prove_gc_leaf(inner, path, remaining_records)
             }
@@ -246,6 +246,27 @@ impl<'a> World<'a> {
                 name,
                 arguments,
             } => {
+                if let Some(kind) = xb_syntax::ThreadType::named(&name.text) {
+                    let standard = qualifier.as_ref().and_then(|q| self.standard_module(module, q))
+                        .or_else(|| {
+                            if qualifier.is_none() && !scope.contains_key(&name.text) {
+                                self.selected_module(module, name).and_then(ModuleId::standard)
+                            } else { None }
+                        });
+                    if standard == Some(xb_abi::standard::Module::Thread) {
+                        let [arg] = arguments.as_slice() else {
+                            return Err(Diagnostic::new(name.span, "スレッド型には型引数が1つ必要です".into()));
+                        };
+                        let arg = if kind == xb_syntax::ThreadType::Thread
+                            && super::super::threads::is_void_spelling(arg)
+                        {
+                            Type::Void
+                        } else {
+                            self.type_argument(module, arg, scope, span)?
+                        };
+                        return Ok(Type::Thread(kind, Box::new(arg)));
+                    }
+                }
                 let found = qualifier
                     .is_none()
                     .then(|| scope.get(&name.text).cloned())

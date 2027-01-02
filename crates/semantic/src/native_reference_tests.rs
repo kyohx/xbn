@@ -97,6 +97,7 @@ fn check_with_sdk(source: &str, a: Program, b: Program) -> Result<HirProgram, Di
         &[ModuleId(1), ModuleId(2), ModuleId(0)],
         false,
         &LibraryPlan {
+            thread_safe_symbols: Default::default(),
             imports: HashMap::from([(1, "alpha".into()), (2, "beta".into())]),
             export: None,
         },

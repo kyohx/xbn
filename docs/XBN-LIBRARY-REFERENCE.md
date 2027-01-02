@@ -6,6 +6,8 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - 各サンプルは独立した `.xbn` ファイルとして実行できる。ファイル例は空の作業ディレクトリで1例ずつ実行する。OS や標準入力、起動引数、ローカルサーバーに依存する例には条件を付記した。
 - `import 名前` は標準モジュールまたは登録済みの外部ライブラリを読み込む。ローカルモジュールは `import .名前` と書く。公開名だけを取り込む書式は [言語仕様のモジュール節](XBN-LANGUAGE-SPEC.md#54-モジュール) を参照。
 
+各APIをワーカーから利用できるかは[標準APIのスレッド安全性](XBN-THREAD-SAFETY-REFERENCE.md)を参照。
+
 ユーザー定義の型に求めるメソッドを指定するには、[言語仕様のインターフェース](XBN-LANGUAGE-SPEC.md#インターフェース)と[ジェネリックインターフェース](XBN-LANGUAGE-SPEC.md#ジェネリックインターフェース)を参照。
 
 ## 目次
@@ -29,6 +31,8 @@ XBN の組み込み関数と標準モジュールの公開関数をまとめた�
 - [net](#net)
 - [gc](#gc)
 - [test](#test)
+- [thread](#thread)
+- [標準APIのスレッド安全性](XBN-THREAD-SAFETY-REFERENCE.md)
 
 ## 組み込み
 
@@ -6000,3 +6004,170 @@ endfunc
 ```text
 例外を確認しました
 ```
+
+
+## `thread`
+
+独立したワーカースレッドと型付きチャネルを扱う。スレッドごとにヒープ・参照カウント・GC・例外状態は独立する。ワーカーから呼べる標準APIの詳細は[スレッド安全性](XBN-THREAD-SAFETY-REFERENCE.md)を参照する。
+
+### `thread.spawn`
+
+**関数の書式**
+
+```text
+thread.spawn(function) -> thread.Thread[T]
+thread.spawn(function, value) -> thread.Thread[T]
+```
+
+引数を0個または1個受け取るトップレベルの名前付き関数を開始する。値と既定引数を開始元で一度だけ評価し、別スレッドにコピーする。チャネル端点は開始時の引数だけに含められる。
+
+戻り値がある関数では `T` がその型になり、戻り値がない関数では `thread.Thread[void]` となる。開始対象の具体的な関数と引数型はコンパイル時に確定する。使用中の枠が `thread.MAX_THREADS` に達した場合は、待たずに `ResourceLimitError` を送出する。
+
+**サンプルコード**
+
+```basic
+import thread
+
+func square(value: int) -> int
+    return value * value
+endfunc
+
+func main()
+    let worker = thread.spawn(square, 7)
+    print(worker.join())
+    print(worker.state() == thread.State.Completed)
+endfunc
+```
+
+**実行結果**
+
+```text
+49
+true
+```
+
+### `thread.Thread[T].join`
+
+**メソッドの書式**
+
+```text
+handle.join() -> T
+handle.join(timeout: float) -> T
+```
+
+ワーカーの終了を待ち、結果を一度だけ受領する。`Thread[void]` では戻り値はない。未捕捉のワーカー例外は元の例外型、メッセージ、発生位置、呼び出し履歴を保持して送出する。
+
+タイムアウトした場合はワーカーの実行を続け、結果を未受領のままにする。終了結果または例外を受領した後の再呼び出しは `ValueError`。ハンドルを破棄してもワーカーは停止しない。
+
+### `thread.Thread[T].state`
+
+**メソッドの書式**　`handle.state() -> thread.State`
+
+対象のワーカーの現在の状態を返す。終了を待たず、結果や例外を受領しない。`join()` の前後で終了状態は変わらない。
+
+| 値 | 意味 |
+| --- | --- |
+| `thread.State.Running` | 起動中、実行中、または待機中 |
+| `thread.State.Completed` | 正常終了し、後始末が完了した |
+| `thread.State.Failed` | 異常終了し、後始末が完了した |
+
+### `thread.count`
+
+**関数の書式**　`thread.count() -> int`
+
+プロセス全体の現在のワーカー数を返す。mainは含めない。開始処理中に確保した枠も含め、後始末が完了したワーカーの枠は除く。`join` の実施は枠の解放条件ではない。呼び出し直後に数は変わり得る。
+
+### `thread.MAX_THREADS`
+
+**定数の型**　`int`
+
+プロセス全体のワーカー上限を表す読み取り専用定数。値は64で、`spawn()` の判定と同じ定義を使用する。mainはこの数に含まない。
+
+### `thread.channel`
+
+**関数の書式**　`thread.channel[T](capacity: int) -> thread.Channel[T]`
+
+正の容量を持つチャネルを作る。型引数 `T` は転送可能な値の型とする。容量が範囲外の場合は `ValueError`。満杯の送信や空の受信は待機する。チャネル生成値は送受信の権限を一度ずつ取り出すためのものであり、メッセージや別スレッドの引数には渡せない。
+
+### `thread.Channel[T].take_sender`
+
+**メソッドの書式**　`ch.take_sender() -> thread.Sender[T]`
+
+送信権限を一度だけ取り出す。再取得は `ValueError`。チャネル生成値は取り出した権限を保持しなくなる。
+
+### `thread.Channel[T].take_receiver`
+
+**メソッドの書式**　`ch.take_receiver() -> thread.Receiver[T]`
+
+受信権限を一度だけ取り出す。再取得は `ValueError`。未取得の権限はチャネル生成値が解放されるときに自動で解放する。
+
+### `thread.Sender[T].send`
+
+**メソッドの書式**
+
+```text
+tx.send(value: T) -> void
+tx.send(value: T, timeout: float) -> void
+```
+
+値を複製してチャネルに送る。満杯の場合は待機する。受信権限がすべて消失した場合、または閉じた端点では `ValueError`。タイムアウト時は投入せず、送信用の値を解放する。
+
+### `thread.Receiver[T].receive`
+
+**メソッドの書式**
+
+```text
+rx.receive() -> T
+rx.receive(timeout: float) -> T
+```
+
+キューからFIFO順に値を取得する。空の場合は待機する。最後の送信権限が失われた後も、送信済みの値を先に返す。空になったら `EOFError`。閉じた端点では `ValueError`。タイムアウトや受信値の回復可能な復元失敗では、キューの値を消費しない。
+
+### `thread.Sender[T].close` と `thread.Receiver[T].close`
+
+**メソッドの書式**　`tx.close()` / `rx.close()`
+
+自分の端点だけを閉じる。繰り返し呼んでも状態は変わらない。同一スレッド内の端点の別名も閉状態を共有する。別スレッドへ開始時の引数として渡した端点は別の権限を持つため、片側のcloseでは失われない。
+
+最後の権限を失うと、通信相手の待機を自動で解除する。最後の受信権限が失われた場合、キューの残存値を解放する。正常終了・例外終了・参照の解放・GCによる回収も権限の解放に含む。権限が残っている間の待機解除は保証しない。
+
+### タイムアウト
+
+`send`、`receive`、`join` の `timeout` は秒単位の浮動小数点数である。省略時は無期限に待ち、`0.0` は待たずに試行する。負数、NaN、無限大、表現できない時間は `ValueError`。待ち時間が尽きると `TimeoutError` を送出する。コピーや復元にかかる時間は待機時間には含めない。
+
+タイムアウトは待機を終わらせるだけであり、処理中のワーカーや外部I/Oを中断しない。
+
+### チャネルのサンプル
+
+```basic
+import thread
+
+func produce(tx: thread.Sender[int])
+    tx.send(10)
+    tx.send(20)
+endfunc
+
+func main()
+    let ch = thread.channel[int](2)
+    let worker = thread.spawn(produce, ch.take_sender())
+    let rx = ch.take_receiver()
+    print(rx.receive())
+    print(rx.receive())
+    worker.join()
+endfunc
+```
+
+**実行結果**
+
+```text
+10
+20
+```
+
+### 制約
+
+- ワーカーから `spawn`、標準入力、`system.exit` を呼べない。未知の呼出先や変更可能なモジュール変数も使用できない。
+- ファイル・ソケット・stream・関数値・Rust管理参照・Threadハンドルを転送できない。端点以外の値は別スレッドのヒープと共有しない。
+- チャネル端点を送受信メッセージや戻り値に含められない。Channel生成値は開始引数としても転送できない。
+- 共有メモリ、mutex、アトミック操作、デタッチ、強制終了は提供しない。
+- 外部資源の競合、一般のデッドロック、外部I/Oの強制中断は扱わない。
