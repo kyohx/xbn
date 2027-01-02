@@ -1,0 +1,57 @@
+name: MCP CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/xbn-mcp/**'
+      - '.github/workflows/mcp.yml'
+      - 'docs/**'
+      - 'examples/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/xbn-mcp/**'
+      - '.github/workflows/mcp.yml'
+      - 'docs/**'
+      - 'examples/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    name: MCP ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+          - arch: x86-64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build compiler and independent MCP server
+        run: |
+          cargo build --locked --release -p xbn
+          cargo build --locked --release --manifest-path tools/xbn-mcp/Cargo.toml
+      - name: Verify isolation and MCP integration
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; assert all(p["name"] != "xbn-mcp" for p in json.load(sys.stdin)["packages"])'
+          cargo test --locked --manifest-path tools/xbn-mcp/Cargo.toml
+          python3 tools/xbn-mcp/tests/integration.py \
+            --server tools/xbn-mcp/target/release/xbn-mcp \
+            --repo . --xbn target/release/xbn

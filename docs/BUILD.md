@@ -281,3 +281,7 @@ cc target/hello.o target/debug/libxb_runtime.a $native_libs -o target/hello
 ```
 
 サンプルの出力は `30` です。
+
+## MCP サーバーのビルド
+
+AI 向けの開発支援 MCP サーバーはコンパイラと独立した Cargo プロジェクトです。通常のビルド・配布版には含めません。ビルドと設定は [MCP サーバーの手順](../tools/xbn-mcp/README.md) を参照してください。
