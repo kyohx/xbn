@@ -21,6 +21,87 @@ import urllib.request
 
 # Accept only complete keys produced by this CI, including its old Linux schemas.
 CURRENT = r"[0-9a-f]{24}-[0-9a-f]{40}"
+# The incompatible environments still have separate restore prefixes. A
+# publication suffix identifies compiled inputs, not the checkout commit.
+# Unknown paths are included by default. These audited files are either
+# prose (not read by a build) or test-only harnesses using mock commands/
+# already-built XBN. Keep Rust/Cargo build drivers, the SDK fixture generator,
+# any embedded documentation, and test fixtures as inputs. If an excluded
+# harness/document becomes a build input, remove it from this list.
+NON_BUILD_INPUTS = {
+    b"docs/BUILD.md",
+    b"docs/CLI.md",
+    b"docs/SYNTAX-TESTING.md",
+    b"docs/TEST-CI.md",
+    b"docs/XBN-DESIGN-0-1.md",
+    b"docs/XBN-DESIGN-0-2.md",
+    b"docs/XBN-DESIGN-0-3.md",
+    b"docs/XBN-EXCEPTION-REFERENCE.md",
+    b"docs/XBN-LANGUAGE-SPEC.md",
+    b"docs/XBN-LIBRARY-REFERENCE.md",
+    b"docs/XBN-PITFALLS.md",
+    b"docs/XBN-STANDARD-LIBRARY.md",
+    b"tests/ci-scripts.py",
+    b"tests/local-build-test.py",
+    b"tests/fuzz-runner-test.py",
+    b"tests/stdlib-runner-test.py",
+    b"tests/check-smoke.sh",
+    b"tests/diagnostics-smoke.sh",
+    b"tests/examples-smoke.py",
+    b"tests/gc-smoke.sh",
+    b"tests/imports-smoke.sh",
+    b"tests/library-smoke.sh",
+    b"tests/linux-collections.sh",
+    b"tests/linux-functions.sh",
+    b"tests/linux-language.sh",
+    b"tests/linux-standalone.sh",
+    b"tests/linux-stdlib.sh",
+    b"tests/linux-test-module.sh",
+    b"tests/run-smoke.sh",
+    b"tests/runner-smoke.sh",
+    b"tests/standalone-execution.sh",
+    b"tests/stdlib-smoke.py",
+    b"tests/tcp-chat.py",
+    b"tests/thread-integration.py",
+    b"tests/windows-smoke.ps1",
+    b"tests/windows-smoke.py",
+}
+REFRESH_SECONDS = 14 * 24 * 60 * 60
+# Bump explicitly if measurement demonstrates that an otherwise identical
+# input snapshot needs rebuilding. Do not use misses alone as a save trigger.
+CACHE_REFRESH_REVISION = 1
+
+
+def publication_generation(root, commit, *, now=None):
+    """Hash the complete Git tree except reviewed non-build inputs."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid checkout commit")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if head != commit:
+        raise ValueError("cache identity commit differs from checkout HEAD")
+    # CI keys describe the actual checked-out tracked files, not a different
+    # commit or a modified worktree. Check the index independently: staged
+    # changes can be canceled by opposite worktree changes.
+    subprocess.run(["git", "diff", "--cached", "--quiet", "--no-ext-diff", commit, "--"],
+                   cwd=root, check=True)
+    subprocess.run(["git", "diff", "--quiet", "--no-ext-diff", commit, "--"],
+                   cwd=root, check=True)
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--full-tree", commit],
+                                   cwd=root)
+    if not tree or not tree.endswith(b"\0"):
+        raise ValueError("incomplete cache input tree")
+    # An exact key is immutable; a bounded epoch permits periodic enrichment
+    # even if all build inputs remain unchanged. One key per 14-day UTC bucket,
+    # not one per workflow run. A cold restore is still saved immediately.
+    epoch = int((time.time() if now is None else now) // REFRESH_SECONDS)
+    digest = hashlib.sha256(f"xbn-input-v1:{CACHE_REFRESH_REVISION}:{epoch}\0".encode())
+    for entry in tree.split(b"\0")[:-1]:
+        _, path = entry.split(b"\t", 1)
+        if path not in NON_BUILD_INPUTS:
+            digest.update(entry + b"\0")
+    return digest.hexdigest()[:40]
+
+
 OLD_HASHES = r"[0-9a-f]{64}-[0-9a-f]{64}"
 LINUX_SCHEMAS = (
     ("rust", rf"linux-v3-(arm64|amd64)-sccache-0\.20\.0-{CURRENT}"),
@@ -262,6 +343,8 @@ def cache_space(api, ref, keys, matched):
     if len(targets) != 1 or any(f is None or f[2] != k for k, f in kinds.items()):
         raise ValueError("invalid cache keys for writer")
     target = targets.pop()
+    if len({key.rsplit("-", 1)[-1] for key in keys.values()}) != 1:
+        raise ValueError("mixed cache publication generations")
     entries = api.caches(repository_wide=True)
     free = available(entries, target)
     owned = [e for e in entries if family(e["key"]) in kinds.values()]
@@ -274,7 +357,8 @@ def cache_space(api, ref, keys, matched):
         kind = family(e["key"])[2]
         newest[e["ref"], kind] = e["id"]
         if e["key"].startswith(keys[kind].rsplit("-", 1)[0] + "-"):
-            newest[e["ref"], kind, "compatible", e["version"]] = e["id"]
+            version = e.get("version")
+            newest[e["ref"], kind, "compatible", version if isinstance(version, str) else None] = e["id"]
         if e["key"] == matched.get(kind) or e["key"] == keys[kind]:
             keep.add(e["id"])
     keep.update(newest.values())
@@ -322,26 +406,55 @@ def restored_victim(ref, keys, matched, active, kind):
     return restored[0]
 
 
+def incompatible_victim(ref, keys, matched, active, kind):
+    """A cold restore may replace one uniquely identified incompatible main archive."""
+    if ref != MAIN or matched.get(kind):
+        return None
+    prefix = keys[kind].rsplit("-", 1)[0] + "-"
+    archive_family = [e for e in active if e["ref"] == MAIN
+                      and family(e["key"]) == family(keys[kind])]
+    # Any compatible key, even with ambiguous/incomplete version metadata,
+    # means that this may be a restore error rather than a new environment.
+    if not archive_family or any(e["key"].startswith(prefix) for e in archive_family):
+        return None
+    newest = max(e["created_at"] for e in archive_family)
+    latest = [e for e in archive_family if e["created_at"] == newest]
+    if len(latest) != 1 or not complete_archive(latest[0]):
+        return None
+    old = latest[0]
+    if sum(e["key"] == old["key"] for e in archive_family) != 1:
+        return None
+    return old
+
+
+def replacement_victim(ref, keys, matched, active, kind):
+    return (restored_victim(ref, keys, matched, active, kind)
+            or incompatible_victim(ref, keys, matched, active, kind))
+
+
 def measurement_limit(api, ref, keys, matched, kind=None):
     target, _, free, owned, active, keep = cache_space(api, ref, keys, matched)
+    if kind is not None and ref == MAIN and primary_exists(active, ref, keys[kind]):
+        # Same-key different-version saves can succeed, but they must fit
+        # without retiring anything: the service may reject an immutable key.
+        return max(0, min(BUDGET[target], free))
     # For main, staleness changes the retirement order, not the total
     # available capacity. No need to query it during this read-only preflight.
     victims = retirement_candidates(api, ref, owned, keep, check_stale=ref != MAIN)
     capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
-    if kind is not None and (old := restored_victim(ref, keys, matched, active, kind)):
+    if kind is not None and (old := replacement_victim(ref, keys, matched, active, kind)):
         capacity += old["size_in_bytes"]
     return max(0, min(BUDGET[target], capacity))
 
 
-def require_current_main(api, ref, keys):
+def require_current_main(api, ref, commit):
     if ref != MAIN:
         return
-    commits = {key.rsplit("-", 1)[-1] for key in keys.values()}
     remote = api.request("git/ref/heads/main")
     obj = remote.get("object") if isinstance(remote, dict) else None
     if (not isinstance(obj, dict) or remote.get("ref") != MAIN or obj.get("type") != "commit"
             or not isinstance(obj.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", obj["sha"])
-            or commits != {obj["sha"]}):
+            or commit != obj["sha"]):
         raise ValueError("cache publication skipped: this commit is not current main")
 
 
@@ -352,14 +465,38 @@ def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confir
         if (retired.isdisjoint(e["id"] for e in entries)
                 and set(confirmed) <= {e["id"] for e in active}
                 and free - reserved >= size):
-            return free - reserved
+            return free - reserved, active
         if attempt < 2:
             time.sleep(0.5)
     raise ValueError("cache retirement or released capacity not confirmed; stopping uploads")
 
 
-def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=()):
-    """Reserve a completed archive; main may replace only its restored family."""
+def primary_exists(active, ref, key):
+    # The service's archive version is opaque. An existing primary key may
+    # reject another save as immutable, even if the preceding restore missed.
+    return any(e["ref"] == ref and e["key"] == key for e in active)
+
+
+def same_archive(current, planned):
+    # Last access can legitimately change; the archive identity and size must not.
+    return current is not None and all(current.get(field) == planned.get(field)
+                                       for field in ("id", "key", "ref", "version", "created_at", "size_in_bytes"))
+
+
+def current_victim(ref, keys, matched, current_owned, current_active, current_keep, kind, rank, planned):
+    if rank == 3:
+        return same_archive(restored_victim(ref, keys, matched, current_active, kind), planned)
+    if rank == 4:
+        return same_archive(incompatible_victim(ref, keys, matched, current_active, kind), planned)
+    current = next((e for e in current_owned if e["id"] == planned["id"]), None)
+    return (same_archive(current, planned) and planned["id"] not in current_keep
+            and (rank != 1 or planned["ref"] == ref)
+            and (rank != 2 or (ref == MAIN and planned["ref"] != ref
+                              and not planned["ref"].startswith("refs/tags/"))))
+
+
+def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=(), commit=None):
+    """Reserve a completed archive; main may replace only one protected archive of the same family."""
     if rotate and len(sizes) != 1:
         raise ValueError("rotation requires a single completed archive")
     target, entries, free, owned, active, keep = cache_space(api, ref, keys, matched)
@@ -368,6 +505,8 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
     # Attempt missing families before refreshing working snapshots.
     queue = sorted(sizes, key=lambda k: (bool(matched.get(k)), KINDS.index(k)))
     queue = [k for k in queue if sizes[k] <= BUDGET[target]]
+    if rotate and ref == MAIN:
+        queue = [k for k in queue if sizes[k] <= free or not primary_exists(active, ref, keys[k])]
     victims = []
     if queue and sum(sizes[k] for k in queue) > free:
         victims = retirement_candidates(api, ref, owned, keep)
@@ -376,30 +515,56 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
     for k in queue:
         capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
         if sizes[k] > capacity:
-            old = restored_victim(ref, keys, matched, active, k) if rotate else None
+            old = replacement_victim(ref, keys, matched, active, k) if rotate else None
             if old is None or sizes[k] > capacity + old["size_in_bytes"]:
                 continue
             # Use ordinary retirements first; this is the only protected
             # generation that may be removed before its replacement exists.
-            victims.append((3, old["created_at"], old["id"], old))
+            victims.append((3 if matched.get(k) else 4, old["created_at"], old["id"], old))
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
+            if rotate and ref == MAIN:
+                # Treat every pre-DELETE inventory as authoritative for both
+                # remaining capacity and protection, not just the primary key.
+                _, current_entries, free, current_owned, active, current_keep = cache_space(api, ref, keys, matched)
+                if not set(confirmed) <= {e["id"] for e in active}:
+                    raise ValueError("a previously confirmed cache disappeared; stopping uploads")
+                if primary_exists(active, ref, keys[k]):
+                    if retired:
+                        raise ValueError("primary archive appeared after retirement; stopping uploads")
+                    if free >= sizes[k]:
+                        break
+                    observe(f"Cache admission: {k} primary archive already exists; skipped")
+                    return {}
+                if free >= sizes[k]:
+                    break
+                if not retired.isdisjoint(e["id"] for e in current_entries):
+                    raise ValueError("previous retirement not confirmed; stopping uploads")
+                if not current_victim(ref, keys, matched, current_owned, active, current_keep, k, rank, entry):
+                    raise ValueError("retirement candidate changed or became protected; stopping uploads")
+                capacity = free + entry["size_in_bytes"] + sum(
+                    v[-1]["size_in_bytes"] for v in victims
+                    if current_victim(ref, keys, matched, current_owned, active, current_keep, k, v[0], v[-1]))
+                if capacity < sizes[k]:
+                    raise ValueError("available retirement capacity changed; stopping uploads")
             if rotate:
-                require_current_main(api, ref, keys)
+                require_current_main(api, ref, commit)
             try:
                 api.request(f"actions/caches/{cache_id}", method="DELETE")
             except urllib.error.HTTPError as error:
                 if error.code != 404:
                     raise
                 error.close()
-            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement')[rank]})")
+            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement', 'incompatible main replacement')[rank]})")
             retired.add(cache_id)
             free += entry["size_in_bytes"]
         if retired:
-            free = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
-                                       sum(sizes[name] for name in admitted), confirmed)
+            free, active = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
+                                               sum(sizes[name] for name in admitted), confirmed)
+            if rotate and ref == MAIN and primary_exists(active, ref, keys[k]):
+                raise ValueError("primary archive appeared after retirement; stopping uploads")
         if rotate:
-            require_current_main(api, ref, keys)
+            require_current_main(api, ref, commit)
         free -= sizes[k]
         admitted[k] = {"key": keys[k], "matched": matched.get(k, ""),
                        "old_ids": [e["id"] for e in active if e["ref"] == ref and e["key"] == keys[k]]}
@@ -426,7 +591,10 @@ def prepare_save(api, state_path):
     if os.environ["GITHUB_REF"] != MAIN:
         return {}
     ref, keys, matched = save_inputs()
-    identity = {"ref": ref, "keys": keys, "matched": matched}
+    commit = os.environ["GITHUB_SHA"]
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid current commit")
+    identity = {"ref": ref, "commit": commit, "keys": keys, "matched": matched}
     if state_path.exists():
         state = json.loads(state_path.read_text())
         if state["identity"] != identity:
@@ -454,8 +622,10 @@ def prepare_save(api, state_path):
     pending = [k for k in keys if effective[k] != keys[k] and k not in state["attempted"]]
     if not pending:
         return {}
-    require_current_main(api, ref, keys)
+    require_current_main(api, ref, commit)
     _, _, _, _, active, _ = cache_space(api, ref, keys, effective)
+    if not set(state["saved"].values()) <= {e["id"] for e in active}:
+        raise ValueError("a previously confirmed cache disappeared; stopping uploads")
     # Cold families first; on main rotate the least recently published family
     # before newer ones, so fixed kind order cannot starve a growing archive.
     newest = {k: max((e["created_at"] for e in active if e["ref"] == ref
@@ -467,6 +637,9 @@ def prepare_save(api, state_path):
         started = time.monotonic()
         limit = measurement_limit(api, ref, keys, effective, k)
         print(f"Cache preflight: {k} limit={limit} bytes; {time.monotonic() - started:.3f}s", flush=True)
+        if limit < reserved_upload_bytes(0):
+            print(f"Cache measurement: {k} cannot fit; skipped without compression", flush=True)
+            continue
         started = time.monotonic()
         size = upload_bytes(os.environ[k.upper() + "_PATHS"], limit)
         elapsed = time.monotonic() - started
@@ -480,7 +653,7 @@ def prepare_save(api, state_path):
         checkpoint()
         started = time.monotonic()
         result = admission(api, ref, keys, {k: size}, effective, rotate=True,
-                           confirmed=state["saved"].values())
+                           confirmed=state["saved"].values(), commit=commit)
         print(f"Cache final admission: {time.monotonic() - started:.3f}s", flush=True)
         state["pending"] = [k, result[k]] if k in result else None
         checkpoint()
@@ -669,13 +842,14 @@ def main():
     sizes.add_argument("paths", type=Path, nargs="+")
     args = parser.parse_args()
     if args.command == "keys":
+        generation = publication_generation(args.root, args.commit)
         if args.os == "linux":
             if not args.image:
                 parser.error("Linux keys require --image")
-            result = identities(args.root, args.arch, args.image, args.commit)
+            result = identities(args.root, args.arch, args.image, generation)
         else:
             result = native_identities(args.root, args.os, args.arch,
-                                       args.environment or "", args.commit)
+                                       args.environment or "", generation)
         for key, value in result.items():
             print(f"{key}={value}")
     elif args.command == "prepare-save":

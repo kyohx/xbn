@@ -66,6 +66,111 @@ class CachePolicyTest(unittest.TestCase):
                 self.assertNotEqual(changed["rust-prefix"], CACHE.identities(root, "arm64", "image-one", "b" * 40)["rust-prefix"], name)
                 path.write_text(saved)
 
+    def test_publication_generation_hashes_git_tree_and_bounded_epoch(self):
+        # Use a real repository and the actual CLI entry point. Tests run
+        # inside the Linux test container, which has no checkout .git.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Cargo.toml", "rust-toolchain.toml", "compose.yaml"):
+                shutil.copyfile(ROOT / name, root / name)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.STDOUT)
+            git("init", "-q")
+            git("config", "user.name", "Cache fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "core.autocrlf", "false")
+            git("config", "commit.gpgsign", "false")
+            def write(name, content):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            def commit():
+                git("add", "-A")
+                git("commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD").decode().strip()
+            write("tests/ci-scripts.py", "mock-only fixture")
+            write("crates/example/src/lib.rs", "fn old() {}")
+            base = commit()
+            first = CACHE.publication_generation(root, base, now=0)
+            def cli(commit_id):
+                # Freeze the clock to avoid crossing an epoch boundary during
+                # the two invocations; exercise the same parser and key path.
+                with patch("sys.argv",
+                           ["ci-cache.py", "keys", "--root", str(root), "--arch", "arm64",
+                            "--image", "test", "--commit", commit_id]), \
+                     patch.object(CACHE.time, "time", return_value=0), \
+                     contextlib.redirect_stdout(io.StringIO()) as output:
+                    CACHE.main()
+                return output.getvalue()
+            original = cli(base)
+            for name in ("tests/ci-scripts.py", "tests/stdlib-runner-test.py",
+                         "tests/thread-integration.py", "docs/XBN-LANGUAGE-SPEC.md"):
+                write(name, "changed test-only or prose fixture")
+            mocks = commit()
+            self.assertNotEqual(base, mocks)
+            self.assertEqual(first, CACHE.publication_generation(root, mocks, now=0))
+            self.assertEqual(original, cli(mocks))
+            with self.assertRaisesRegex(ValueError, "differs from checkout HEAD"):
+                CACHE.publication_generation(root, base, now=0)
+            self.assertEqual(first, CACHE.publication_generation(root, mocks, now=CACHE.REFRESH_SECONDS-1))
+            self.assertNotEqual(first, CACHE.publication_generation(root, mocks, now=CACHE.REFRESH_SECONDS))
+            # Every unknown, compilation and generated input is included.
+            for name in ("Cargo.lock", "tests/fixtures/fuzz/literals.xbn",
+                         "docs/XBN-THREAD-SAFETY-REFERENCE.md", "crates/xbn/build.rs",
+                         "tools/xbn-sdk/publisher/src/lib.rs", "tests/library-sdk.py",
+                         ".github/workflows/ci.yml", "scripts/build-local.py",
+                         "tests/standalone-cache-test.py", "tests/smoke.sh",
+                         "tests/unknown-new-runner.py", "docs/unknown-new-doc.md"):
+                before = CACHE.publication_generation(root, git("rev-parse", "HEAD").decode().strip(), now=0)
+                path = root / name
+                if path.exists():
+                    path.write_bytes(path.read_bytes() + b"\n# cache probe\n")
+                else:
+                    write(name, "new file")
+                current = commit()
+                self.assertNotEqual(before, CACHE.publication_generation(root, current, now=0), name)
+            before = CACHE.publication_generation(root, current, now=0)
+            (root / "crates/example/src/lib.rs").unlink()
+            current = commit()
+            self.assertNotEqual(before, CACHE.publication_generation(root, current, now=0))
+            saved = (root / "Cargo.lock").read_bytes()
+            write("Cargo.lock", "dirty")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CACHE.publication_generation(root, current, now=0)
+            # A staged modification followed by a worktree restoration must
+            # not evade the independent index check.
+            git("add", "Cargo.lock")
+            (root / "Cargo.lock").write_bytes(saved)
+            git("diff", "--quiet", current, "--")
+            with self.assertRaises(subprocess.CalledProcessError):
+                CACHE.publication_generation(root, current, now=0)
+            git("reset", "-q", "HEAD", "--", "Cargo.lock")
+            CACHE.publication_generation(root, current, now=0)
+
+    def test_excluded_sources_are_not_directly_embedded_by_rust(self):
+        for directory in (ROOT / "crates", ROOT / "tools/xbn-sdk"):
+            for path in directory.rglob("*.rs"):
+                for included in re.findall(r'include(?:_str|_bytes)!\s*\(\s*"([^"]+)"',
+                                           path.read_text(encoding="utf-8")):
+                    file = (path.parent / included).resolve()
+                    if file.is_relative_to(ROOT):
+                        self.assertNotIn(file.relative_to(ROOT).as_posix().encode(), CACHE.NON_BUILD_INPUTS)
+        self.assertNotIn(b"docs/XBN-THREAD-SAFETY-REFERENCE.md", CACHE.NON_BUILD_INPUTS)
+
+    def test_exact_archive_hits_do_not_gate_verification(self):
+        for workflow in ("ci", "macos", "windows"):
+            steps = re.split(r"(?m)^      - ", (ROOT / f".github/workflows/{workflow}.yml").read_text())[1:]
+            for step in steps:
+                if step.startswith("name: Save cache") or "ci-cache.py maintain" in step:
+                    continue
+                self.assertNotRegex(step, r"(?m)^        if:[^\n]*(cache-hit|cache-matched-key)")
+            if workflow == "ci":
+                self.assertTrue(any("docker compose run" in step and "Run Linux verification" in step for step in steps))
+            else:
+                self.assertTrue(any("cargo test --workspace" in step for step in steps))
+                self.assertTrue(any("Local standalone verification" in step for step in steps))
+
     @staticmethod
     def entry(number, ref="refs/heads/main", arch="arm64", kind="rust"):
         prefix = f"linux-v3-{arch}-sccache-0.20.0-" if kind == "rust" else f"linux-smoke-v2-{arch}-release-track-allocations-"
@@ -491,6 +596,7 @@ class CacheAdmissionTest(unittest.TestCase):
         env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF": CACHE.MAIN,
                "STANDALONE_CACHE_ENABLED": "false"}
         self.main_head = f"{10:040x}"
+        env["GITHUB_SHA"] = self.main_head
         for k, v in self.keys(target, 10).items():
             env.update({k.upper()+"_KEY": v, k.upper()+"_MATCH": v, k.upper()+"_PATHS": "folder"})
         with tempfile.TemporaryDirectory() as temp:
@@ -512,11 +618,49 @@ class CacheAdmissionTest(unittest.TestCase):
 
     def slot_env(self, keys, matched, ref=CACHE.MAIN):
         self.main_head = keys["rust"].rsplit("-", 1)[-1]
-        env = {"GITHUB_REF": ref, "STANDALONE_CACHE_ENABLED": str("standalone" in keys).lower()}
+        env = {"GITHUB_REF": ref, "GITHUB_SHA": self.main_head,
+               "STANDALONE_CACHE_ENABLED": str("standalone" in keys).lower()}
         for k, key in keys.items():
             env.update({k.upper()+"_KEY": key, k.upper()+"_MATCH": matched.get(k, ""),
                         k.upper()+"_PATHS": k})
         return env
+
+    def test_mixed_publication_generations_are_rejected(self):
+        keys = self.keys(("windows", "x86_64"), 2)
+        keys["smoke"] = self.keys(("windows", "x86_64"), 3)["smoke"]
+        with self.assertRaisesRegex(ValueError, "mixed cache publication generations"):
+            CACHE.cache_space(self.api, CACHE.MAIN, keys, {})
+        self.api.caches.assert_not_called()
+
+    def test_content_key_and_current_main_commit_are_independent(self):
+        target = ("windows", "x86_64")
+        keys = self.keys(target, 9)
+        env = self.slot_env(keys, keys)
+        current = f"{2:040x}"
+        self.main_head = current
+        env["GITHUB_SHA"] = current
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, env), \
+             patch.object(CACHE, "upload_bytes", return_value=100*self.MB) as probe:
+            state = Path(directory)/"state"
+            # Exact hit: no probe, even though the generation differs from HEAD.
+            self.assertEqual(CACHE.prepare_save(self.api, state), {})
+            probe.assert_not_called()
+            # The same immutable key may have expired; a cold restore saves it.
+            os.environ["RUST_MATCH"] = ""
+            self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"rust"})
+            probe.assert_called_once()
+            self.put(keys["rust"], 100*self.MB)
+            self.assertEqual(CACHE.prepare_save(self.api, state), {})
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, env), \
+             patch.object(CACHE, "upload_bytes") as probe:
+            os.environ["GITHUB_SHA"] = "bad"
+            with self.assertRaisesRegex(ValueError, "invalid current commit"):
+                CACHE.prepare_save(self.api, Path(directory)/"state")
+            os.environ["GITHUB_SHA"] = f"{1:040x}"
+            os.environ["RUST_MATCH"] = ""
+            with self.assertRaisesRegex(ValueError, "not current main"):
+                CACHE.prepare_save(self.api, Path(directory)/"state")
+            probe.assert_not_called()
 
     def test_main_rotation_reproduces_all_four_stalled_targets(self):
         # Latest main log inventories (after the preceding successful saves).
@@ -570,17 +714,260 @@ class CacheAdmissionTest(unittest.TestCase):
         for ref, match, size in [(CACHE.MAIN, {}, 800), ("refs/heads/feature", old, 800),
                                  (CACHE.MAIN, old, 1200)]:
             self.assertEqual(CACHE.admission(self.api, ref, keys, {"rust": size*self.MB}, match,
-                                             rotate=True), {})
+                                             rotate=True, commit=self.main_head), {})
             self.assertFalse(self.deleted)
         self.put(old["rust"], 1*self.MB)
         self.entries[-1]["version"] = "tar-zstd-B"
         self.assertEqual(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, old,
-                                         rotate=True), {})
+                                         rotate=True, commit=self.main_head), {})
         self.assertFalse(self.deleted)
         self.entries.pop()
         self.assertEqual(set(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, old,
-                                             rotate=True)), {"rust"})
+                                             rotate=True, commit=self.main_head)), {"rust"})
         self.assertEqual(self.deleted, [old_id])
+
+    def test_incompatible_rotation_preserves_existing_compatible_or_ambiguous_archive(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        for mode in ("compatible", "incomplete-compatible", "duplicate", "incomplete-old", "tie", "foreign"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                self.put(old["smoke"], 1200*self.MB)
+                if mode in ("compatible", "incomplete-compatible"):
+                    self.put(keys["rust"], self.MB)
+                    if mode == "incomplete-compatible":
+                        self.entries[-1]["version"] = ""
+                elif mode == "duplicate":
+                    self.put(old["rust"], self.MB)
+                elif mode == "incomplete-old":
+                    self.entries[0]["version"] = ""
+                elif mode == "tie":
+                    self.put(self.keys(target, 3)["rust"], self.MB)
+                    self.entries[-1]["created_at"] = self.entries[0]["created_at"]
+                else:
+                    self.entries[0]["ref"] = "refs/heads/feature"
+                ref = "refs/heads/feature" if mode == "foreign" else CACHE.MAIN
+                _, _, _, _, active, keep = CACHE.cache_space(self.api, ref, keys, {})
+                self.assertIsNone(CACHE.incompatible_victim(ref, keys, {}, active, "rust"))
+                CACHE.admission(self.api, ref, keys, {"rust": 800*self.MB}, {},
+                                rotate=True, commit=self.main_head)
+                # Ordinary retirement remains possible; no protected archive
+                # may be selected by the cold-migration exception.
+                self.assertTrue(keep.isdisjoint(self.deleted))
+
+    def test_incompatible_rotation_only_when_required_and_stops_on_unconfirmed_save(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        rust = self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        self.assertEqual(set(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 100*self.MB}, {},
+                                             rotate=True, commit=self.main_head)), {"rust"})
+        self.assertFalse(self.deleted)
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes", return_value=800*self.MB) as probe:
+            state = Path(temp)/"state"
+            self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"rust"})
+            self.assertEqual(self.deleted, [rust])
+            self.assert_upload_unconfirmed(state)
+            probe.assert_called_once()
+
+    def test_incompatible_rotation_requires_complete_measurement_and_current_main(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        del keys["standalone"]
+        self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes", return_value=None) as probe:
+            self.assertEqual(CACHE.prepare_save(self.api, Path(temp)/"state"), {})
+            self.assertFalse(self.deleted)
+            self.assertTrue(probe.called)
+        self.main_head = "f"*40
+        with self.assertRaisesRegex(ValueError, "not current main"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                            rotate=True, commit="e"*40)
+        self.assertFalse(self.deleted)
+
+    def test_incompatible_rotation_rechecks_prefix_before_deletion(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        initial = list(self.entries)
+        self.put(self.keys(target, 3, recipe="new")["rust"], self.MB)
+        later = list(self.entries)
+        self.api.caches.side_effect = [initial, later]
+        with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                            rotate=True, commit=self.main_head)
+        self.assertFalse(self.deleted)
+
+    def test_cold_rotation_stops_when_confirmed_archive_disappears_before_deletion(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        for capacity_grew in (False, True):
+            with self.subTest(capacity_grew=capacity_grew):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                confirmed = self.put(keys["smoke"], 1200*self.MB)
+                initial = list(self.entries)
+                self.entries.pop()
+                if not capacity_grew:
+                    # A different ID consumes the space of the lost upload.
+                    self.put(keys["smoke"], 1200*self.MB)
+                later = list(self.entries)
+                self.api.caches.side_effect = [initial, later]
+                with self.assertRaisesRegex(ValueError, "previously confirmed cache disappeared"):
+                    CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB},
+                                    {"smoke": keys["smoke"]}, rotate=True,
+                                    commit=self.main_head, confirmed=[confirmed])
+                self.assertFalse(self.deleted)
+
+    def test_existing_primary_allows_only_non_destructive_save(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        old_id = self.put(old["rust"], 750*self.MB)
+        self.put(keys["rust"], 800*self.MB)
+        self.put(old["smoke"], 700*self.MB)
+        self.assertEqual(CACHE.measurement_limit(self.api, CACHE.MAIN, keys, {}, "rust"), 100*self.MB)
+        self.assertEqual(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                                         rotate=True, commit=self.main_head), {})
+        self.assertFalse(self.deleted)
+        # A proven full measurement fitting without deletion can still save
+        # an archive with another server-side version.
+        result = CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 50*self.MB}, {},
+                                 rotate=True, commit=self.main_head)
+        self.assertEqual(set(result), {"rust"})
+        self.assertFalse(self.deleted)
+        # Missing version metadata is not evidence that another upload is safe.
+        self.entries[1].pop("version")
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes",
+                          side_effect=lambda k, limit: (800*self.MB if k == "rust" else 50*self.MB)
+                          if (800*self.MB if k == "rust" else 50*self.MB) <= limit else None) as probe:
+            state = Path(temp)/"state"
+            # Rust's existing primary cannot cause a deletion; other family
+            # still gets admission and no protected archive is retired.
+            self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"smoke"})
+            self.assertEqual([c.args[0] for c in probe.call_args_list], ["rust", "smoke"])
+            self.assertFalse(self.deleted)
+            self.assertIn(old_id, [e["id"] for e in self.entries])
+
+    def test_primary_appears_just_before_ordinary_retirement(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        self.put(old["rust"], 750*self.MB)
+        self.put(self.keys(target, 3)["rust"], 800*self.MB)
+        self.put(old["smoke"], 700*self.MB)
+        initial = list(self.entries)
+        self.put(keys["rust"], self.MB)
+        self.api.caches.side_effect = [initial, list(self.entries)]
+        self.assertEqual(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                                         rotate=True, commit=self.main_head), {})
+        self.assertFalse(self.deleted)
+
+    def test_primary_with_no_space_skips_compression(self):
+        target = ("windows", "x86_64")
+        keys = self.keys(target, 2)
+        self.put(keys["rust"], 800*self.MB)
+        self.put(keys["smoke"], 1550*self.MB)
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,
+                self.slot_env(keys, {"smoke": keys["smoke"]})), \
+             patch.object(CACHE, "upload_bytes") as probe:
+            self.assertEqual(CACHE.prepare_save(self.api, Path(temp)/"state"), {})
+            probe.assert_not_called()
+            self.assertFalse(self.deleted)
+
+    def test_live_ordinary_retirement_checks_free_and_new_protection(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        for mode in ("free", "protected", "missing", "size", "ref", "version"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 300*self.MB)
+                self.put(self.keys(target, 3)["rust"], 800*self.MB)
+                self.put(old["smoke"], 1000*self.MB)
+                initial = [dict(e) for e in self.entries]
+                if mode in ("free", "protected"):
+                    self.entries.pop(1)
+                    if mode == "protected":
+                        self.put(old["standalone"], 800*self.MB)
+                elif mode == "missing":
+                    self.entries.pop(0)
+                    self.put(old["standalone"], 300*self.MB)
+                elif mode == "size":
+                    self.entries[0]["size_in_bytes"] += self.MB
+                elif mode == "ref":
+                    self.entries[0]["ref"] = "refs/heads/other"
+                else:
+                    self.entries[0]["version"] = "another-version"
+                self.api.caches.side_effect = [initial, list(self.entries)]
+                if mode == "free":
+                    result = CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                             {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+                    self.assertEqual(set(result), {"smoke"})
+                else:
+                    with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
+                        CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                        {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+                self.assertFalse(self.deleted)
+
+    def test_live_restored_retirement_revalidates_unique_archive(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        for mode in ("duplicate", "changed-size", "missing"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                self.put(old["smoke"], 1200*self.MB)
+                initial = [dict(e) for e in self.entries]
+                if mode == "duplicate":
+                    self.put(old["rust"], self.MB)
+                elif mode == "changed-size":
+                    self.entries[0]["size_in_bytes"] += self.MB
+                else:
+                    self.entries.pop(0)
+                    self.put(old["standalone"], 900*self.MB)
+                self.api.caches.side_effect = [initial, list(self.entries)]
+                with self.assertRaisesRegex(ValueError, "retirement candidate changed"):
+                    CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB},
+                                    {"rust": old["rust"]}, rotate=True, commit=self.main_head)
+                self.assertFalse(self.deleted)
+
+    def test_live_primary_admission_records_existing_id_and_after_delete_stops(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        self.put(old["rust"], 300*self.MB)
+        latest = self.put(self.keys(target, 3)["rust"], 800*self.MB)
+        self.put(old["smoke"], 1000*self.MB)
+        initial = [dict(e) for e in self.entries]
+        self.entries[:] = [e for e in self.entries if e["id"] != latest]
+        primary = self.put(keys["smoke"], 100*self.MB)
+        self.api.caches.side_effect = [initial, list(self.entries)]
+        result = CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                                 {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+        self.assertEqual(result["smoke"]["old_ids"], [primary])
+        self.assertFalse(self.deleted)
+        # Primary appears only after an ordinary retirement; do not authorize
+        # a save or use the appearing archive as evidence of our own upload.
+        self.entries[:] = initial
+        before = list(self.entries)
+        after = [e for e in before if e["id"] != before[0]["id"]]
+        after.append(dict(id=999, key=keys["smoke"], ref=CACHE.MAIN,
+                          version="v", created_at="999", size_in_bytes=self.MB))
+        self.api.caches.side_effect = [before, before, after]
+        with self.assertRaisesRegex(ValueError, "primary archive appeared after retirement"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"smoke": 500*self.MB},
+                            {"smoke": old["smoke"]}, rotate=True, commit=self.main_head)
+        self.assertEqual(self.deleted, [before[0]["id"]])
 
     def assert_upload_unconfirmed(self, state):
         output = io.StringIO()
@@ -778,7 +1165,7 @@ class CacheAdmissionTest(unittest.TestCase):
         for t in self.TARGETS:
             before = set(self.deleted)
             self.assertEqual(set(CACHE.admission(self.api, CACHE.MAIN, pending[t], {"rust": sizes[t]},
-                                                 old[t], rotate=True)), {"rust"})
+                                                 old[t], rotate=True, commit=self.main_head)), {"rust"})
             removed = set(self.deleted)-before
             self.assertTrue(all(CACHE.family(all_original[i]["key"]) == (*t, "rust") for i in removed))
         for t in self.TARGETS:
@@ -808,8 +1195,16 @@ class CacheAdmissionTest(unittest.TestCase):
             original = {e["id"]: e for e in self.entries}
             _, _, _, _, active, keep = CACHE.cache_space(self.api, ref, keys, matched)
             eligible = CACHE.restored_victim(ref, keys, matched, active, k)
+            if eligible is None and ref == CACHE.MAIN and not matched.get(k):
+                f = CACHE.family(keys[k])
+                candidates = [e for e in active if e["ref"] == CACHE.MAIN and CACHE.family(e["key"]) == f]
+                if candidates and all(not e["key"].startswith(keys[k].rsplit("-", 1)[0] + "-") for e in candidates):
+                    # The generated cases have unique creation timestamps.
+                    newest = max(candidates, key=lambda e: e["created_at"])
+                    if sum(e["key"] == newest["key"] for e in candidates) == 1:
+                        eligible = newest
             limit = CACHE.measurement_limit(self.api, ref, keys, matched, k)
-            result = CACHE.admission(self.api, ref, keys, {k: size}, matched, lambda _: None, rotate=True)
+            result = CACHE.admission(self.api, ref, keys, {k: size}, matched, lambda _: None, rotate=True, commit=self.main_head)
             self.assertEqual(bool(result), size <= limit)
             for i in self.deleted:
                 entry = original[i]
