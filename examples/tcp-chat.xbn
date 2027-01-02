@@ -1,11 +1,14 @@
-' ループバック接続でテキストメッセージを交互に送受信する。
+' ループバック接続で複数の参加者がテキストメッセージを送受信する。
 import env
 import net
 import system
+import thread
 
 const HOST = "127.0.0.1"
 const DEFAULT_PORT = 8765
 const MAX_MESSAGE_BYTES = 4096
+const MAX_CLIENTS = 8
+const ACCEPT_TIMEOUT = 0.02
 
 ' 接続を待つ側と接続する側を区別する。
 enum Mode
@@ -20,7 +23,7 @@ struct ChatOptions
 endstruct
 
 ' 改行まで1件のメッセージを読み取る。何も受信せず切断されたら null を返す。
-func receive_message(tcpstream: net.TcpStream) -> str?
+func receive_message(tcpstream: net.SharedTcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
     let message = b""
     while true
@@ -41,51 +44,291 @@ func receive_message(tcpstream: net.TcpStream) -> str?
     endwhile
 endfunc
 
-' 送る文字列を入力する。入力が終了したら終了コマンドを返す。
-func prompt_message() -> str
+' チャットの入力、受信、終了をイベントとして区別する。
+enum ChatEventKind
+    LocalMessage
+    PeerMessage
+    LocalEnd
+    PeerEnd
+    Failed
+endenum
+
+' main に通知するイベント。参加者番号0はサーバー自身を表す。
+struct ChatEvent
+    kind: ChatEventKind
+    peer_id: int
+    sender: str
+    message: str
+endstruct
+
+' 受信ワーカーに必要な共有接続、通知先、通信形式をまとめる。
+struct ReceiveArgs
+    peer: net.SharedTcpStream
+    events: thread.Sender[ChatEvent]
+    peer_id: int
+    server_frames: bool
+endstruct
+
+' サーバーが管理する参加者の接続と受信ワーカー。
+struct ChatPeer
+    connection: net.SharedTcpStream
+    reader: thread.Thread[void]
+endstruct
+
+' main にイベントを届ける。通知先が閉じていれば false を返す。
+func notify(events: thread.Sender[ChatEvent], event: ChatEvent) -> bool
     try
-        return input("あなた> ")
-    catch e: EOFError
-        return "/quit"
+        events.send(event)
+        return true
+    catch e: ValueError
+        return false
     endtry
 endfunc
 
-' 開いている接続でメッセージを交互に送受信する。接続の開閉は担当しない。
-func chat(tcpstream: net.TcpStream, sends_first: bool)
-    let send_turn = sends_first
-    print("接続しました。クライアントから送信します。/quit で終了します。")
-    while true
-        if send_turn then
-            let message = prompt_message()
-            let data = encode(message)
-            if len(data) > MAX_MESSAGE_BYTES then
-                print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
-                continue
-            endif
-            append(data, 10)
-            net.tcp_write(tcpstream, data)
-            if message == "/quit" then
-                return
-            endif
-            send_turn = false
-        else
-            let message = receive_message(tcpstream)
+' 標準入力を読み取り、送信する文字列や入力終了を main に通知する。
+func read_input(events: thread.Sender[ChatEvent])
+    try
+        while true
+            let message = read_line()
             if message == null or message == "/quit" then
-                print("相手がチャットを終了しました。")
+                notify(events, ChatEvent(ChatEventKind.LocalEnd, 0, "", ""))
                 return
             endif
-            print(f"相手> {message}")
-            send_turn = true
-        endif
-    endwhile
+            if not notify(events, ChatEvent(ChatEventKind.LocalMessage, 0, "", message)) then
+                return
+            endif
+        endwhile
+    catch e: Error
+        notify(events, ChatEvent(ChatEventKind.Failed, 0, "", "標準入力を読み取れませんでした。"))
+    endtry
 endfunc
 
-' 接続を1件受け付け、通信に使う接続を返す。
-func accept_peer(port: int) -> net.TcpStream
-    with listener = net.tcp_listen(HOST, port)
-        print(f"{HOST}:{port} で接続を待っています。")
-        return net.tcp_accept(listener)
-    endwith
+' TCP から受信を続ける。サーバーからの通知は送信元と本文の2行である。
+func receive_peer(args: ReceiveArgs)
+    try
+        while true
+            let first = receive_message(args.peer)
+            if first == null or (not args.server_frames and first == "/quit") then
+                notify(args.events, ChatEvent(ChatEventKind.PeerEnd, args.peer_id, "", ""))
+                return
+            endif
+            let sender = ""
+            let message: str = first
+            if args.server_frames then
+                sender = first
+                let body = receive_message(args.peer)
+                if body == null then
+                    throw ValueError("メッセージが途中で途切れました。")
+                endif
+                message = body
+            endif
+            if not notify(args.events, ChatEvent(ChatEventKind.PeerMessage, args.peer_id, sender, message)) then
+                return
+            endif
+        endwhile
+    catch e: NetworkError
+        ' main が終了済みなら通知先が閉じているため、そのまま終了する。
+        notify(args.events, ChatEvent(ChatEventKind.Failed, args.peer_id, "", "通信に失敗しました。"))
+    catch e: Error
+        notify(args.events, ChatEvent(ChatEventKind.Failed, args.peer_id, "", "メッセージを読み取れませんでした。"))
+    endtry
+endfunc
+
+' クライアントからサーバーへ本文1行を送信する。
+func send_message(peer: net.SharedTcpStream, message: str)
+    let data = encode(message)
+    append(data, 10)
+    net.tcp_write(peer, data)
+endfunc
+
+' サーバーからクライアントへ送信元と本文を2行で送信する。
+func send_packet(peer: net.SharedTcpStream, sender: str, message: str)
+    net.tcp_write(peer, encode(sender + "\n" + message + "\n"))
+endfunc
+
+' 参加者番号から、画面と通信に使う送信元の名前を作る。
+func peer_name(id: int) -> str
+    if id == 0 then
+        return "server"
+    endif
+    return f"client#{id}"
+endfunc
+
+' サーバーから送信元以外の全参加者へ配信する。
+func broadcast(peers: dict[int, ChatPeer], source: int, sender: str, message: str)
+    for id in keys(peers)
+        if id == source then
+            continue
+        endif
+        let peer = peers[id]
+        if is_closed(peer.connection) then
+            continue
+        endif
+        try
+            send_packet(peer.connection, sender, message)
+        catch e: NetworkError
+            ' 受信ワーカーから終了通知が届いた時点で join する。
+            peer.connection.close()
+        endtry
+    next
+endfunc
+
+' 終了通知を送った受信ワーカーを待ち、参加者を取り除く。
+func remove_peer(peers: dict[int, ChatPeer], id: int)
+    let peer = peers[id]
+    peer.connection.close()
+    peer.reader.join()
+    remove(peers, id)
+    let message = f"{peer_name(id)} が退出しました。"
+    print(message)
+    broadcast(peers, 0, "server", message)
+endfunc
+
+' 参加したクライアントを登録し、その受信ワーカーを開始する。
+func add_peer(peers: dict[int, ChatPeer], listener: net.TcpListener, events: thread.Sender[ChatEvent], id: int) -> bool
+    let peer = net.tcp_share(net.tcp_accept(listener, timeout=ACCEPT_TIMEOUT))
+    if len(peers) >= MAX_CLIENTS then
+        with refused = peer
+            try
+                send_packet(refused, "server", "参加者が上限に達しました。")
+            catch e: NetworkError
+            endtry
+        endwith
+        return false
+    endif
+    try
+        let reader = thread.spawn(receive_peer, ReceiveArgs(peer, events, id, false))
+        peers[id] = ChatPeer(peer, reader)
+    catch e: Error
+        peer.close()
+        throw e
+    endtry
+    let message = f"{peer_name(id)} が参加しました。"
+    print(message)
+    broadcast(peers, 0, "server", message)
+    return true
+endfunc
+
+' サーバーは新規参加を受け付け、入力と受信を配信し、参加者を管理する。
+func server_chat(listener: net.TcpListener)
+    let channel = thread.channel[ChatEvent](64)
+    let tx = channel.take_sender()
+    let rx = channel.take_receiver()
+    let peers: dict[int, ChatPeer] = {}
+    let keyboard = thread.spawn(read_input, tx)
+    let next_id = 1
+    let running = true
+    print("サーバーを開始しました。/quit で終了します。")
+    try
+        while running
+            ' 短い期限で受け付け、参加者の通信や標準入力の処理にも戻る。
+            try
+                if add_peer(peers, listener, tx, next_id) then
+                    next_id += 1
+                endif
+            catch e: TimeoutError
+            endtry
+            ' イベントを一度に処理しすぎず、新しい参加者にも対応する。
+            for i = 1 to 32
+                try
+                    let event = rx.receive(timeout=0.0)
+                    switch event.kind
+                        case ChatEventKind.LocalMessage
+                            if len(encode(event.message)) <= MAX_MESSAGE_BYTES then
+                                broadcast(peers, 0, "server", event.message)
+                            else
+                                print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
+                            endif
+                        case ChatEventKind.PeerMessage
+                            if contains(peers, event.peer_id) then
+                                let sender = peer_name(event.peer_id)
+                                print(f"{sender}> {event.message}")
+                                broadcast(peers, event.peer_id, sender, event.message)
+                            endif
+                        case ChatEventKind.LocalEnd
+                            running = false
+                        case ChatEventKind.PeerEnd
+                            if contains(peers, event.peer_id) then
+                                remove_peer(peers, event.peer_id)
+                            endif
+                        case ChatEventKind.Failed
+                            if event.peer_id == 0 then
+                                throw ValueError(event.message)
+                            elseif contains(peers, event.peer_id) then
+                                print(f"{peer_name(event.peer_id)}: {event.message}")
+                                remove_peer(peers, event.peer_id)
+                            endif
+                    endswitch
+                catch e: TimeoutError
+                    break
+                endtry
+                if not running then
+                    break
+                endif
+            next
+        endwhile
+    finally
+        ' 接続と通知先を先に閉じる。通信や送信待ちのワーカーが終了できる。
+        for id in keys(peers)
+            peers[id].connection.close()
+        next
+        rx.close()
+        tx.close()
+        for id in keys(peers)
+            peers[id].reader.join()
+        next
+        if keyboard.state() == thread.State.Running then
+            print("入力待ちの場合は Enter または EOF で終了してください。")
+        endif
+        keyboard.join()
+    endtry
+endfunc
+
+' クライアントは入力と受信を別ワーカーに任せ、main は送信と表示を行う。
+func client_chat(peer: net.SharedTcpStream)
+    let channel = thread.channel[ChatEvent](16)
+    let tx = channel.take_sender()
+    let rx = channel.take_receiver()
+    let reader = thread.spawn(receive_peer, ReceiveArgs(peer, tx, 0, true))
+    let keyboard = thread.spawn(read_input, tx)
+    tx.close()
+    print("接続しました。メッセージを入力してください。/quit で終了します。")
+    try
+        let running = true
+        while running
+            let event = rx.receive()
+            switch event.kind
+                case ChatEventKind.LocalMessage
+                    if len(encode(event.message)) <= MAX_MESSAGE_BYTES then
+                        send_message(peer, event.message)
+                    else
+                        print(f"メッセージは UTF-8 で{MAX_MESSAGE_BYTES}バイトまでです。")
+                    endif
+                case ChatEventKind.PeerMessage
+                    print(f"{event.sender}> {event.message}")
+                case ChatEventKind.LocalEnd
+                    ' サーバーも同時に終了していれば送信できなくてもよい。
+                    try
+                        send_message(peer, "/quit")
+                    catch e: NetworkError
+                    endtry
+                    running = false
+                case ChatEventKind.PeerEnd
+                    print("サーバーがチャットを終了しました。")
+                    running = false
+                case ChatEventKind.Failed
+                    throw ValueError(event.message)
+            endswitch
+        endwhile
+    finally
+        peer.close()
+        rx.close()
+        if keyboard.state() == thread.State.Running then
+            print("入力待ちの場合は Enter または EOF で終了してください。")
+        endif
+        reader.join()
+        keyboard.join()
+    endtry
 endfunc
 
 ' 接続方法とポート番号を検査し、接続設定を返す。
@@ -119,18 +362,19 @@ func parse_args(args: str[]) -> ChatOptions
     return ChatOptions(mode, port)
 endfunc
 
-' 接続を開いて会話を始め、with で接続を閉じる。
+' サーバーとクライアントを開始し、with で待ち受けや接続の終了を保証する。
 func main()
     let options = parse_args(env.args())
     try
         switch options.mode
             case Mode.Server
-                with peer = accept_peer(options.port)
-                    chat(peer, sends_first=false)
+                with listener = net.tcp_listen(HOST, options.port)
+                    print(f"{HOST}:{options.port} で接続を待っています。")
+                    server_chat(listener)
                 endwith
             case Mode.Client
-                with peer = net.tcp_connect(HOST, options.port)
-                    chat(peer, sends_first=true)
+                with peer = net.tcp_share(net.tcp_connect(HOST, options.port))
+                    client_chat(peer)
                 endwith
         endswitch
     catch e: NetworkError

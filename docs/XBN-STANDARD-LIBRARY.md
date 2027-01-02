@@ -136,7 +136,8 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 | `stream[T]` | 反復を終え、後始末が済んだ |
 | `Closeable` を実装した構造体 | 公開メソッド `is_closed()` が `true` を返した |
 | `files.File` | `files.close()` や `with` で閉じた |
-| `net.TcpStream` | `net.tcp_close()` や `with` で閉じた |
+| `net.TcpStream` | `net.tcp_close()`、`with`、`tcp_share()` で閉じた |
+| `net.SharedTcpStream` | いずれかの共有先で接続全体が閉じた |
 | `net.TcpListener` | `net.tcp_close()` や `with` で閉じた |
 | `net.UdpSocket` | `net.udp_close()` や `with` で閉じた |
 
@@ -144,7 +145,7 @@ let cube = array(0, 3, 4, 5)  ' 3×4×5 の int[,,] を 0 で初期化
 
 標準のファイル・ソケットでは `handle.close()` も既存のクローズ関数を呼ぶ。`handle.is_closed()` は `is_closed(handle)` と同じ状態を返す。
 
-ファイルを末尾まで読んだ場合や TCP の相手が送信を終えた場合も、手元のハンドルが開いていれば `false` を返す。同じ値を共有する変数からは同じ状態が見える。
+ファイルを末尾まで読んだ場合や通常の TCP の相手が送信を終えた場合も、手元のハンドルが開いていれば `false` を返す。共有TCPは1バイト以上の読み取りでEOFを検出すると閉じる。同じ値を共有する変数からは同じ状態が見える。
 
 引数の式は通常どおり評価する。状態を調べる際は読み込みやクローズを行わず、ストリームの本体を開始・再開しない。
 
@@ -169,7 +170,7 @@ print(original[1][0])  ' 3: 外側の配列は独立している
 
 `ContextManager[T]` の `enter() -> T` はブロックで使う値を返す。`exit()` は管理対象の終了処理を行う。
 
-`files.File`、`net.TcpStream`、`net.TcpListener`、`net.UdpSocket` は、それぞれ自分の型を `T` としてこの契約を実装する。`enter()` は同じハンドルを返し、`exit()` はそれを閉じる。別名を持っていても閉じた状態は共通となる。利用者が定義する管理対象と各終了経路は[言語仕様の第6.3節](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ)を参照。
+標準のファイル・ソケットは自分の型を `T` としてこの契約を実装する。対象は `files.File`、`net.TcpStream`、`net.SharedTcpStream`、`net.TcpListener`、`net.UdpSocket`。`enter()` は同じハンドルを返し、`exit()` はそれを閉じる。別名を持っていても閉じた状態は共通となる。利用者が定義する管理対象と各終了経路は[言語仕様の第6.3節](XBN-LANGUAGE-SPEC.md#63-with-によるクローズ)を参照。
 
 ## 2. 標準モジュール
 
@@ -547,6 +548,29 @@ let response = http.post(url, json.stringify(data), options)
 | `net.tcp_read(stream, count) -> bytes` | 最大 `count` バイトを返す。相手が送信を終え、残りのデータもなければ空の `bytes` を返す |
 | `net.tcp_write(stream, data)` | `bytes` の全データを書き込む |
 | `net.tcp_close(stream)` | 接続を閉じる |
+| `net.tcp_share(stream) -> net.SharedTcpStream` | スレッド間で共有できる接続へ変換する |
+
+#### 共有 TCP 接続
+
+`net.tcp_share(stream: net.TcpStream) -> net.SharedTcpStream` は、開いたTCP接続を明示的に共有型へ変換する。成功すると元の `TcpStream` とすべての別名が閉じた状態になる。閉じた接続の変換には `NetworkError` を送出する。
+
+共有型は開始引数としてワーカーへ渡せる。読み取り・書き込み用の端点に分けず、すべての共有先は同じ接続と閉状態を参照する。`net.tcp_read`、`net.tcp_write`、`net.tcp_close` は従来の引数型に加え、`net.SharedTcpStream` も受け取る。
+
+読み取りと書き込みを1件ずつ同時に行える。同方向の操作がすでに実行中なら、後から呼び出した操作は待つことなく `ResourceLimitError` を送出する。引数の誤りや同方向の競合だけでは接続を閉じない。
+
+いずれかの共有先で接続を閉じると、接続全体を閉じ、待機中の読み書きを解除する。クローズによって通信を続けられなくなった操作は `NetworkError` を送出する。再クローズは正常に終了する。1バイト以上の読み取りで相手のEOFを検出した場合は空のバイト列を返し、接続を閉じる。0バイトの読み取りは通信せず、EOFとは扱わない。通信エラーでも接続を閉じる。送信の途中でエラーになった場合、すでに相手へ送ったバイトは取り消さない。
+
+ワーカーの正常終了や別名の解放だけでは、ほかの共有先が残っている接続を閉じない。最後の共有参照を解放すると接続を閉じる。ワーカーが未捕捉例外などで異常終了した場合は、開始引数に含まれる共有接続を閉じて、ほかの共有先の通信待機も解除する。ワーカーを開始できなかった場合は元の接続を維持する。
+
+`net.SharedTcpStream` は `Closeable` と `ContextManager[net.SharedTcpStream]` に対応する。`with` を抜けると接続全体を閉じる。
+
+[実行例: 多人数TCPチャット](../examples/tcp-chat.xbn)
+
+**制約**
+
+- 通常の `net.TcpStream`、`net.TcpListener`、UDPやファイルのハンドルは別スレッドへ渡せない。
+- 共有型はワーカーの戻り値、チャネルのメッセージ、外部ライブラリの公開APIには指定できない。入れ子の値も同じ制約に従う。
+- 半閉鎖、利用者向け共有メモリやロック、通信の強制中断APIは提供しない。
 
 #### TCP の待ち受け
 
@@ -554,10 +578,13 @@ let response = http.post(url, json.stringify(data), options)
 | --- | --- |
 | `net.tcp_listen(host, port) -> net.TcpListener` | 指定アドレスとポートで待ち受けを開始する |
 | `net.tcp_accept(listener) -> net.TcpStream` | 接続が来るまで待ち、接続済みのストリームを返す |
+| `net.tcp_accept(listener, timeout)` | 待機時間を指定して接続を受け付ける |
 | `net.tcp_close(listener)` | 待ち受けを終了する |
 | `net.tcp_local_port(listener) -> int` | 実際に割り当てられたローカルポートを返す |
 
 `net.tcp_listen()` にポート `0` を指定すると、OS が空きポートを割り当てる。
+
+`tcp_accept(listener, timeout=seconds)` の `timeout` は秒単位の `float`。省略時は無期限、`0.0` は待たずに試行する。有限の非負数とし、処理系で表現できない値も含めて範囲外では `ValueError` を送出する。単調時計の期限まで接続がなければ `TimeoutError` を送出する。タイムアウト後も待ち受けハンドルはそのまま利用できる。
 
 #### UDP の送受信
 
@@ -577,7 +604,7 @@ UDP では1回の送受信で1つのデータグラムを扱う。空のデー�
 
 #### ネットワークハンドルの共有とクローズ
 
-TCP ストリーム、TCP の待ち受け、UDP ソケットは代入で同じハンドルを共有する。閉じた状態はすべての共有先に反映される。閉じたハンドルで送受信や接続の受け付けを行うと `NetworkError` を送出する。閉じたハンドルを再度閉じても正常に終了する。
+通常の TCP ストリーム、TCP の待ち受け、UDP ソケットは同じスレッド内の代入で同じハンドルを共有する。共有TCPは開始引数でも同じ接続を共有する。閉じた状態はすべての共有先に反映される。閉じたハンドルで送受信や接続の受け付けを行うと `NetworkError` を送出する。閉じたハンドルを再度閉じても正常に終了する。
 
 明示的に閉じていなければ、最後の参照がなくなった時点で自動的に閉じる。TCP の待ち受けを閉じても、すでに受け付けた接続済みのストリームは引き続き使える。
 
@@ -790,7 +817,7 @@ v0.2 の `gc` モジュールは、外部からたどれない循環参照を回
 #### 制約
 
 - チャネル端点は `with`、組み込みの `is_closed()` の対象外とする。
-- メッセージ型には、チャネル端点や `Channel[T]` を含められない。ワーカーの戻り値にも含められない。
+- メッセージ型には、チャネル端点、`Channel[T]`、`net.SharedTcpStream` を含められない。ワーカーの戻り値にも含められない。
 - 開始用 API は `spawn()` のみとし、`try_spawn()` や失敗時に `null` を返す形式は設けない。
 - `thread.spawn()` は実行プログラムに限る。ローカルモジュールでは利用できるが、XBN 製外部ライブラリ（`--emit=lib`）では使えない。
 - 最大ワーカー数の変更、OS の内部的な待機状態の識別はできない。
