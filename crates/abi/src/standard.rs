@@ -143,13 +143,14 @@ pub enum PublicType {
     Regex,
     Url,
     ThreadState,
+    SharedTcpStream,
 }
 
 pub const ZONE_LOCAL: i64 = 0;
 pub const ZONE_UTC: i64 = 1;
 
 impl PublicType {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::File,
         Self::TcpStream,
         Self::TcpListener,
@@ -167,6 +168,7 @@ impl PublicType {
         Self::Regex,
         Self::Url,
         Self::ThreadState,
+        Self::SharedTcpStream,
     ];
 
     pub fn module(self) -> Module {
@@ -189,6 +191,7 @@ impl PublicType {
         match self {
             Self::File => "File",
             Self::TcpStream => "TcpStream",
+            Self::SharedTcpStream => "SharedTcpStream",
             Self::TcpListener => "TcpListener",
             Self::UdpSocket => "UdpSocket",
             Self::ProcessResult => "ProcessResult",
@@ -228,6 +231,7 @@ impl PublicType {
         match self {
             Self::File
             | Self::TcpStream
+            | Self::SharedTcpStream
             | Self::TcpListener
             | Self::UdpSocket
             | Self::Json
@@ -496,12 +500,17 @@ functions! {
     Files.list_dir(path: String) -> Strings => FilesListDir, Conditional;
     Files.create_dir(path: String) -> Void => FilesCreateDir, Conditional;
     Net.tcp_connect(host: String, port: Int) -> Public(TcpStream) => TcpConnect, Conditional;
+    Net.tcp_share(stream: Public(TcpStream)) -> Public(SharedTcpStream) => TcpShare, Conditional;
+    Net.tcp_read(stream: Public(SharedTcpStream), count: Int) -> Bytes => TcpSharedRead, Conditional;
+    Net.tcp_write(stream: Public(SharedTcpStream), data: Bytes) -> Void => TcpSharedWrite, Conditional;
+    Net.tcp_close(target: Public(SharedTcpStream)) -> Void => TcpSharedClose, Conditional;
     Net.tcp_read(stream: Public(TcpStream), count: Int) -> Bytes => TcpRead, Conditional;
     Net.tcp_write(stream: Public(TcpStream), data: Bytes) -> Void => TcpWrite, Conditional;
     Net.tcp_close(target: Public(TcpStream)) -> Void => TcpClose, Conditional;
     Net.tcp_close(target: Public(TcpListener)) -> Void => TcpClose, Conditional;
     Net.tcp_listen(host: String, port: Int) -> Public(TcpListener) => TcpListen, Conditional;
     Net.tcp_accept(listener: Public(TcpListener)) -> Public(TcpStream) => TcpAccept, Conditional;
+    Net.tcp_accept(listener: Public(TcpListener), timeout: Float) -> Public(TcpStream) => TcpAcceptTimeout, Conditional;
     Net.tcp_local_port(listener: Public(TcpListener)) -> Int => TcpLocalPort, Conditional;
     Net.udp_bind(host: String, port: Int) -> Public(UdpSocket) => UdpBind, Conditional;
     Net.udp_local_port(socket: Public(UdpSocket)) -> Int => UdpLocalPort, Conditional;

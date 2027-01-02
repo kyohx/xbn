@@ -371,6 +371,29 @@ fn exception_from(status: i32, pending: Word) -> Outcome {
     )
 }
 
+struct WorkerTcpFailure<'a> {
+    sockets: Vec<standard::WeakSharedTcp>,
+    acknowledged: &'a AtomicBool,
+}
+
+impl WorkerTcpFailure<'_> {
+    fn close(&mut self) {
+        if self.acknowledged.load(Ordering::Acquire) {
+            for socket in self.sockets.drain(..) {
+                socket.close();
+            }
+        }
+    }
+}
+
+impl Drop for WorkerTcpFailure<'_> {
+    fn drop(&mut self) {
+        // Includes an unwinding internal failure. A failed restoration or
+        // OS start is not a worker failure and must not close the parent.
+        self.close();
+    }
+}
+
 type Wrapper = unsafe extern "C" fn(*mut Word, Word) -> i32;
 
 fn run_worker(
@@ -435,11 +458,18 @@ fn spawn_graph(
                     .spawn(move || {
                         gc::mark_worker();
                         standard::install_thread_environment(environment);
+                        let mut tcp_failure = WorkerTcpFailure {
+                            sockets: graph.shared_tcp_refs(),
+                            acknowledged: &worker_ready,
+                        };
                         let mut outcome = run_worker(function, graph, storage, || {
                             worker_started.send(Ok(())).map_err(|_| PROCESS_ERROR)?;
                             worker_ready.store(true, Ordering::Release);
                             Ok(())
                         });
+                        if matches!(&outcome, Ok(value) if value.failed()) {
+                            tcp_failure.close();
+                        }
                         // All language owners have left scope. Collect unreachable
                         // cycles and release their endpoints before OS teardown.
                         while gc::pending() {
@@ -454,6 +484,9 @@ fn spawn_graph(
                             && matches!(&outcome, Ok(value) if !value.failed())
                         {
                             outcome = Ok(Outcome::Error(VALUE_ERROR));
+                        }
+                        if matches!(&outcome, Ok(value) if !value.failed()) {
+                            tcp_failure.sockets.clear();
                         }
                         outcome
                     });

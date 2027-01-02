@@ -251,6 +251,12 @@ operations! {
     ThreadClose,
     ThreadCount,
     ThreadState,
+    TcpShare,
+    TcpSharedRead,
+    TcpSharedWrite,
+    TcpSharedClose,
+    TcpSharedIsClosed,
+    TcpAcceptTimeout,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -362,6 +368,9 @@ impl Operation {
         match self {
             ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
             | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
+            TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
+            | TcpSharedIsClosed => "xb_shared_tcp_op",
+            TcpAcceptTimeout => "xb_tcp_accept_timeout",
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
             SystemOs | SystemMonotonic | SystemRun => "xb_system_op",

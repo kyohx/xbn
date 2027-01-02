@@ -101,6 +101,7 @@ enum Node {
     Exception(exceptions::Exception),
     Sender(Sender),
     Receiver(Receiver),
+    SharedTcp(standard::SharedTcp),
 }
 
 pub(super) struct Graph {
@@ -167,6 +168,8 @@ impl Encoder {
                     Node::Sender(s.share()?)
                 } else if let Some(r) = v.thread_ref::<Receiver>() {
                     Node::Receiver(r.share()?)
+                } else if let Some(socket) = v.thread_ref::<standard::SharedTcp>() {
+                    Node::SharedTcp(socket.clone())
                 } else {
                     return Err(VALUE_ERROR);
                 }
@@ -177,6 +180,15 @@ impl Encoder {
 }
 
 impl Graph {
+    // Only invoked at worker start, never for ordinary channel payloads.
+    // Weak references do not prolong the connection after argument cleanup.
+    pub(super) fn shared_tcp_refs(&self) -> Vec<standard::WeakSharedTcp> {
+        self.nodes.iter().filter_map(|(node, _)| match node {
+            Node::SharedTcp(socket) => Some(socket.downgrade()),
+            _ => None,
+        }).collect()
+    }
+
     /// The generated caller provides a live, type-checked word. Managed values
     /// are borrowed; this does not invoke value-record cloning or constructors.
     pub(super) unsafe fn encode(
@@ -239,6 +251,7 @@ impl Graph {
                 Node::Exception(e) => Object::Exception(e.clone()),
                 Node::Sender(s) => Object::thread_resource(s.share()?),
                 Node::Receiver(r) => Object::thread_resource(r.share()?),
+                Node::SharedTcp(socket) => Object::thread_resource(socket.clone()),
             };
             heap.handles.push(Handle::new_classified(value, *tracked));
         }

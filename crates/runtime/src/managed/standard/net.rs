@@ -138,7 +138,7 @@ fn port(value: Word, allow_zero: bool) -> Result<u16, i32> {
     }
 }
 
-fn finish_tcp_read(data: &mut Vec<u8>, size: usize) {
+pub(super) fn finish_tcp_read(data: &mut Vec<u8>, size: usize) {
     data.truncate(size);
     // Reclaim at least 6 KiB and avoid reallocating ordinary short reads.
     if data.capacity() >= 8 * 1024 && size <= data.capacity() / 4 {

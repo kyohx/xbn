@@ -1,0 +1,148 @@
+import thread
+import net
+import test
+import system
+
+struct Aliases
+    socket: net.SharedTcpStream
+    other: net.SharedTcpStream
+endstruct
+
+func read_one(socket: net.SharedTcpStream) -> str
+    return decode(net.tcp_read(socket, 1))
+endfunc
+
+func await_close(socket: net.SharedTcpStream) -> str
+    try
+        net.tcp_read(socket, 1)
+    catch err: NetworkError
+        return "closed"
+    endtry
+    return "unexpected"
+endfunc
+
+func fail(socket: net.SharedTcpStream)
+    throw ValueError("worker failure")
+endfunc
+
+func close_aliases(data: Aliases)
+    with socket = data.socket
+        test.assert(not is_closed(socket))
+    endwith
+    test.assert(data.other.is_closed())
+endfunc
+
+func await_end(rx: thread.Receiver[int])
+    try
+        rx.receive()
+    catch err: EOFError
+    endtry
+endfunc
+
+func test_tcp()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let port = net.tcp_local_port(listener)
+    for timeout in [0.0, 0.02]
+        try
+            net.tcp_accept(listener, timeout=timeout)
+            test.assert(false, "empty listener accepted")
+        catch err: TimeoutError
+        endtry
+    next
+    for timeout in [-1.0, 1e300]
+        try
+            net.tcp_accept(listener, timeout=timeout)
+            test.assert(false, "invalid timeout accepted")
+        catch err: ValueError
+        endtry
+    next
+    test.assert(not is_closed(listener))
+    let raw = net.tcp_connect("127.0.0.1", port)
+    let old_alias = raw
+    let peer = net.tcp_accept(listener, timeout=0.0)
+    let socket = net.tcp_share(raw)
+    test.assert(is_closed(raw))
+    test.assert(old_alias.is_closed())
+    net.tcp_close(raw)
+    test.assert(not socket.is_closed())
+    try
+        net.tcp_share(old_alias)
+        test.assert(false)
+    catch err: NetworkError
+    endtry
+    try
+        net.tcp_read(raw, 1)
+        test.assert(false)
+    catch err: NetworkError
+    endtry
+    test.assert_equal(len(net.tcp_read(socket, 0)), 0)
+    test.assert(not socket.is_closed())
+    try
+        net.tcp_read(socket, -1)
+        test.assert(false)
+    catch err: ValueError
+    endtry
+
+    let reader = thread.spawn(read_one, socket)
+    net.tcp_write(socket, b"A")
+    test.assert_equal(decode(net.tcp_read(peer, 1)), "A")
+    net.tcp_write(peer, b"B")
+    test.assert_equal(reader.join(timeout=5.0), "B")
+    test.assert(not socket.is_closed())
+
+    let gate = thread.channel[int](1)
+    let tx = gate.take_sender()
+    let rx = gate.take_receiver()
+    let workers: thread.Thread[void][] = []
+    for i = 1 to thread.MAX_THREADS
+        append(workers, thread.spawn(await_end, rx))
+    next
+    try
+        thread.spawn(fail, socket)
+        test.assert(false, "spawn exceeded limit")
+    catch err: ResourceLimitError
+    endtry
+    test.assert(not socket.is_closed())
+    tx.close()
+    for worker in workers
+        worker.join(timeout=5.0)
+    next
+    let closer = thread.spawn(close_aliases, Aliases(socket, socket))
+    closer.join(timeout=5.0)
+    test.assert(socket.is_closed())
+    net.tcp_close(socket)
+    test.assert_equal(len(net.tcp_read(peer, 1)), 0)
+    net.tcp_close(peer)
+
+    let socket2 = net.tcp_share(net.tcp_connect("127.0.0.1", port))
+    let peer2 = net.tcp_accept(listener)
+    let blocked = thread.spawn(await_close, socket2)
+    let failure = thread.spawn(fail, socket2)
+    try
+        failure.join(timeout=5.0)
+        test.assert(false)
+    catch err: ValueError
+    endtry
+    test.assert_equal(blocked.join(timeout=5.0), "closed")
+    test.assert(socket2.is_closed())
+    test.assert_equal(len(net.tcp_read(peer2, 1)), 0)
+    net.tcp_close(peer2)
+
+    let socket3 = net.tcp_share(net.tcp_connect("127.0.0.1", port))
+    let peer3 = net.tcp_accept(listener, timeout=1.0)
+    net.tcp_close(peer3)
+    test.assert_equal(len(net.tcp_read(socket3, 1)), 0)
+    test.assert(socket3.is_closed())
+    try
+        net.tcp_write(socket3, b"C")
+        test.assert(false)
+    catch err: NetworkError
+    endtry
+    socket3.close()
+    net.tcp_close(listener)
+endfunc
+
+func main()
+    test_tcp()
+    print("shared tcp ok")
+endfunc

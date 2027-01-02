@@ -86,6 +86,11 @@ def checks(xbn, work):
         "function-input": ('func target()\nendfunc\nfunc worker(f: func())\nendfunc', "worker(target)", "thread.spawn(worker, target)", ""),
         "stream-input": ('import files\nfunc worker(s: stream[str])\nendfunc', 'worker(files.lines("x"))', 'thread.spawn(worker, files.lines("x"))', ""),
         "stream-return": ('import files\nfunc worker() -> stream[str]\n    return files.lines("x")\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "listener-input": ('import net\nfunc worker(s: net.TcpListener)\nendfunc', 'worker(net.tcp_listen("127.0.0.1", 0))', 'thread.spawn(worker, net.tcp_listen("127.0.0.1", 0))', ""),
+        "udp-input": ('import net\nfunc worker(s: net.UdpSocket)\nendfunc', 'worker(net.udp_bind("127.0.0.1", 0))', 'thread.spawn(worker, net.udp_bind("127.0.0.1", 0))', ""),
+        "shared-tcp-return": ('import net\nfunc worker() -> net.SharedTcpStream\n    return net.tcp_share(net.tcp_connect("127.0.0.1", 1234))\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "shared-tcp-message": ("import net", "", "thread.channel[net.SharedTcpStream](1)", ""),
+        "shared-tcp-nested-message": ("import net\nstruct Box\n    sockets: net.SharedTcpStream?[]\nendstruct", "", "thread.channel[Box](1)", ""),
         "socket-input": ('import net\nfunc worker(s: net.TcpStream)\nendfunc', 'worker(net.tcp_connect("127.0.0.1", 1234))', 'thread.spawn(worker, net.tcp_connect("127.0.0.1", 1234))', ""),
         "function-value-target": ('func worker()\nendfunc', "", "let f = worker\n    thread.spawn(f)", ""),
         "nested-target": ("", "", "func inner()\n    endfunc\n    thread.spawn(inner)", ""),
@@ -343,6 +348,22 @@ def library_spawn_boundary(xbn, work, standalone):
     print("  external library spawn boundary passed", flush=True)
 
 
+def shared_tcp_public_api_rejections(xbn, work):
+    for index, source in enumerate((
+        "import net\npub func exported(socket: net.SharedTcpStream)\nendfunc\n",
+        "import net\npub func exported() -> net.SharedTcpStream\n"
+        '    return net.tcp_share(net.tcp_connect("127.0.0.1", 1234))\nendfunc\n',
+        "import net[SharedTcpStream]\npub func exported(socket: SharedTcpStream?)\nendfunc\n",
+    )):
+        fixture = work / f"shared_public_{index}.xbn"
+        fixture.write_text(source, encoding="utf-8")
+        output = work / f"shared_public_{index}.xbn.lib"
+        execute([xbn, "build", "--emit=lib", fixture, "-o", output], cwd=work,
+                status=1, err=None, stderr_contains=("net.SharedTcpStream",))
+        assert not output.exists()
+    print("  shared TCP public API rejections", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xbn", type=lambda p: Path(p).resolve())
@@ -359,6 +380,7 @@ def main():
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
         library_spawn_boundary(args.xbn, work, args.standalone)
         stdin_cases(args.xbn, work, args.standalone)
+        shared_tcp_public_api_rejections(args.xbn, work)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
                                 ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),
@@ -392,8 +414,12 @@ def main():
         case(args.xbn, work, "stack", b"", status=1, err=None,
              stderr_contains=("ValueError: thread trace marker", "stack.xbn:3:", "stack.xbn:6:", "stack.xbn:9:"), standalone=args.standalone)
         if args.network:
+            case(args.xbn, work, "shared-tcp", b"shared tcp ok\n", standalone=args.standalone)
             with server() as base:
                 case(args.xbn, work, "network", b"network ok\n", base, standalone=args.standalone)
+            out, _ = execute([sys.executable, ROOT / "tests/tcp-chat.py", args.xbn],
+                             cwd=work, out=None, timeout=180)
+            print(out.decode("utf-8"), end="", flush=True)
     print("Thread integration tests passed", flush=True)
 
 
