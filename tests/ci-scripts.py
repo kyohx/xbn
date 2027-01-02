@@ -722,6 +722,25 @@ class CacheAdmissionTest(unittest.TestCase):
                         probe.assert_not_called()
                 self.assertFalse(self.deleted)
 
+    def test_non_main_entry_points_are_read_only_even_with_write_requested(self):
+        target = ("windows", "x86_64")
+        keys = self.keys(target, 2)
+        for ref in ("refs/pull/123/merge", "refs/heads/feature", "refs/tags/v1"):
+            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as temp:
+                self.put(self.keys(target, 1)["rust"], 900*self.MB, ref)
+                self.api.reset_mock()
+                state = Path(temp)/"state"
+                with patch.dict(os.environ, self.slot_env(keys, {}, ref)), \
+                     patch.object(CACHE, "upload_bytes") as probe:
+                    self.assertEqual(CACHE.prepare_save(self.api, state), {})
+                    self.api.caches.assert_not_called()
+                    probe.assert_not_called()
+                    self.assertFalse(state.exists())
+                result = CACHE.maintain(self.api, ref, set(keys.values()), True)
+                self.assertFalse(result["write"])
+                self.assertEqual(result["deleted"], [])
+                self.api.request.assert_not_called()
+
     def test_slot_cli_publishes_same_multiline_paths_as_measurement(self):
         target = ("windows", "x86_64")
         keys = self.keys(target, 2)
@@ -1304,7 +1323,7 @@ class UnixStandaloneCacheTest(unittest.TestCase):
             self.assertIn("STANDALONE_MATCH", source)
             self.assertIn("STANDALONE_KEY", source)
             if system == "ci":
-                self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", source)
+                self.assertIn("github.ref == 'refs/heads/main'", source)
                 self.assertIn("git ls-files --cached -z", source)
                 self.assertIn('tracked-files:/tracked-files:ro', source)
                 self.assertIn('xbn-standalone-target:/standalone-target', source)
@@ -1336,7 +1355,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.assertRegex(source, r"(?m)^      SCCACHE_VERSION: v\S+$")
                 self.assertIn("version: ${{ env.SCCACHE_VERSION }}", source)
                 self.assertRegex(source, r"workflow_call:\n    inputs:\n      cache-read-only:\n        type: boolean\n        default: false")
-                self.assertIn("CACHE_WRITE: ${{ toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}", source)
+                self.assertIn("CACHE_WRITE: ${{ github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}", source)
                 steps = re.split(r"(?m)^      - ", source)[1:]
                 restores = [s for s in steps if "uses: actions/cache/restore@" in s]
                 saves = [s for s in steps if "uses: actions/cache/save@" in s]
@@ -1402,19 +1421,26 @@ class NativeWorkflowTest(unittest.TestCase):
                         smoke_step = next(s for s in steps if s.startswith("name: " + label + "\n"))
                         self.assertIn("timeout-minutes: 6", smoke_step)
 
-    def test_linux_write_and_fork_policy_is_preserved(self):
-        source = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", source)
-        self.assertIn("github.event_name != 'workflow_dispatch' || inputs.restore-cache", source)
-        for step in re.split(r"(?m)^      - ", source)[1:]:
-            if step.startswith("name: Run Linux verification with phase timings"):
-                self.assertNotIn("continue-on-error:", step)
-            if "uses: actions/cache/save@" in step:
-                self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
-            if "ci-cache.py maintain" in step:
-                self.assertIn("if: always()", step)
-                self.assertIn('[ "$CACHE_WRITE" = true ]', step)
-                self.assertIn("= success", step)
+    def test_only_main_can_write_or_enter_writer_concurrency_group(self):
+        for system in ("ci", "macos", "windows"):
+            source = (ROOT / f".github/workflows/{system}.yml").read_text()
+            if system == "ci":
+                condition = "github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.restore-cache)"
+            else:
+                condition = "github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only"
+            self.assertIn(f"CACHE_WRITE: ${{{{ {condition} }}}}", source)
+            self.assertIn(f"({condition}) && 'writer' || github.run_id", source)
+            for step in re.split(r"(?m)^      - ", source)[1:]:
+                if step.startswith("name: Run Linux verification with phase timings"):
+                    self.assertNotIn("continue-on-error:", step)
+                if "ci-cache.py prepare-save" in step or "uses: actions/cache/save@" in step:
+                    self.assertIn("if: success() && env.CACHE_WRITE == 'true'", step)
+                if "ci-cache.py prepare-save" in step:
+                    self.assertIn("timeout-minutes: 4" if system == "windows" else "timeout-minutes: 2", step)
+                if "ci-cache.py maintain" in step:
+                    self.assertIn("if: always()", step)
+                    self.assertIn("CACHE_WRITE", step)
+                    self.assertIn("success", step)
 
 
 class ReleaseWorkflowTest(unittest.TestCase):

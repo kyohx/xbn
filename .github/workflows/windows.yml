@@ -32,7 +32,7 @@ jobs:
   windows:
     name: Windows x86-64 (MSVC) tests
     concurrency:
-      group: xbn-cache-windows-x86_64-${{ (inputs.cache-read-only || toJSON(inputs.restore-cache) == 'false') && github.run_id || 'writer' }}
+      group: xbn-cache-windows-x86_64-${{ (github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only) && 'writer' || github.run_id }}
       queue: max
     runs-on: windows-2025
     permissions:
@@ -40,7 +40,7 @@ jobs:
       actions: write
     timeout-minutes: 30
     env:
-      CACHE_WRITE: ${{ toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}
+      CACHE_WRITE: ${{ github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}
       STANDALONE_CACHE_ENABLED: ${{ toJSON(inputs.restore-cache) != 'false' && toJSON(inputs.standalone-cache) != 'false' }}
       CARGO_INCREMENTAL: '0'
       RUSTC_WRAPPER: sccache
@@ -169,7 +169,7 @@ jobs:
       - name: Reserve space for cache upload 1
         id: admission-1
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 4
         if: success() && env.CACHE_WRITE == 'true'
         env: &cache_upload_env
           GH_TOKEN: ${{ github.token }}
@@ -194,7 +194,7 @@ jobs:
       - name: Reserve space for cache upload 2
         id: admission-2
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 4
         if: success() && env.CACHE_WRITE == 'true'
         env: *cache_upload_env
         run: python scripts/ci-cache.py prepare-save --state "$env:RUNNER_TEMP/xbn-cache-upload.json"
@@ -209,7 +209,7 @@ jobs:
       - name: Reserve space for cache upload 3
         id: admission-3
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 4
         if: success() && env.CACHE_WRITE == 'true'
         env: *cache_upload_env
         run: python scripts/ci-cache.py prepare-save --state "$env:RUNNER_TEMP/xbn-cache-upload.json"

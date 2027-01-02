@@ -422,7 +422,9 @@ def saved_entry(entries, ref, base):
 
 
 def prepare_save(api, state_path):
-    """One upload per slot; a new visible ID must precede the next rotation."""
+    """One upload per main slot; other refs only restore existing caches."""
+    if os.environ["GITHUB_REF"] != MAIN:
+        return {}
     ref, keys, matched = save_inputs()
     identity = {"ref": ref, "keys": keys, "matched": matched}
     if state_path.exists():
@@ -524,7 +526,7 @@ def prune_candidates(entries, ref, save_bases, closed_refs, keep=2):
 def maintain(api, ref, protected, write, observe=lambda event: None, excluded=(), save_bases=()):
     # Every writer owns only its OS/CPU families, including closed PR cleanup.
     scope = {family(key) for key in protected} - {None}
-    if len({kind[:2] for kind in scope}) != 1:
+    if ref != MAIN or len({kind[:2] for kind in scope}) != 1:
         write = False
 
     def scoped_caches():

@@ -38,7 +38,7 @@ jobs:
           - runner: macos-15
             arch: arm64
     concurrency:
-      group: xbn-cache-macos-arm64-${{ (inputs.cache-read-only || toJSON(inputs.restore-cache) == 'false') && github.run_id || 'writer' }}
+      group: xbn-cache-macos-arm64-${{ (github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only) && 'writer' || github.run_id }}
       queue: max
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -46,7 +46,7 @@ jobs:
       actions: write
     timeout-minutes: 15
     env:
-      CACHE_WRITE: ${{ toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}
+      CACHE_WRITE: ${{ github.ref == 'refs/heads/main' && toJSON(inputs.restore-cache) != 'false' && !inputs.cache-read-only }}
       STANDALONE_CACHE_ENABLED: ${{ toJSON(inputs.restore-cache) != 'false' && toJSON(inputs.standalone-cache) != 'false' }}
       CARGO_INCREMENTAL: '0'
       RUSTC_WRAPPER: sccache

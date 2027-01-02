@@ -61,7 +61,7 @@ jobs:
             runner: ubuntu-24.04
             docker_arch: amd64
     concurrency:
-      group: xbn-cache-linux-${{ matrix.docker_arch }}-${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || (github.event_name == 'workflow_dispatch' && !inputs.restore-cache)) && github.run_id || 'writer' }}
+      group: xbn-cache-linux-${{ matrix.docker_arch }}-${{ (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.restore-cache)) && 'writer' || github.run_id }}
       queue: max
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -69,7 +69,7 @@ jobs:
       actions: write
       pull-requests: read
     env:
-      CACHE_WRITE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.restore-cache) }}
+      CACHE_WRITE: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.restore-cache) }}
       STANDALONE_CACHE_ENABLED: ${{ (github.event_name != 'workflow_dispatch' || inputs.restore-cache) && (github.event_name != 'workflow_dispatch' || inputs.standalone-cache) }}
     timeout-minutes: 15
     steps:
