@@ -24,11 +24,19 @@ struct ProjectSettings {
     dependencies: BTreeMap<String, String>,
 }
 
-fn normalize(base: &Path, path: &Path) -> Result<PathBuf> {
+fn normalize(root: &crate::files::Root, base: &Path, path: &Path) -> Result<PathBuf> {
     let mut relative = base.to_path_buf();
-    for c in path.components() {
+    let mut components = path.components().peekable();
+    while let Some(c) = components.next() {
         match c {
-            Component::Normal(n) => relative.push(n),
+            Component::Normal(n) => {
+                relative.push(n);
+                // A nonfinal component must really be a directory, even when
+                // the next component is `..`. Never erase a missing or linked path.
+                if components.peek().is_some() {
+                    root.dir(&relative)?;
+                }
+            }
             Component::CurDir => (),
             Component::ParentDir if relative.pop() => (),
             _ => return Err("Dependency path outside allowed project root".into()),
@@ -98,11 +106,14 @@ fn snapshot(cfg: &Config, relative: &Path) -> Result<tempfile::TempDir> {
             }
             let mut deps = BTreeMap::new();
             for (name, value) in settings.dependencies {
+                if value.len() > 4096 {
+                    return Err("Dependency path size limit exceeded".into());
+                }
                 let p = Path::new(&value);
                 let rel = if p.is_absolute() {
                     cfg.project.relative(p)?
                 } else {
-                    normalize(ancestor, p)?
+                    normalize(&cfg.project, ancestor, p)?
                 };
                 if !value.ends_with(".xbn.lib") || !rel.to_string_lossy().ends_with(".xbn.lib") {
                     return Err("Dependency must be an .xbn.lib file inside allowed project".into());
@@ -256,12 +267,16 @@ mod tests {
     use super::*;
     #[test]
     fn dependency_normalization_cannot_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("src")).unwrap();
+        std::fs::create_dir(tmp.path().join("lib")).unwrap();
+        let root = crate::files::Root::new(tmp.path()).unwrap();
         assert_eq!(
-            normalize(Path::new("src"), Path::new("../lib/a.xbn.lib")).unwrap(),
+            normalize(&root, Path::new("src"), Path::new("../lib/a.xbn.lib")).unwrap(),
             Path::new("lib/a.xbn.lib")
         );
-        assert!(normalize(Path::new("src"), Path::new("../../outside.xbn.lib")).is_err());
-        assert!(normalize(Path::new(""), Path::new("/outside.xbn.lib")).is_err());
+        assert!(normalize(&root, Path::new("src"), Path::new("../../outside.xbn.lib")).is_err());
+        assert!(normalize(&root, Path::new(""), Path::new("/outside.xbn.lib")).is_err());
     }
     #[test]
     fn diagnostic_handles_colons_and_raw_fallback() {

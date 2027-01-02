@@ -145,6 +145,17 @@ def main():
                 (project / "xbn.toml").write_text('[dependencies]\nmeter = ' + json.dumps(libpath) + '\n')
                 sp.run([str(xbn), "check", str(entry)], check=True)
                 assert client.value("check", path="src/main.xbn")["success"]
+            # Do not lexically erase an invalid or linked directory before `..`.
+            (project / "alias").symlink_to(base, target_is_directory=True)
+            for badpath in ("missing/../lib/meter.xbn.lib", "alias/../lib/meter.xbn.lib"):
+                (project / "xbn.toml").write_text('[dependencies]\nmeter = ' + json.dumps(badpath) + '\n')
+                direct = sp.run([str(xbn), "check", str(entry)], capture_output=True)
+                assert direct.returncode != 0, badpath
+                assert failed(client.call("check", path="src/main.xbn")), badpath
+            (project / "alias").unlink()
+            # A real directory followed by '..' is a valid relative dependency.
+            (project / "xbn.toml").write_text('[dependencies]\nmeter = "src/../lib/meter.xbn.lib"\n')
+            assert client.value("check", path="src/main.xbn")["success"]
             (project / "xbn.toml").unlink()
             # Directory symlink is prohibited too.
             (project / "escape-dir").symlink_to(base, target_is_directory=True)
@@ -194,6 +205,18 @@ def main():
                 else:
                     raise AssertionError("compiler child survived timeout")
                 # Server is still responsive.
+                assert client.value("search_examples", query="hello")["results"]
+            fake.write_text(f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "XBN v0.0.0"; exit; fi\necho $$ > "{pidfile}"\nwhile :; do printf "%1024s" x; done\n')
+            with Client(server, repo, project, fake, timeout=3) as client:
+                result = client.call("check", path="ok.xbn")
+                assert failed(result) and "output limit exceeded" in str(result), result
+                pid = int(pidfile.read_text())
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise AssertionError("compiler child survived output limit")
                 assert client.value("search_examples", query="hello")["results"]
             fake.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "XBN v0.0.0"; fi\n')
             with Client(server, repo, project, fake) as client:
