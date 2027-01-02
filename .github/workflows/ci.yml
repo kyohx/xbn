@@ -164,12 +164,12 @@ jobs:
             "$RUNNER_TEMP/xbn-standalone-target/$arch-unknown-linux-musl/distribution-runtime" \
             "$RUNNER_TEMP/xbn-standalone-target/source" \
             "$RUNNER_TEMP/xbn-standalone-target/standalone-inputs" | tee "$RUNNER_TEMP/xbn-ci-metrics/cache-kib.tsv"
-      - name: Reserve space for cache uploads
-        id: admission
+      - name: Reserve space for cache upload 1
+        id: admission-1
         continue-on-error: true
         timeout-minutes: 2
         if: success() && env.CACHE_WRITE == 'true'
-        env:
+        env: &cache_upload_env
           GH_TOKEN: ${{ github.token }}
           RUST_PATHS: *rust_paths
           RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
@@ -180,35 +180,52 @@ jobs:
           STANDALONE_PATHS: *standalone_paths
           STANDALONE_KEY: ${{ steps.cache-identity.outputs.standalone-key }}
           STANDALONE_MATCH: ${{ steps.standalone-cache.outputs.cache-matched-key }}
-        run: python3 scripts/ci-cache.py prepare-save
-      - name: Save Rust dependencies and sccache
-        if: success() && env.CACHE_WRITE == 'true' && steps.rust-cache.outputs.cache-hit != 'true' && steps.admission.outputs.rust != ''
-        id: save-rust
+        run: python3 scripts/ci-cache.py prepare-save --state "$RUNNER_TEMP/xbn-cache-upload.json"
+      - name: Save cache 1
+        if: success() && env.CACHE_WRITE == 'true' && steps.admission-1.outputs.key != ''
+        id: save-1
+        continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: *rust_paths
-          key: ${{ steps.cache-identity.outputs.rust-key }}
-      - name: Save smoke release build
-        if: success() && env.CACHE_WRITE == 'true' && steps.smoke-cache.outputs.cache-hit != 'true' && steps.admission.outputs.smoke != ''
-        id: save-smoke
+          path: ${{ steps.admission-1.outputs.paths }}
+          key: ${{ steps.admission-1.outputs.key }}
+      - name: Reserve space for cache upload 2
+        id: admission-2
+        continue-on-error: true
+        timeout-minutes: 2
+        if: success() && env.CACHE_WRITE == 'true'
+        env: *cache_upload_env
+        run: python3 scripts/ci-cache.py prepare-save --state "$RUNNER_TEMP/xbn-cache-upload.json"
+      - name: Save cache 2
+        if: success() && env.CACHE_WRITE == 'true' && steps.admission-2.outputs.key != ''
+        id: save-2
+        continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: *smoke_paths
-          key: ${{ steps.cache-identity.outputs.smoke-key }}
-      - name: Save standalone release builds
-        if: success() && env.CACHE_WRITE == 'true' && env.STANDALONE_CACHE_ENABLED == 'true' && steps.standalone-cache.outputs.cache-hit != 'true' && steps.admission.outputs.standalone != ''
-        id: save-standalone
+          path: ${{ steps.admission-2.outputs.paths }}
+          key: ${{ steps.admission-2.outputs.key }}
+      - name: Reserve space for cache upload 3
+        id: admission-3
+        continue-on-error: true
+        timeout-minutes: 2
+        if: success() && env.CACHE_WRITE == 'true'
+        env: *cache_upload_env
+        run: python3 scripts/ci-cache.py prepare-save --state "$RUNNER_TEMP/xbn-cache-upload.json"
+      - name: Save cache 3
+        if: success() && env.CACHE_WRITE == 'true' && steps.admission-3.outputs.key != ''
+        id: save-3
+        continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: *standalone_paths
-          key: ${{ steps.cache-identity.outputs.standalone-key }}
+          path: ${{ steps.admission-3.outputs.paths }}
+          key: ${{ steps.admission-3.outputs.key }}
       - name: Record cache inventory and retain useful generations
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.restore-cache)
         env:
           GH_TOKEN: ${{ github.token }}
-          RUST_SAVE_BASE: ${{ steps.save-rust.outcome == 'success' && steps.admission.outputs.rust || '' }}
-          SMOKE_SAVE_BASE: ${{ steps.save-smoke.outcome == 'success' && steps.admission.outputs.smoke || '' }}
-          STANDALONE_SAVE_BASE: ${{ steps.save-standalone.outcome == 'success' && steps.admission.outputs.standalone || '' }}
+          RUST_SAVE_BASE: ${{ (steps.save-1.outcome == 'success' && steps.admission-1.outputs.rust) || (steps.save-2.outcome == 'success' && steps.admission-2.outputs.rust) || (steps.save-3.outcome == 'success' && steps.admission-3.outputs.rust) || '' }}
+          SMOKE_SAVE_BASE: ${{ (steps.save-1.outcome == 'success' && steps.admission-1.outputs.smoke) || (steps.save-2.outcome == 'success' && steps.admission-2.outputs.smoke) || (steps.save-3.outcome == 'success' && steps.admission-3.outputs.smoke) || '' }}
+          STANDALONE_SAVE_BASE: ${{ (steps.save-1.outcome == 'success' && steps.admission-1.outputs.standalone) || (steps.save-2.outcome == 'success' && steps.admission-2.outputs.standalone) || (steps.save-3.outcome == 'success' && steps.admission-3.outputs.standalone) || '' }}
           RUST_KEY: ${{ steps.cache-identity.outputs.rust-key }}
           SMOKE_KEY: ${{ steps.cache-identity.outputs.smoke-key }}
           STANDALONE_KEY: ${{ steps.cache-identity.outputs.standalone-key }}

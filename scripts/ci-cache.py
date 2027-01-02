@@ -305,17 +305,35 @@ def retirement_candidates(api, ref, owned, keep, *, check_stale=True):
     return victims
 
 
-def measurement_limit(api, ref, keys, matched):
-    target, _, free, owned, _, keep = cache_space(api, ref, keys, matched)
+def restored_victim(ref, keys, matched, active, kind):
+    """Only a uniquely identified, locally restored main snapshot can rotate."""
+    key = matched.get(kind)
+    if ref != MAIN or not key or key == keys[kind] or family(key) != family(keys[kind]):
+        return None
+    restored = [e for e in active if e["ref"] == MAIN and e["key"] == key]
+    if len(restored) != 1 or not restored[0].get("version"):
+        return None
+    return restored[0]
+
+
+def measurement_limit(api, ref, keys, matched, kind=None):
+    target, _, free, owned, active, keep = cache_space(api, ref, keys, matched)
     # For main, staleness changes the retirement order, not the total
     # available capacity. No need to query it during this read-only preflight.
     victims = retirement_candidates(api, ref, owned, keep, check_stale=ref != MAIN)
-    return max(0, min(BUDGET[target], free + sum(v[-1]["size_in_bytes"] for v in victims)))
+    capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
+    if kind is not None and (old := restored_victim(ref, keys, matched, active, kind)):
+        capacity += old["size_in_bytes"]
+    return max(0, min(BUDGET[target], capacity))
 
 
-def admission(api, ref, keys, sizes, matched, observe=print):
-    """Never delete another target's files or a main fallback to make space."""
+def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=()):
+    """Reserve a completed archive; main may replace only its restored family."""
+    if rotate and len(sizes) != 1:
+        raise ValueError("rotation requires a single completed archive")
     target, entries, free, owned, active, keep = cache_space(api, ref, keys, matched)
+    if not set(confirmed) <= {e["id"] for e in active}:
+        raise ValueError("a previously confirmed cache disappeared; stopping uploads")
     # Attempt missing families before refreshing working snapshots.
     queue = sorted(sizes, key=lambda k: (bool(matched.get(k)), KINDS.index(k)))
     queue = [k for k in queue if sizes[k] <= BUDGET[target]]
@@ -324,8 +342,14 @@ def admission(api, ref, keys, sizes, matched, observe=print):
         victims = retirement_candidates(api, ref, owned, keep)
     admitted = {}
     for k in queue:
-        if sizes[k] > free + sum(v[-1]["size_in_bytes"] for v in victims):
-            continue
+        capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
+        if sizes[k] > capacity:
+            old = restored_victim(ref, keys, matched, active, k) if rotate else None
+            if old is None or sizes[k] > capacity + old["size_in_bytes"]:
+                continue
+            # Use ordinary retirements first; this is the only protected
+            # generation that may be removed before its replacement exists.
+            victims.append((3, old["created_at"], old["id"], old))
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
             try:
@@ -334,7 +358,7 @@ def admission(api, ref, keys, sizes, matched, observe=print):
                 if error.code != 404:
                     raise
                 error.close()
-            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache')[rank]})")
+            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement')[rank]})")
             free += entry["size_in_bytes"]
         free -= sizes[k]
         admitted[k] = {"key": keys[k], "matched": matched.get(k, ""),
@@ -344,37 +368,82 @@ def admission(api, ref, keys, sizes, matched, observe=print):
     return admitted
 
 
-def prepare_save(api):
+def save_inputs():
     keys = {k: os.environ[k.upper() + "_KEY"] for k in KINDS
             if k != "standalone" or os.environ.get("STANDALONE_CACHE_ENABLED") == "true"}
     matched = {k: os.environ.get(k.upper() + "_MATCH", "") for k in keys}
-    pending = sorted((k for k in keys if matched[k] != keys[k]),
-                     key=lambda k: (bool(matched[k]), KINDS.index(k)))
+    return os.environ["GITHUB_REF"], keys, matched
+
+
+def saved_entry(entries, ref, base):
+    new = [e for e in entries if e["ref"] == ref and e["key"] == base["key"]
+           and e["id"] not in base["old_ids"]]
+    return new[0] if len(new) == 1 and new[0].get("version") else None
+
+
+def prepare_save(api, state_path):
+    """One upload per slot; a new visible ID must precede the next rotation."""
+    ref, keys, matched = save_inputs()
+    identity = {"ref": ref, "keys": keys, "matched": matched}
+    if state_path.exists():
+        state = json.loads(state_path.read_text())
+        if state["identity"] != identity:
+            raise ValueError("cache upload state changed")
+    else:
+        state = {"identity": identity, "attempted": [], "saved": {}, "pending": None}
+
+    def checkpoint():
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    # Fail closed if admission was interrupted, or the action warned/failed
+    # and no new cache became visible. Never risk a second family in that case.
+    if state["pending"] is not None:
+        kind, base = state["pending"]
+        if base is None or not (current := saved_entry(api.caches(repository_wide=True), ref, base)):
+            print("::warning::Cache upload not confirmed; subsequent uploads skipped")
+            return {}
+        print(f"Cache saved: {kind} id={current['id']}")
+        state["saved"][kind] = current["id"]
+        state["pending"] = None
+        checkpoint()
+    # A confirmed replacement now protects its new key, rather than pinning
+    # the old restored fallback until the end of all three uploads.
+    effective = {k: keys[k] if k in state["saved"] else matched[k] for k in keys}
+    pending = [k for k in keys if effective[k] != keys[k] and k not in state["attempted"]]
     if not pending:
         return {}
-    ref = os.environ["GITHUB_REF"]
-    started = time.monotonic()
-    limit = measurement_limit(api, ref, keys, matched)
-    print(f"Cache preflight: limit={limit} bytes; {time.monotonic() - started:.3f}s", flush=True)
-    sizes = {}
+    _, _, _, _, active, _ = cache_space(api, ref, keys, effective)
+    # Cold families first; on main rotate the least recently published family
+    # before newer ones, so fixed kind order cannot starve a growing archive.
+    newest = {k: max((e["created_at"] for e in active if e["ref"] == ref
+                      and family(e["key"]) == family(keys[k])), default="") for k in pending}
+    pending.sort(key=lambda k: (bool(effective[k]), newest[k] if ref == MAIN else "", KINDS.index(k)))
     for k in pending:
+        state["attempted"].append(k)
+        checkpoint()
+        started = time.monotonic()
+        limit = measurement_limit(api, ref, keys, effective, k)
+        print(f"Cache preflight: {k} limit={limit} bytes; {time.monotonic() - started:.3f}s", flush=True)
         started = time.monotonic()
         size = upload_bytes(os.environ[k.upper() + "_PATHS"], limit)
         elapsed = time.monotonic() - started
         if size is None:
             print(f"Cache measurement: {k} exceeds preflight capacity; skipped ({elapsed:.3f}s)", flush=True)
-        else:
-            sizes[k] = size
-            limit -= size  # Use the same priority and remaining capacity as admission.
-            print(f"Cache measurement: {k} reserved={size} bytes; remaining={limit}; {elapsed:.3f}s", flush=True)
-    if not sizes:
-        return {}
-    # Never authorize a save from the earlier snapshot. Re-read inventory and
-    # apply the existing admission and retirement rules to complete sizes.
-    started = time.monotonic()
-    result = admission(api, ref, keys, sizes, matched)
-    print(f"Cache final admission: {time.monotonic() - started:.3f}s", flush=True)
-    return result
+            continue
+        print(f"Cache measurement: {k} reserved={size} bytes; {elapsed:.3f}s", flush=True)
+        # Persist the in-flight marker before any DELETE. If interrupted, the
+        # next slot cannot assume the family still has its old fallback.
+        state["pending"] = [k, None]
+        checkpoint()
+        started = time.monotonic()
+        result = admission(api, ref, keys, {k: size}, effective, rotate=True,
+                           confirmed=state["saved"].values())
+        print(f"Cache final admission: {time.monotonic() - started:.3f}s", flush=True)
+        state["pending"] = [k, result[k]] if k in result else None
+        checkpoint()
+        if result:
+            return result
+    return {}
 
 
 def totals(entries):
@@ -398,12 +467,10 @@ def prune_candidates(entries, ref, save_bases, closed_refs, keep=2):
     for base in save_bases:
         key = base["key"]
         candidates = groups.get(family(key), ())
-        new = [e for e in candidates if e["key"] == key and e["id"] not in base["old_ids"]]
         # The save action can warn and still succeed. Require one newly visible
         # ID, and never use an archive of a different server-side version as proof.
-        if len(new) != 1 or not new[0].get("version"):
+        if not (current := saved_entry(candidates, ref, base)):
             continue
-        current = new[0]
         others = sorted((e for e in candidates if e["id"] != current["id"]
                          and e.get("version") == current["version"]),
                         key=lambda e: (e["created_at"], e["id"]), reverse=True)
@@ -414,13 +481,14 @@ def prune_candidates(entries, ref, save_bases, closed_refs, keep=2):
 
 
 def maintain(api, ref, protected, write, observe=lambda event: None, excluded=(), save_bases=()):
-    # Native jobs own only their OS/CPU families. Preserve Linux's existing
-    # closed-PR cleanup across both Linux CPUs.
+    # Every writer owns only its OS/CPU families, including closed PR cleanup.
     scope = {family(key) for key in protected} - {None}
+    if len({kind[:2] for kind in scope}) != 1:
+        write = False
 
     def scoped_caches():
         entries = [e for e in api.caches() if not (family(e["key"]) and family(e["key"])[2] in excluded)]
-        if scope and all(kind[0] != "linux" for kind in scope):
+        if scope:
             entries = [e for e in entries if family(e["key"]) in scope]
         return entries
 
@@ -545,7 +613,8 @@ def main():
     maintenance.add_argument("--write", action="store_true")
     maintenance.add_argument("--exclude", action="append", default=[])
     maintenance.add_argument("--os", choices=("linux", "macos", "windows"), default="linux")
-    sub.add_parser("prepare-save")
+    prepare = sub.add_parser("prepare-save")
+    prepare.add_argument("--state", type=Path, required=True)
     report = sub.add_parser("summary")
     report.add_argument("--metrics", type=Path, required=True)
     run = sub.add_parser("run")
@@ -568,10 +637,13 @@ def main():
             print(f"{key}={value}")
     elif args.command == "prepare-save":
         try:
-            admitted = prepare_save(GitHub(os.environ["GITHUB_REPOSITORY"]))
+            admitted = prepare_save(GitHub(os.environ["GITHUB_REPOSITORY"]), args.state)
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 for k, base in admitted.items():
                     print(f"{k}={json.dumps(base)}", file=output)
+                    print(f"kind={k}\nkey={base['key']}", file=output)
+                    paths = os.environ[k.upper() + "_PATHS"].rstrip("\r\n")
+                    print(f"paths<<XBN_CACHE_PATHS\n{paths}\nXBN_CACHE_PATHS", file=output)
         except (OSError, IncompleteRead, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             message = ": ".join([*getattr(error, "__notes__", ()), str(error)])
             print(f"::warning::Cache saves skipped: {message}", file=sys.stderr)
