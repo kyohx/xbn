@@ -11,18 +11,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
-run = runpy.run_path(str(ROOT / "tests/stdlib-smoke.py"))["run"]
+smoke = runpy.run_path(str(ROOT / "tests/stdlib-smoke.py"))
+run = smoke["run"]
 
 
-def check_examples(xbn: Path, work: Path, *, build_once=False):
+def check_examples(xbn: Path, work: Path, **options):
     def program(name):
-        source = EXAMPLES / f"{name}.xbn"
-        if not build_once:
-            return [xbn, "run", source, "--"]
-        # Windows MSVC's development compiler supports executable builds.
-        binary = work / (name + (".exe" if os.name == "nt" else ""))
-        run([xbn, "build", source, "-o", binary])
-        return [binary]
+        return smoke["prepare_program"](xbn, EXAMPLES / f"{name}.xbn", work, **options)
 
     def expect(command, *args, output, status=0, stdin=b""):
         return run([*command, *args], stdout=output.encode("utf-8"), status=status, stdin=stdin)
@@ -148,11 +143,11 @@ def check_examples(xbn: Path, work: Path, *, build_once=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xbn", type=Path)
-    parser.add_argument("--build-once", action="store_true")
+    smoke["add_program_options"](parser)
     args = parser.parse_args()
     xbn = args.xbn.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="xbn-example-") as temporary:
-        check_examples(xbn, Path(temporary).resolve(), build_once=args.build_once)
+        check_examples(xbn, Path(temporary).resolve(), **smoke["program_options"](args))
     print("Example smoke tests passed")
 
 

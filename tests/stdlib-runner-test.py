@@ -107,12 +107,18 @@ class SmokeRunnerTest(unittest.TestCase):
             baseline = matrix(False)
             self.assertEqual(matrix(True, external_runtime=True), baseline)
             candidate = matrix(True)
-            self.assertEqual(candidate[:3], baseline[:3])  # ContextManager via CLI.
-            self.assertEqual(candidate[3], (["xbn", "build", source, "-o", program], {}))
+            self.assertEqual(candidate[0], baseline[0])  # ContextManager via CLI.
+            custom = SMOKE.FIXTURES / "m8/context-exit.xbn"
+            context = work / ("context-exit.exe" if os.name == "nt" else "context-exit.bin")
+            self.assertEqual(candidate[1], (["xbn", "build", custom, "-o", context], {}))
+            for (old, old_checks), (new, new_checks) in zip(baseline[1:3], candidate[2:4]):
+                self.assertEqual(new, [context, *old[4:]])
+                self.assertEqual(new_checks, old_checks)
+            self.assertEqual(candidate[4], (["xbn", "build", source, "-o", program], {}))
             self.assertEqual(len(baseline[3:]), 18)
-            self.assertEqual(len(candidate[4:]), 18)
+            self.assertEqual(len(candidate[5:]), 18)
             propagated = []
-            for (old, old_checks), (new, new_checks) in zip(baseline[3:], candidate[4:]):
+            for (old, old_checks), (new, new_checks) in zip(baseline[3:], candidate[5:]):
                 self.assertEqual(old[:4], cli)
                 self.assertEqual(new_checks, old_checks)
                 if new[:4] == cli:
@@ -124,12 +130,39 @@ class SmokeRunnerTest(unittest.TestCase):
 
     def test_failed_exit_fixture_build_prevents_all_cases_from_running(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ), \
-             patch.object(SMOKE, "run", side_effect=[b"", b"", b"", AssertionError("build failed")]) as checked:
+             patch.object(SMOKE, "run", side_effect=[b"", b"", b"", b"", AssertionError("build failed")]) as checked:
             os.environ.pop("XBN_RUNTIME", None)
             with self.assertRaisesRegex(AssertionError, "build failed"):
                 SMOKE.system_exit("xbn", Path(directory), build_once=True)
-            self.assertEqual(checked.call_count, 4)
+            self.assertEqual(checked.call_count, 5)
             self.assertEqual(checked.call_args.args[0][1], "build")
+
+    def test_repeated_program_uses_one_private_build_or_run(self):
+        source = Path("source with 日本語.xbn")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            with patch.object(SMOKE, "run") as checked:
+                self.assertEqual(SMOKE.prepare_program("xbn", source, work),
+                                 ["xbn", "run", source, "--"])
+                checked.assert_not_called()
+                binary = work / (source.stem + (".exe" if os.name == "nt" else ".bin"))
+                self.assertEqual(SMOKE.prepare_program("xbn", source, work, build_once=True), [binary])
+                checked.assert_called_once_with(["xbn", "build", source, "-o", binary])
+            if os.name == "posix":
+                with patch.object(SMOKE, "run") as checked:
+                    runtime = work / "lib runtime.a"
+                    self.assertEqual(SMOKE.prepare_program(
+                        "xbn", source, work, native_runtime=runtime,
+                        native_libs="-Wl,--gc-sections -framework Security"), [binary])
+                    obj = binary.with_suffix(".o")
+                    self.assertEqual([call.args[0] for call in checked.call_args_list], [
+                        ["xbn", "build", "--emit=obj", source, "-o", obj],
+                        ["cc", obj, runtime, "-Wl,--gc-sections", "-framework", "Security", "-o", binary],
+                    ])
+                with patch.object(SMOKE, "run", side_effect=AssertionError("failed")) as checked:
+                    with self.assertRaisesRegex(AssertionError, "failed"):
+                        SMOKE.prepare_program("xbn", source, work, native_runtime=runtime)
+                    self.assertEqual(checked.call_count, 1)
 
     def test_timeout_stops_descendants(self):
         with tempfile.TemporaryDirectory(prefix="xbn runner ") as directory:

@@ -61,7 +61,7 @@ def main():
     if shutil.which("cargo") is None:
         thread_args.extend(["--standalone", "--shared-tcp"])
     else:
-        thread_args.append("--network")
+        thread_args.extend(["--network", "--build-once"])
     SMOKE.run(thread_args, stdout=None, timeout=600)
     # Run examples once with the development compiler, not again in the no-tools suite.
     if shutil.which("cargo") is not None:

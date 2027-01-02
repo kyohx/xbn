@@ -257,11 +257,12 @@ def sdk_cases(xbn, work, app):
     print("  native SDK and external XBN thread checks passed", flush=True)
 
 
-def stdin_cases(xbn, work, standalone):
+def stdin_cases(xbn, work, standalone, options):
     # The prompt is emitted only after reserving stdin. The external harness
     # opens the gate after reading that prompt, before providing any input.
     fixture = FIXTURES / "stdin.xbn"
-    command = program(xbn, fixture, work, standalone)
+    command = (program(xbn, fixture, work, standalone) if standalone else
+               smoke["prepare_program"](xbn, fixture, work, **options))
     for mode, owner, conflict, payload, expected in (
         ("worker", b"worker owner",
          b"main rejected", b"one\r\nsecond\n\xff\nlast",
@@ -274,7 +275,9 @@ def stdin_cases(xbn, work, standalone):
          b"worker rejected", b"final line\n", [b"first final line"]),
     ):
         gate = work / f"stdin-{mode}.gate"
-        process = spawn([*command, mode, str(gate)], cwd=work,
+        # Preserve a worker-owned interactive read through the run CLI.
+        owner_command = (program(xbn, fixture, work) if mode == "worker" and not standalone else command)
+        process = spawn([*owner_command, mode, str(gate)], cwd=work,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE)
         lines = queue.Queue()
@@ -419,10 +422,12 @@ def main():
     parser.add_argument("--standalone", action="store_true", help="small distribution-only subset")
     parser.add_argument("--shared-tcp", action="store_true", help="shared TCP fixture only, in addition to selected suite")
     parser.add_argument("--network", action="store_true", help="loopback HTTP and TCP/UDP checks")
+    smoke["add_program_options"](parser)
     parser.add_argument("--legacy-xbn", type=lambda p: Path(p).resolve(),
                         help="create TCP API archive with the older compiler")
     parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
     args = parser.parse_args()
+    options = smoke["program_options"](args)
     with tempfile.TemporaryDirectory(prefix="xbn-thread265-") as temporary:
         work = Path(temporary)
         if args.sdk_app:
@@ -431,7 +436,7 @@ def main():
         case(args.xbn, work, "basic", b"basic ok\n", standalone=args.standalone)
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
         library_spawn_boundary(args.xbn, work, args.standalone)
-        stdin_cases(args.xbn, work, args.standalone)
+        stdin_cases(args.xbn, work, args.standalone, options)
         tcp_public_api(args.xbn, work, args.standalone, args.network or args.shared_tcp,
                        args.legacy_xbn)
         if not args.standalone:
@@ -447,16 +452,20 @@ def main():
             existing_api_cases(args.xbn, work)
             checks(args.xbn, work)
         if not args.standalone:
-            exe = program(args.xbn, FIXTURES / "exception-values.xbn", work)
+            exe = smoke["prepare_program"](args.xbn, FIXTURES / "exception-values.xbn", work, **options)
             execute([*exe, "caught"], cwd=work, out=b"exception values ok\n")
             execute([*exe, "unhandled"], cwd=work, status=1, err=None,
                     stderr_contains=("ValueError: copied exception marker", "exception-values.xbn:7:", "exception-values.xbn:36:"))
-        shutdown = program(args.xbn, FIXTURES / "shutdown.xbn", work, args.standalone)
+        shutdown_source = FIXTURES / "shutdown.xbn"
+        shutdown = (program(args.xbn, shutdown_source, work, args.standalone) if args.standalone else
+                    smoke["prepare_program"](args.xbn, shutdown_source, work, **options))
         normal = b"main finally\nworker eof\nworker finally\n"
         failure = b"main finally\nworker finally\n"
         execute([*shutdown, "normal"], cwd=work, out=normal)
         execute([*shutdown, "exit"], cwd=work, out=normal, status=23)
-        execute([*shutdown, "now"], cwd=work, status=24)
+        # Keep CLI forwarding of an immediate worker shutdown's exit status.
+        immediate = shutdown if args.standalone else program(args.xbn, shutdown_source, work)
+        execute([*immediate, "now"], cwd=work, status=24)
         if not args.standalone:
             execute([*shutdown, "fail"], cwd=work, out=failure, status=1, err=None,
                     stderr_contains=("KeyError: unreceived worker failure", "shutdown.xbn:22:"))
@@ -471,8 +480,13 @@ def main():
         if args.network:
             with server() as base:
                 case(args.xbn, work, "network", b"network ok\n", base, standalone=args.standalone)
-            out, _ = execute([sys.executable, ROOT / "tests/tcp-chat.py", args.xbn],
-                             cwd=work, out=None, timeout=180)
+            chat_args = [sys.executable, ROOT / "tests/tcp-chat.py", args.xbn]
+            if options.get("native_runtime") is not None:
+                chat_args.extend(["--native-runtime", options["native_runtime"],
+                                  "--native-libs=" + options["native_libs"]])
+            elif options.get("build_once"):
+                chat_args.append("--build-once")
+            out, _ = execute(chat_args, cwd=work, out=None, timeout=180)
             print(out.decode("utf-8"), end="", flush=True)
     print("Thread integration tests passed", flush=True)
 
