@@ -47,8 +47,14 @@ struct Lease<'a> {
 // observe close even if the provider never signals readiness after shutdown.
 const CLOSE_CHECK_MS: i32 = 100;
 
+#[derive(Clone, Copy)]
+enum Readiness {
+    Retry,
+    Hangup,
+}
+
 #[cfg(unix)]
-fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
+fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<Readiness, i32> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let events = match direction {
         Direction::Read => PollFlags::IN,
@@ -60,18 +66,25 @@ fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
         tv_nsec: (CLOSE_CHECK_MS * 1_000_000) as _,
     };
     match poll(&mut fds, Some(&timeout)) {
-        Ok(_) if !fds[0].revents().contains(PollFlags::NVAL) => Ok(()),
-        Err(rustix::io::Errno::INTR) => Ok(()),
+        Ok(_)
+            if fds[0]
+                .revents()
+                .intersects(PollFlags::ERR | PollFlags::NVAL) =>
+        {
+            Err(NETWORK_ERROR)
+        }
+        Ok(_) if fds[0].revents().contains(PollFlags::HUP) => Ok(Readiness::Hangup),
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(Readiness::Retry),
         _ => Err(NETWORK_ERROR),
     }
 }
 
 #[cfg(windows)]
-fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
+fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<Readiness, i32> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
-        POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAEINTR, WSAGetLastError, WSAPOLLFD,
-        WSAPoll,
+        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAEINTR,
+        WSAGetLastError, WSAPOLLFD, WSAPoll,
     };
     let mut fd = WSAPOLLFD {
         fd: socket.as_raw_socket() as _,
@@ -87,28 +100,33 @@ fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
     if status == SOCKET_ERROR {
         // SAFETY: retrieve the error immediately on the calling thread.
         if unsafe { WSAGetLastError() } == WSAEINTR {
-            return Ok(());
+            return Ok(Readiness::Retry);
         }
         return Err(NETWORK_ERROR);
     }
-    if fd.revents & POLLNVAL != 0 {
+    if fd.revents & (POLLERR | POLLNVAL) != 0 {
         return Err(NETWORK_ERROR);
     }
-    Ok(())
+    if fd.revents & POLLHUP != 0 {
+        Ok(Readiness::Hangup)
+    } else {
+        Ok(Readiness::Retry)
+    }
 }
 
 impl Lease<'_> {
-    fn wait_ready(&self) -> Result<(), i32> {
-        if self.connection.closed()
-            || wait_ready(&self.socket, self.direction).is_err()
-            || self.connection.closed()
-        {
-            self.connection.close();
+    fn wait_ready(&self) -> Result<Readiness, i32> {
+        let readiness = if self.connection.closed() {
             Err(NETWORK_ERROR)
         } else {
-            // Readiness (including a hang-up/error) is only a hint. The
-            // nonblocking operation itself decides whether bytes or EOF arrived.
-            Ok(())
+            wait_ready(&self.socket, self.direction)
+        };
+        match readiness {
+            Ok(readiness) if !self.connection.closed() => Ok(readiness),
+            _ => {
+                self.connection.close();
+                Err(NETWORK_ERROR)
+            }
         }
     }
 }
@@ -188,10 +206,18 @@ impl SharedTcp {
             return Ok(bytes(data)); // A zero-size request is not EOF.
         }
         let mut socket = &*lease.socket;
+        let mut hung_up = false;
         let size = loop {
             match socket.read(&mut data) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    lease.wait_ready()?;
+                    // A hang-up still permits buffered reads and EOF. If the
+                    // provider reports WouldBlock instead, treat it as a
+                    // transport error rather than spinning on persistent HUP.
+                    if hung_up {
+                        self.0.close();
+                        return Err(NETWORK_ERROR);
+                    }
+                    hung_up = matches!(lease.wait_ready()?, Readiness::Hangup);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                     if self.0.closed() {
@@ -230,7 +256,10 @@ impl SharedTcp {
                 }
                 Ok(size) => remaining = &remaining[size..],
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    lease.wait_ready()?;
+                    if matches!(lease.wait_ready()?, Readiness::Hangup) {
+                        self.0.close();
+                        return Err(NETWORK_ERROR);
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => {
@@ -582,13 +611,15 @@ mod tests {
 
     #[test]
     fn shared_tcp_eof_closes_connection_and_weak_keeps_no_socket() {
-        let (socket, peer) = pair();
+        let (socket, mut peer) = pair();
         let weak = socket.downgrade();
         let alias = socket.clone();
         drop(socket);
         assert!(!alias.0.closed());
         assert_eq!(read_bytes(&alias, 0), Ok(vec![]));
+        peer.write_all(b"Z").unwrap();
         peer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(read_bytes(&alias, 1), Ok(b"Z".to_vec()));
         assert_eq!(read_bytes(&alias, 1), Ok(vec![]));
         assert!(alias.0.closed());
         assert!(matches!(alias.read(1), Err(NETWORK_ERROR)));
