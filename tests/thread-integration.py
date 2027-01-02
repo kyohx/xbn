@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
+import queue
 import re
 from pathlib import Path
 import runpy
@@ -68,17 +69,14 @@ def checks(xbn, work):
         "global-write": ('let g = 1\nfunc worker()\n    g = 2\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "global-element": ('let g = [1]\nfunc worker()\n    g[0] = 2\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "indirect-call": ('func target()\nendfunc\nfunc worker()\n    let f = target\n    f()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "direct-input": ('func worker()\n    input()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "read-line": ('func worker()\n    read_line()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "indirect-input": ('func helper()\n    input()\nendfunc\nfunc worker()\n    helper()\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "generic-global": ('let g = 1\nfunc helper[T](x: T) -> T\n    print(g)\n    return x\nendfunc\nfunc worker()\n    helper[int](3)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "worker-exit": ('import system\nfunc worker()\n    system.exit(0, now=true)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "worker-exit-normal": ('import system\nfunc worker()\n    system.exit(0)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "nested-spawn": ('func child()\nendfunc\nfunc worker()\n    thread.spawn(child)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "callback": ('import test\nfunc callback()\n    input()\n    throw ValueError("x")\nendfunc\nfunc worker()\n    test.assert_throws[ValueError](callback)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "callback": ('import system\nimport test\nfunc callback()\n    system.exit(0)\n    throw ValueError("x")\nendfunc\nfunc worker()\n    test.assert_throws[ValueError](callback)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "unknown-callback": ('import test\nfunc callback()\n    throw ValueError("x")\nendfunc\nfunc worker()\n    let f = callback\n    test.assert_throws[ValueError](f)\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "with-enter": ('struct Guard implements ContextManager[int]\n    func enter() -> int\n        input()\n        return 1\n    endfunc\n    func exit()\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
-        "with-exit": ('struct Guard implements ContextManager[int]\n    func enter() -> int\n        return 1\n    endfunc\n    func exit()\n        input()\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "with-enter": ('import system\nstruct Guard implements ContextManager[int]\n    func enter() -> int\n        system.exit(0)\n        return 1\n    endfunc\n    func exit()\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
+        "with-exit": ('import system\nstruct Guard implements ContextManager[int]\n    func enter() -> int\n        return 1\n    endfunc\n    func exit()\n        system.exit(0)\n    endfunc\nendstruct\nfunc worker()\n    with n = Guard()\n        print(n)\n    endwith\nendfunc', "worker()", "thread.spawn(worker)", "ワーカー"),
         "file-input": ('import files\nfunc worker(f: files.File)\n    files.close(f)\nendfunc', 'worker(files.open("x", "rb"))', 'thread.spawn(worker, files.open("x", "rb"))', ""),
         "file-return": ('import files\nfunc worker() -> files.File\n    return files.open("x", "rb")\nendfunc', "worker()", "thread.spawn(worker)", ""),
         "file-private": ('import files\nstruct Hidden\n    private file: files.File\n    init()\n        self.file = files.open("x", "rb")\n    endinit\nendstruct\nfunc worker(hidden: Hidden)\nendfunc', "worker(Hidden())", "thread.spawn(worker, Hidden())", ""),
@@ -253,6 +251,62 @@ def sdk_cases(xbn, work, app):
     print("  native SDK and external XBN thread checks passed", flush=True)
 
 
+def stdin_cases(xbn, work, standalone):
+    # The prompt is emitted only after reserving stdin. The external harness
+    # opens the gate after reading that prompt, before providing any input.
+    fixture = FIXTURES / "stdin.xbn"
+    command = program(xbn, fixture, work, standalone)
+    for mode, owner, conflict, payload, expected in (
+        ("worker", b"worker owner",
+         b"main rejected", b"one\r\nsecond\n\xff\nlast",
+         [b"first one", b"second second", b"invalid UTF-8", b"after invalid last",
+          b"EOFError", b"after EOF true"]),
+        ("main", b"main owner",
+         b"worker rejected", b"main line\nworker line\n",
+         [b"main main line", b"worker worker line"]),
+        ("workers", b"worker owner",
+         b"worker rejected", b"final line\n", [b"first final line"]),
+    ):
+        gate = work / f"stdin-{mode}.gate"
+        process = spawn([*command, mode, str(gate)], cwd=work,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE)
+        lines = queue.Queue()
+
+        def pump():
+            for line in iter(process.stdout.readline, b""):
+                lines.put(line.rstrip(b"\r\n"))
+            lines.put(None)
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        try:
+            assert lines.get(timeout=20) == owner
+            gate.touch()
+            assert lines.get(timeout=20) == conflict
+            process.stdin.write(payload)
+            process.stdin.close()
+            process.wait(timeout=20)
+            reader.join(timeout=5)
+            assert not reader.is_alive()
+            actual = []
+            while True:
+                line = lines.get(timeout=5)
+                if line is None:
+                    break
+                actual.append(line)
+            assert process.returncode == 0, process.stderr.read()
+            assert process.stderr.read() == b""
+            assert actual == expected, (mode, actual, expected)
+        except BaseException as error:
+            if process.poll() is None:
+                stop_tree(process, primary_error=error)
+            raise
+        finally:
+            gate.unlink(missing_ok=True)
+    print("  stdin contention, sequential reads, UTF-8 and EOF passed", flush=True)
+
+
 def library_spawn_boundary(xbn, work, standalone):
     """Local source modules may spawn; separately compiled libraries may not."""
     project = work / "library-spawn"
@@ -304,6 +358,7 @@ def main():
         case(args.xbn, work, "basic", b"basic ok\n", standalone=args.standalone)
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
         library_spawn_boundary(args.xbn, work, args.standalone)
+        stdin_cases(args.xbn, work, args.standalone)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
                                 ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),

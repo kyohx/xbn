@@ -276,16 +276,16 @@ JSONの生成・変更は自スレッドのヒープに作用する。
 
 ## 組み込み関数
 
-配列、辞書、集合、文字列は自スレッドのヒープ内で操作する。`print` は1回の出力をひとまとまりにするが、スレッド間の出力順は保証しない。標準入力はmainのみ。`is_closed` の条件は「契約と標準メソッド」を参照。ジェネリック型族・可変長引数はまとめて示す。
+配列、辞書、集合、文字列は自スレッドのヒープ内で操作する。`print` は1回の出力をひとまとまりにするが、スレッド間の出力順は保証しない。標準入力は main とワーカーで利用できる。同時読み取りは1本だけに制限し、競合した呼び出しは `ResourceLimitError` で拒否する。`is_closed` の条件は「契約と標準メソッド」を参照。ジェネリック型族・可変長引数はまとめて示す。
 
 <!-- builtins-begin -->
 
 | API | 書式 | 判定 |
 | --- | --- | --- |
 | `print` | `(scalar/Optional/null ... 0+) -> void` | 利用可 |
-| `input` | `() -> str` | mainのみ |
-| `input` | `(prompt: str) -> str` | mainのみ |
-| `read_line` | `() -> str?` | mainのみ |
+| `input` | `() -> str` | 条件付き |
+| `input` | `(prompt: str) -> str` | 条件付き |
+| `read_line` | `() -> str?` | 条件付き |
 | `int` | `(value: int) -> int` | 利用可 |
 | `int` | `(value: byte) -> int` | 利用可 |
 | `int` | `(value: float) -> int` | 利用可 |

@@ -65,6 +65,10 @@ fn all_unqualified_builtin_names_match_the_thread_reference() {
     ));
     // print is a statement, not an ordinary function call.
     expected.insert("print".into());
+    assert!(threads::worker_operation(Operation::Input));
+    assert!(threads::worker_operation(Operation::ReadLine));
+    assert!(!threads::worker_operation(Operation::SystemExit));
+    assert!(!threads::worker_operation(Operation::ThreadSpawn));
     let rows = reference_rows("builtins");
     let actual: BTreeSet<_> = rows.iter().map(|row| row[0].to_owned()).collect();
     assert_eq!(expected, actual);
@@ -72,8 +76,7 @@ fn all_unqualified_builtin_names_match_the_thread_reference() {
         assert_eq!(
             row[2],
             match row[0] {
-                "input" | "read_line" => "mainのみ",
-                "is_closed" => "条件付き",
+                "input" | "read_line" | "is_closed" => "条件付き",
                 _ => "利用可",
             },
             "{} {}",
