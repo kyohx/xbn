@@ -374,8 +374,6 @@ mod tests {
         // ABI declaration makes the SDK restriction explicit.
         bad["native_value_abi"] = "read_only_v1".into();
         assert!(xb_library_api::decode("demo", &serde_json::to_vec(&bad).unwrap()).is_err());
-        bad["functions"][0]["params"][0]["type"] = "net.SharedTcpStream".into();
-        assert!(xb_library_api::decode("demo", &serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

@@ -295,26 +295,13 @@ impl WeakTcpConnection {
     }
 }
 
-// Keep older object files linkable. Legacy operation IDs share the unified
-// resource, including TcpShare (now merely adds an owner of the connection).
+// The released net operation entry also delegates here for existing archives.
 pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
-    use Operation::*;
     let target = args.get(0);
     let socket = target.thread_ref::<TcpConnection>().ok_or(VALUE_ERROR)?;
     match op {
-        TcpShare => {
-            if socket.closed() {
-                return Err(NETWORK_ERROR);
-            }
-            Ok(object(Object::thread_resource(socket.clone())))
-        }
-        TcpRead | TcpSharedRead => socket.read(args.word(1)),
-        TcpWrite | TcpSharedWrite => socket.write(&args.bytes(1)),
-        TcpClose | TcpSharedClose => {
-            socket.close();
-            Ok(0)
-        }
-        IsClosed | TcpSharedIsClosed => Ok(Word::from(socket.closed())),
+        Operation::TcpRead => socket.read(args.word(1)),
+        Operation::TcpWrite => socket.write(&args.bytes(1)),
         _ => Err(VALUE_ERROR),
     }
 }

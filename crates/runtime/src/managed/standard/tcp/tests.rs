@@ -572,18 +572,17 @@ fn tcp_failed_graph_or_closed_alias_preserves_other_owners() {
 }
 
 #[test]
-fn legacy_tcp_operations_share_the_unified_connection() {
+fn released_net_operations_use_the_unified_connection() {
     let (socket, mut peer) = pair();
     let handle = Handle::new(Object::thread_resource(socket.clone()));
     let word = handle.borrowed_word();
-    let alias = dispatch(Operation::TcpShare, Arguments(&[word])).unwrap();
-    let alias = unsafe { Handle::from_owned_word(alias) }.unwrap();
-    let alias_word = alias.borrowed_word();
     let payload = Handle::new(Object::Bytes(b"A".to_vec()));
+    // New generated programs use xb_tcp_op. Older released archives use
+    // xb_net_op with the same operation numbers and resource representation.
     assert_eq!(
         dispatch(
-            Operation::TcpSharedWrite,
-            Arguments(&[alias_word, payload.borrowed_word()]),
+            Operation::TcpWrite,
+            Arguments(&[word, payload.borrowed_word()])
         ),
         Ok(0)
     );
@@ -595,23 +594,25 @@ fn legacy_tcp_operations_share_the_unified_connection() {
     let read = unsafe { Handle::from_owned_word(read) }.unwrap();
     assert!(matches!(&*read.borrow(), Object::Bytes(data) if data == b"B"));
     assert_eq!(
-        dispatch(Operation::TcpSharedIsClosed, Arguments(&[alias_word])),
+        net::dispatch(
+            Operation::TcpWrite,
+            Arguments(&[word, payload.borrowed_word()])
+        ),
         Ok(0)
     );
+    peer.read_exact(&mut received).unwrap();
+    assert_eq!(received, *b"A");
     assert_eq!(
         net::dispatch(Operation::TcpClose, Arguments(&[word])),
         Ok(0)
     );
+    assert!(socket.closed());
+    assert_eq!(peer.read(&mut received).unwrap(), 0);
     assert_eq!(
-        dispatch(Operation::TcpSharedIsClosed, Arguments(&[alias_word])),
-        Ok(1)
-    );
-    assert_eq!(
-        dispatch(Operation::TcpSharedClose, Arguments(&[alias_word])),
-        Ok(0)
-    );
-    assert_eq!(
-        dispatch(Operation::TcpShare, Arguments(&[word])),
+        dispatch(
+            Operation::TcpWrite,
+            Arguments(&[word, payload.borrowed_word()])
+        ),
         Err(NETWORK_ERROR)
     );
 }

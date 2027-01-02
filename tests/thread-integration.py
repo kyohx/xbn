@@ -374,19 +374,6 @@ pub func close(socket: net.TcpStream)
     socket.close()
 endfunc
 """, encoding="utf-8")
-    if legacy:
-        with source.open("a", encoding="utf-8") as file:
-            file.write("""pub func legacy_exchange(socket: net.TcpStream) -> str
-    let share = net.tcp_share(socket)
-    net.tcp_write(share, b"X")
-    let answer = decode(net.tcp_read(share, 1))
-    if share.is_closed() then
-        return "unexpected"
-    endif
-    share.close()
-    return answer
-endfunc
-""")
     execute([legacy or xbn, "build", "--emit=lib", source, "-o", package], cwd=project)
     source.unlink()
     (project / "xbn.toml").write_text('[dependencies]\nsockets = "sockets.xbn.lib"\n',
@@ -420,24 +407,6 @@ func main()
     print("tcp public ok")
 endfunc
 """, encoding="utf-8")
-    if legacy:
-        text = app.read_text(encoding="utf-8").replace(
-            "func main()\n", """func echo(socket: net.TcpStream) -> str
-    let seen = decode(net.tcp_read(socket, 1))
-    net.tcp_write(socket, b"Y")
-    return seen
-endfunc
-func main()
-""").replace("    listener.close()\n", """    let socket2 = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
-    let peer2 = net.tcp_accept(listener)
-    let echo_worker = thread.spawn(echo, peer2)
-    test.assert_equal(sockets.legacy_exchange(socket2), "Y")
-    test.assert_equal(echo_worker.join(timeout=5.0), "X")
-    test.assert(socket2.is_closed())
-    peer2.close()
-    listener.close()
-""")
-        app.write_text(text, encoding="utf-8")
     execute([xbn, "check", app], cwd=project)
     if network:
         execute(program(xbn, app, project, standalone), cwd=project, out=b"tcp public ok\n")

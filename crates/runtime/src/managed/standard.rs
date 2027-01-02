@@ -69,7 +69,7 @@ export!(xb_env_op, system::environment);
 export!(xb_system_op, system::dispatch);
 export!(xb_system_sleep, system::sleep);
 export!(xb_net_op, net::dispatch);
-export!(xb_shared_tcp_op, tcp::dispatch);
+export!(xb_tcp_op, tcp::dispatch);
 export!(xb_tcp_accept_timeout, timed_accept::dispatch);
 export!(xb_console_op, console);
 export!(xb_numeric_op, number::dispatch);

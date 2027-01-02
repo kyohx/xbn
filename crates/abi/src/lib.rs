@@ -251,12 +251,6 @@ operations! {
     ThreadClose,
     ThreadCount,
     ThreadState,
-    // Reserved compatibility operations from the pre-unification TCP ABI.
-    TcpShare,
-    TcpSharedRead,
-    TcpSharedWrite,
-    TcpSharedClose,
-    TcpSharedIsClosed,
     TcpAcceptTimeout,
 }
 
@@ -371,8 +365,7 @@ impl Operation {
         match self {
             ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
             | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
-            TcpRead | TcpWrite | TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
-            | TcpSharedIsClosed => "xb_shared_tcp_op",
+            TcpRead | TcpWrite => "xb_tcp_op",
             TcpAcceptTimeout => "xb_tcp_accept_timeout",
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
@@ -432,23 +425,18 @@ mod tcp_abi_tests {
     };
 
     #[test]
-    fn tcp_public_api_reuses_old_operation_ids_and_reserves_legacy_ids() {
+    fn tcp_public_api_preserves_released_operation_ids() {
         use Operation::*;
         for (id, op, symbol) in [
             (69, TcpConnect, "xb_net_op"),
-            (70, TcpRead, "xb_shared_tcp_op"),
-            (71, TcpWrite, "xb_shared_tcp_op"),
+            (70, TcpRead, "xb_tcp_op"),
+            (71, TcpWrite, "xb_tcp_op"),
             (72, TcpClose, "xb_net_op"),
             (73, TcpListen, "xb_net_op"),
             (74, TcpAccept, "xb_net_op"),
             (75, TcpLocalPort, "xb_net_op"),
             (153, IsClosed, "xb_collection_op"),
-            (229, TcpShare, "xb_shared_tcp_op"),
-            (230, TcpSharedRead, "xb_shared_tcp_op"),
-            (231, TcpSharedWrite, "xb_shared_tcp_op"),
-            (232, TcpSharedClose, "xb_shared_tcp_op"),
-            (233, TcpSharedIsClosed, "xb_shared_tcp_op"),
-            (234, TcpAcceptTimeout, "xb_tcp_accept_timeout"),
+            (229, TcpAcceptTimeout, "xb_tcp_accept_timeout"),
         ] {
             assert_eq!(Operation::from_word(id), Some(op));
             assert_eq!(op as i64, id);
@@ -462,5 +450,6 @@ mod tcp_abi_tests {
         assert!(Module::Net.functions("tcp_share").next().is_none());
         assert_eq!(Module::Net.functions("tcp_read").count(), 1);
         assert_eq!(Module::Net.functions("tcp_write").count(), 1);
+        assert_eq!(Operation::from_word(230), None);
     }
 }
