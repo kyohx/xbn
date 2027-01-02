@@ -74,7 +74,7 @@ impl<S> State<S> {
 // direction alone must not retain the OS descriptor after close.
 pub(super) struct Permit<'a, S: Duplex> {
     pub(super) connection: &'a Connection<S>,
-    direction: Direction,
+    pub(super) direction: Direction,
 }
 
 pub(super) struct Lease<'a, S: Duplex> {

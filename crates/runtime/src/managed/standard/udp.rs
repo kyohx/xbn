@@ -1,49 +1,57 @@
 //! Each successful syscall exchanges exactly one datagram. Ordinary network
 //! errors, including ICMP feedback, do not invalidate an unconnected socket.
 use super::shared_socket::{Permit, Socket};
-use super::socket_readiness::{Direction, Wait};
+use super::socket_readiness::{self, Direction, Wait};
 use super::*;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
 pub(in crate::managed) type UdpEndpoint = Socket<UdpSocket>;
 
+fn terminal_hint(wait: Wait) -> bool {
+    matches!(wait, Wait::Events(events) if events.error() || events.hangup())
+}
+
 impl Permit<'_, UdpSocket> {
-    fn datagram<T>(
-        &self,
-        mut operation: impl FnMut(&UdpSocket) -> io::Result<T>,
-    ) -> Result<T, i32> {
-        self.retry_datagram(&mut operation, || {
-            Ok(matches!(
-                self.poll_published()?, Wait::Events(events) if events.error() || events.hangup()
-            ))
-        })
+    fn datagram<T>(&self, operation: impl FnMut(&UdpSocket) -> io::Result<T>) -> Result<T, i32> {
+        self.retry_datagram(
+            operation,
+            || self.poll_published().map(terminal_hint),
+            |socket| {
+                socket_readiness::wait(socket, self.direction, std::time::Duration::ZERO)
+                    .map(terminal_hint)
+            },
+        )
     }
 
-    // OS readiness is a hint. Even when ERR/HUP coexists with data, the
-    // syscall gets the final say. Never spin on a persistent terminal hint.
     fn retry_datagram<T>(
         &self,
         mut operation: impl FnMut(&UdpSocket) -> io::Result<T>,
         mut wait: impl FnMut() -> Result<bool, i32>,
+        mut probe_terminal: impl FnMut(&UdpSocket) -> Result<bool, i32>,
     ) -> Result<T, i32> {
         let mut terminal = false;
         loop {
-            match self.connection.with_open(|s| {
-                let result = operation(s);
+            let result = self.connection.with_open(|socket| {
+                let result = operation(socket);
                 if terminal
                     && result
                         .as_ref()
                         .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
                 {
-                    let _ = s.take_error();
+                    // Readiness is only a hint. The other direction may already
+                    // have consumed the pending error. Query SO_ERROR and, only
+                    // if empty, recheck ERR/HUP with a zero timeout; never wait
+                    // under the state lock or spin on a persistent condition.
+                    if !matches!(socket.take_error(), Ok(None)) || probe_terminal(socket)? {
+                        return Err(NETWORK_ERROR);
+                    }
                 }
-                result
-            })? {
+                Ok(result)
+            })??;
+            match result {
                 Ok(value) => return Ok(value),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if !terminal && error.kind() == io::ErrorKind::WouldBlock => {
-                    terminal = wait()?;
-                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => terminal = wait()?,
                 _ => return Err(NETWORK_ERROR),
             }
         }
@@ -252,6 +260,7 @@ mod tests {
         ] {
             let mut attempts = 0;
             let mut waits = 0;
+            let mut probes = 0;
             let result = permit.retry_datagram(
                 |_| {
                     attempts += 1;
@@ -265,11 +274,51 @@ mod tests {
                     waits += 1;
                     Ok(true)
                 },
+                |_| {
+                    probes += 1;
+                    Ok(true) // persistent ERR/HUP
+                },
+            );
+            assert_eq!(
+                probes,
+                usize::from(outcome == Err(io::ErrorKind::WouldBlock))
             );
             assert_eq!(result, outcome.map_err(|_| NETWORK_ERROR));
             assert_eq!((attempts, waits), (2, 1));
             assert!(!endpoint.closed());
         }
+    }
+
+    #[test]
+    fn consumed_udp_error_resumes_waiting_and_receives_the_next_datagram() {
+        let endpoint = bound();
+        let dst = ("127.0.0.1", endpoint.local_port().unwrap());
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let permit = endpoint.0.reserve(Direction::Read).unwrap();
+        let mut data = [0u8; 16];
+        let (mut waits, mut probes) = (0, 0);
+        let result = permit.retry_datagram(
+            |socket| socket.recv_from(&mut data),
+            || {
+                waits += 1;
+                match waits {
+                    1 => Ok(true), // Earlier hint, no longer present on the socket.
+                    2 => {
+                        peer.send_to(b"next", dst).unwrap();
+                        permit.poll_published().map(terminal_hint)
+                    }
+                    _ => panic!("unexpected wait"),
+                }
+            },
+            |socket| {
+                probes += 1;
+                socket_readiness::wait(socket, Direction::Read, Duration::ZERO).map(terminal_hint)
+            },
+        );
+        assert_eq!(result, Ok((4, peer.local_addr().unwrap())));
+        assert_eq!(&data[..4], b"next");
+        assert_eq!((waits, probes), (2, 1));
+        assert!(!endpoint.closed());
     }
 
     #[test]
