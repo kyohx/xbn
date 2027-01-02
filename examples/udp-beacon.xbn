@@ -1,0 +1,27 @@
+import net
+import thread
+
+' 観測局は問い合わせを1件受け、送信元へ気温を返信する。
+func station(socket: net.UdpSocket)
+    let request = net.udp_recv(socket)
+    if decode(request.data) == "temperature" then
+        net.udp_send(socket, request.sender_host, request.sender_port, b"21.5")
+    endif
+endfunc
+
+func receive_reading(socket: net.UdpSocket) -> str
+    return decode(net.udp_recv(socket).data)
+endfunc
+
+func main()
+    with server = net.udp_bind("127.0.0.1", 0)
+        let simulated_station = thread.spawn(station, server)
+        with client = net.udp_bind("127.0.0.1", 0)
+            ' main が問い合わせを送り、ワーカーが同じポートで返信を受け取る。
+            let reading = thread.spawn(receive_reading, client)
+            net.udp_send(client, "127.0.0.1", net.udp_local_port(server), b"temperature")
+            print(f"観測値: {reading.join(timeout=5.0)} °C")
+        endwith
+        simulated_station.join(timeout=5.0)
+    endwith
+endfunc

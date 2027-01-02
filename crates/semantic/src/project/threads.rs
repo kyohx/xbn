@@ -54,7 +54,7 @@ impl World<'_> {
                 Type::Thread(K::Sender | K::Receiver, t) if endpoints => {
                     check(world, t, false, visited, budget)
                 }
-                Type::Standard(P::TcpStream) => endpoints,
+                Type::Standard(P::TcpStream | P::UdpSocket) => endpoints,
                 Type::Standard(p) => matches!(
                     p,
                     P::ProcessResult

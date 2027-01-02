@@ -87,7 +87,9 @@ def checks(xbn, work):
         "stream-input": ('import files\nfunc worker(s: stream[str])\nendfunc', 'worker(files.lines("x"))', 'thread.spawn(worker, files.lines("x"))', ""),
         "stream-return": ('import files\nfunc worker() -> stream[str]\n    return files.lines("x")\nendfunc', "worker()", "thread.spawn(worker)", ""),
         "listener-input": ('import net\nfunc worker(s: net.TcpListener)\nendfunc', 'worker(net.tcp_listen("127.0.0.1", 0))', 'thread.spawn(worker, net.tcp_listen("127.0.0.1", 0))', ""),
-        "udp-input": ('import net\nfunc worker(s: net.UdpSocket)\nendfunc', 'worker(net.udp_bind("127.0.0.1", 0))', 'thread.spawn(worker, net.udp_bind("127.0.0.1", 0))', ""),
+        "udp-return": ('import net\nfunc worker() -> net.UdpSocket\n    return net.udp_bind("127.0.0.1", 0)\nendfunc', 'worker()', 'thread.spawn(worker)', ""),
+        "udp-message": ("import net", "", "thread.channel[net.UdpSocket](1)", ""),
+        "udp-nested-message": ("import net\nstruct Box\n    sockets: net.UdpSocket?[]\nendstruct", "", "thread.channel[Box](1)", ""),
         "tcp-return": ('import net\nfunc worker() -> net.TcpStream\n    return net.tcp_connect("127.0.0.1", 1234)\nendfunc', "worker()", "thread.spawn(worker)", ""),
         "tcp-message": ("import net", "", "thread.channel[net.TcpStream](1)", ""),
         "tcp-nested-message": ("import net\nstruct Box\n    sockets: net.TcpStream?[]\nendstruct", "", "thread.channel[Box](1)", ""),
@@ -352,8 +354,8 @@ def library_spawn_boundary(xbn, work, standalone):
     print("  external library spawn boundary passed", flush=True)
 
 
-def tcp_public_api(xbn, work, standalone, network, legacy=None):
-    project = work / "tcp-public"
+def socket_public_api(xbn, work, standalone, network, legacy=None):
+    project = work / "socket-public"
     project.mkdir()
     source = project / "sockets.xbn"
     package = project / "sockets.xbn.lib"
@@ -376,6 +378,18 @@ endfunc
 pub func close(socket: net.TcpStream)
     socket.close()
 endfunc
+pub func bind_udp() -> net.UdpSocket
+    return net.udp_bind("127.0.0.1", 0)
+endfunc
+pub func send_udp(s: net.UdpSocket, port: int, data: bytes)
+    net.udp_send(s, "127.0.0.1", port, data)
+endfunc
+pub func recv_udp(s: net.UdpSocket) -> net.Datagram
+    return net.udp_recv(s)
+endfunc
+pub func close_udp(s: net.UdpSocket)
+    s.close()
+endfunc
 """, encoding="utf-8")
     execute([legacy or xbn, "build", "--emit=lib", source, "-o", package], cwd=project)
     source.unlink()
@@ -388,6 +402,58 @@ import thread
 import test
 func read_one(socket: net.TcpStream) -> str
     return decode(net.tcp_read(socket, 1))
+endfunc
+struct UdpAliases
+    first: net.UdpSocket
+    second: net.UdpSocket
+endstruct
+func receive(s: net.UdpSocket) -> net.Datagram
+    return net.udp_recv(s)
+endfunc
+func fail(s: net.UdpSocket)
+    throw ValueError("worker failure")
+endfunc
+func close_aliases(args: UdpAliases)
+    with s = args.first
+        test.assert(not s.is_closed())
+    endwith
+    test.assert(args.second.is_closed())
+endfunc
+func await_close(s: net.UdpSocket) -> bool
+    try
+        net.udp_recv(s)
+    catch err: NetworkError
+        return true
+    endtry
+    return false
+endfunc
+func test_shared_udp()
+    let s = sockets.bind_udp()
+    let other_ref = s
+    let port = net.udp_local_port(s)
+    let reader = thread.spawn(receive, s)
+    sockets.send_udp(other_ref, port, b"")
+    let packet = reader.join(timeout=5.0)
+    test.assert_equal(len(packet.data), 0)
+    test.assert_equal(packet.sender_host, "127.0.0.1")
+    test.assert_equal(packet.sender_port, port)
+    sockets.send_udp(other_ref, port, b"next")
+    test.assert_equal(decode(sockets.recv_udp(s).data), "next")
+    test.assert(not other_ref.is_closed())
+    thread.spawn(close_aliases, UdpAliases(s, other_ref)).join(timeout=5.0)
+    test.assert(is_closed(other_ref))
+    sockets.close_udp(other_ref)
+
+    let other = sockets.bind_udp()
+    let blocked = thread.spawn(await_close, other)
+    let failed = thread.spawn(fail, other)
+    try
+        failed.join(timeout=5.0)
+        test.assert(false)
+    catch err: ValueError
+    endtry
+    test.assert(blocked.join(timeout=5.0))
+    test.assert(other.is_closed())
 endfunc
 func main()
     let listener = net.tcp_listen("127.0.0.1", 0)
@@ -407,24 +473,25 @@ func main()
     test.assert(peer.is_closed())
     peer.close()
     listener.close()
-    print("tcp public ok")
+    test_shared_udp()
+    print("sockets public ok")
 endfunc
 """, encoding="utf-8")
     execute([xbn, "check", app], cwd=project)
     if network:
-        execute(program(xbn, app, project, standalone), cwd=project, out=b"tcp public ok\n")
-    print("  TCP public API archive compatibility", flush=True)
+        execute(program(xbn, app, project, standalone), cwd=project, out=b"sockets public ok\n")
+    print("  socket public API archive compatibility", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xbn", type=lambda p: Path(p).resolve())
     parser.add_argument("--standalone", action="store_true", help="small distribution-only subset")
-    parser.add_argument("--shared-tcp", action="store_true", help="shared TCP fixture only, in addition to selected suite")
+    parser.add_argument("--shared-tcp", action="store_true", help="include shared TCP and UDP socket fixtures")
     parser.add_argument("--network", action="store_true", help="loopback HTTP and TCP/UDP checks")
     smoke["add_program_options"](parser)
     parser.add_argument("--legacy-xbn", type=lambda p: Path(p).resolve(),
-                        help="create TCP API archive with the older compiler")
+                        help="create TCP/UDP API archive with the older compiler")
     parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
     args = parser.parse_args()
     options = smoke["program_options"](args)
@@ -437,7 +504,7 @@ def main():
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
         library_spawn_boundary(args.xbn, work, args.standalone)
         stdin_cases(args.xbn, work, args.standalone, options)
-        tcp_public_api(args.xbn, work, args.standalone, args.network or args.shared_tcp,
+        socket_public_api(args.xbn, work, args.standalone, args.network or args.shared_tcp,
                        args.legacy_xbn)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
@@ -478,6 +545,9 @@ def main():
         if args.network or args.shared_tcp:
             case(args.xbn, work, "shared-tcp", b"shared tcp ok\n", standalone=args.standalone)
         if args.network:
+            sample = ROOT / "examples/udp-beacon.xbn"
+            execute(program(args.xbn, sample, work, args.standalone), cwd=work,
+                    out="観測値: 21.5 °C\n".encode())
             with server() as base:
                 case(args.xbn, work, "network", b"network ok\n", base, standalone=args.standalone)
             chat_args = [sys.executable, ROOT / "tests/tcp-chat.py", args.xbn]

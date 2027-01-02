@@ -1,56 +1,13 @@
-//! TCP connections, shared across threads at worker start. A lease protects each I/O direction,
-//! but the state lock is never held while waiting for socket readiness.
-use super::socket_readiness::{self, Direction, Wait};
+//! TCP EOF and transport errors terminate the connection in both directions.
+use super::shared_socket::{Lease, Socket};
+use super::socket_readiness::{Direction, Wait};
 use super::*;
-use std::{
-    io::Read,
-    net::{Shutdown, TcpStream},
-    sync::{Arc, Mutex, Weak},
-};
-use xb_abi::TCP_DIRECTION_BUSY_ERROR;
-
-#[derive(Clone)]
-pub(in crate::managed) struct TcpConnection(Arc<Connection>);
-impl super::super::threads::ResourceType for TcpConnection {}
-
-pub(in crate::managed) struct WeakTcpConnection(Weak<Connection>);
-
-struct Connection(Mutex<State>);
-struct State {
-    socket: Option<Arc<TcpStream>>,
-    reading: bool,
-    writing: bool,
-    #[cfg(test)]
-    read_waits: usize,
-    #[cfg(test)]
-    write_gate: Option<WriteWaitGate>,
-}
+use std::{io::Read, net::TcpStream};
 
 #[cfg(test)]
-struct WriteWaitGate {
-    reached: std::sync::mpsc::Sender<()>,
-    resume: std::sync::mpsc::Receiver<()>,
-}
+use {super::shared_socket::WriteWaitGate, std::net::Shutdown, xb_abi::TCP_DIRECTION_BUSY_ERROR};
 
-impl State {
-    fn busy(&mut self, direction: Direction) -> &mut bool {
-        match direction {
-            Direction::Read => &mut self.reading,
-            Direction::Write => &mut self.writing,
-        }
-    }
-}
-
-struct Lease<'a> {
-    connection: &'a Connection,
-    socket: Arc<TcpStream>,
-    direction: Direction,
-}
-
-// Winsock shutdown does not guarantee completion of already-issued blocking
-// receives. A bounded readiness wait (not an I/O timeout) lets both directions
-// observe close even if the provider never signals readiness after shutdown.
-const CLOSE_CHECK_MS: i32 = 100;
+pub(in crate::managed) type TcpConnection = Socket<TcpStream>;
 
 #[derive(Clone, Copy)]
 enum Readiness {
@@ -58,134 +15,20 @@ enum Readiness {
     Hangup,
 }
 
-fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<Readiness, i32> {
-    let timeout = std::time::Duration::from_millis(CLOSE_CHECK_MS as u64);
-    match socket_readiness::wait(socket, direction, timeout)? {
-        Wait::Events(events) if events.error() => Err(NETWORK_ERROR),
-        Wait::Events(events) if events.hangup() => Ok(Readiness::Hangup),
-        _ => Ok(Readiness::Retry),
-    }
-}
-
-impl Lease<'_> {
+impl Lease<'_, TcpStream> {
     fn wait_ready(&self) -> Result<Readiness, i32> {
-        #[cfg(test)]
-        let gate = {
-            let mut state = self.connection.0.lock().unwrap();
-            match self.direction {
-                Direction::Read => {
-                    state.read_waits += 1;
-                    None
-                }
-                Direction::Write => state.write_gate.take(),
-            }
-        };
-        let readiness = if self.connection.closed() {
-            Err(NETWORK_ERROR)
-        } else {
-            // The test observes a genuine WouldBlock before the OS poll.
-            // Hold the *retry* after poll, never the state lock or socket
-            // poll itself. This prevents successful buffering racing the
-            // test's explicit close / peer-drain action.
-            #[cfg(test)]
-            if let Some(gate) = &gate {
-                gate.reached.send(()).unwrap();
-            }
-            let readiness = wait_ready(&self.socket, self.direction);
-            #[cfg(test)]
-            if let Some(gate) = gate {
-                gate.resume
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
-            }
-            readiness
-        };
-        match readiness {
-            Ok(readiness) if !self.connection.closed() => Ok(readiness),
-            _ => {
-                self.connection.close();
-                Err(NETWORK_ERROR)
-            }
+        match self.permit.poll(&self.socket) {
+            Ok(Wait::Events(events)) if events.error() => {}
+            Ok(Wait::Events(events)) if events.hangup() => return Ok(Readiness::Hangup),
+            Ok(_) => return Ok(Readiness::Retry),
+            Err(_) => {}
         }
-    }
-}
-
-impl Drop for Lease<'_> {
-    fn drop(&mut self) {
-        *self.connection.0.lock().unwrap().busy(self.direction) = false;
-    }
-}
-
-impl Connection {
-    fn lease(&self, direction: Direction) -> Result<Lease<'_>, i32> {
-        let mut state = self.0.lock().unwrap();
-        let socket = state.socket.as_ref().ok_or(NETWORK_ERROR)?.clone();
-        let busy = state.busy(direction);
-        if *busy {
-            return Err(TCP_DIRECTION_BUSY_ERROR);
-        }
-        *busy = true;
-        Ok(Lease {
-            connection: self,
-            socket,
-            direction,
-        })
-    }
-
-    fn closed(&self) -> bool {
-        self.0.lock().unwrap().socket.is_none()
-    }
-
-    // Linearization point for close is removing the published socket. Existing
-    // leases keep the OS descriptor alive until readiness waits leave.
-    fn close(&self) -> bool {
-        let (socket, waiting) = {
-            let mut state = self.0.lock().unwrap();
-            (state.socket.take(), state.reading || state.writing)
-        };
-        if let Some(socket) = socket {
-            // With no lease, dropping the socket closes it immediately.
-            // Active leases retain a descriptor and need explicit shutdown.
-            if waiting {
-                let _ = socket.shutdown(Shutdown::Both);
-            }
-            true
-        } else {
-            false
-        }
+        self.permit.connection.close();
+        Err(NETWORK_ERROR)
     }
 }
 
 impl TcpConnection {
-    pub(in crate::managed) fn new(socket: TcpStream) -> Result<Self, i32> {
-        socket.set_nonblocking(true).map_err(|_| NETWORK_ERROR)?;
-        Ok(Self(Arc::new(Connection(Mutex::new(State {
-            socket: Some(Arc::new(socket)),
-            reading: false,
-            writing: false,
-            #[cfg(test)]
-            read_waits: 0,
-            #[cfg(test)]
-            write_gate: None,
-        })))))
-    }
-
-    pub(super) fn object(socket: TcpStream) -> Result<Word, i32> {
-        Ok(object(Object::thread_resource(Self::new(socket)?)))
-    }
-
-    pub(in crate::managed) fn closed(&self) -> bool {
-        self.0.closed()
-    }
-
-    pub(super) fn close(&self) {
-        self.0.close();
-    }
-
-    pub(in crate::managed) fn downgrade(&self) -> WeakTcpConnection {
-        WeakTcpConnection(Arc::downgrade(&self.0))
-    }
-
     pub(super) fn read(&self, count: Word) -> Result<Word, i32> {
         let count = u64::try_from(count).map_err(|_| VALUE_ERROR)?;
         let lease = self.0.lease(Direction::Read)?;
@@ -285,14 +128,6 @@ fn write_ready(
         return Err(NETWORK_ERROR);
     }
     Ok(0)
-}
-
-impl WeakTcpConnection {
-    pub(in crate::managed) fn close(&self) {
-        if let Some(connection) = self.0.upgrade() {
-            connection.close();
-        }
-    }
 }
 
 // The released net operation entry also delegates here for existing archives.

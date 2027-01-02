@@ -102,6 +102,7 @@ enum Node {
     Sender(Sender),
     Receiver(Receiver),
     TcpConnection(standard::TcpConnection),
+    UdpEndpoint(standard::UdpEndpoint),
 }
 
 pub(super) struct Graph {
@@ -170,6 +171,8 @@ impl Encoder {
                     Node::Receiver(r.share()?)
                 } else if let Some(socket) = v.thread_ref::<standard::TcpConnection>() {
                     Node::TcpConnection(socket.clone())
+                } else if let Some(socket) = v.thread_ref::<standard::UdpEndpoint>() {
+                    Node::UdpEndpoint(socket.clone())
                 } else {
                     return Err(VALUE_ERROR);
                 }
@@ -182,11 +185,12 @@ impl Encoder {
 impl Graph {
     // Only invoked at worker start, never for ordinary channel payloads.
     // Weak references do not prolong the connection after argument cleanup.
-    pub(super) fn tcp_refs(&self) -> Vec<standard::WeakTcpConnection> {
+    pub(super) fn socket_refs(&self) -> Vec<standard::WeakSocket> {
         self.nodes
             .iter()
             .filter_map(|(node, _)| match node {
                 Node::TcpConnection(socket) => Some(socket.downgrade()),
+                Node::UdpEndpoint(socket) => Some(socket.downgrade()),
                 _ => None,
             })
             .collect()
@@ -255,6 +259,7 @@ impl Graph {
                 Node::Sender(s) => Object::thread_resource(s.share()?),
                 Node::Receiver(r) => Object::thread_resource(r.share()?),
                 Node::TcpConnection(socket) => Object::thread_resource(socket.clone()),
+                Node::UdpEndpoint(socket) => Object::thread_resource(socket.clone()),
             };
             heap.handles.push(Handle::new_classified(value, *tracked));
         }
@@ -474,14 +479,14 @@ mod tests {
 
 #[cfg(test)]
 impl Graph {
-    pub(super) fn malformed_with_tcp_for_test(socket: standard::TcpConnection) -> Self {
+    pub(super) fn malformed_with_sockets_for_test(tcp: standard::TcpConnection, udp: standard::UdpEndpoint) -> Self {
         let mut graph = Self::malformed_for_test();
-        let index = graph.nodes.len();
-        graph.nodes.push((Node::TcpConnection(socket), false));
-        let Node::Record(fields) = &mut graph.nodes[0].0 else {
-            unreachable!()
-        };
-        fields.push(Edge::Ref(index));
+        for node in [Node::TcpConnection(tcp), Node::UdpEndpoint(udp)] {
+            let index = graph.nodes.len();
+            graph.nodes.push((node, false));
+            let Node::Record(fields) = &mut graph.nodes[0].0 else { unreachable!() };
+            fields.push(Edge::Ref(index));
+        }
         graph
     }
 

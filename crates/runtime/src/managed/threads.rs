@@ -371,12 +371,12 @@ fn exception_from(status: i32, pending: Word) -> Outcome {
     )
 }
 
-struct WorkerTcpFailure<'a> {
-    sockets: Vec<standard::WeakTcpConnection>,
+struct WorkerSocketFailure<'a> {
+    sockets: Vec<standard::WeakSocket>,
     acknowledged: &'a AtomicBool,
 }
 
-impl WorkerTcpFailure<'_> {
+impl WorkerSocketFailure<'_> {
     fn close(&mut self) {
         if self.acknowledged.load(Ordering::Acquire) {
             for socket in self.sockets.drain(..) {
@@ -386,7 +386,7 @@ impl WorkerTcpFailure<'_> {
     }
 }
 
-impl Drop for WorkerTcpFailure<'_> {
+impl Drop for WorkerSocketFailure<'_> {
     fn drop(&mut self) {
         // Includes an unwinding internal failure. A failed restoration or
         // OS start is not a worker failure and must not close the parent.
@@ -458,8 +458,8 @@ fn spawn_graph(
                     .spawn(move || {
                         gc::mark_worker();
                         standard::install_thread_environment(environment);
-                        let mut tcp_failure = WorkerTcpFailure {
-                            sockets: graph.tcp_refs(),
+                        let mut socket_failure = WorkerSocketFailure {
+                            sockets: graph.socket_refs(),
                             acknowledged: &worker_ready,
                         };
                         let mut outcome = run_worker(function, graph, storage, || {
@@ -468,7 +468,7 @@ fn spawn_graph(
                             Ok(())
                         });
                         if matches!(&outcome, Ok(value) if value.failed()) {
-                            tcp_failure.close();
+                            socket_failure.close();
                         }
                         // All language owners have left scope. Collect unreachable
                         // cycles and release their endpoints before OS teardown.
@@ -486,7 +486,7 @@ fn spawn_graph(
                             outcome = Ok(Outcome::Error(VALUE_ERROR));
                         }
                         if matches!(&outcome, Ok(value) if !value.failed()) {
-                            tcp_failure.sockets.clear();
+                            socket_failure.sockets.clear();
                         }
                         outcome
                     });
@@ -1045,19 +1045,21 @@ mod tests {
     }
 
     #[test]
-    fn tcp_restoration_failure_preserves_parent_connection() {
+    fn failed_restore_preserves_parent_sockets_and_acknowledged_failure_closes_them() {
         use std::net::{TcpListener, TcpStream};
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (socket, _) = listener.accept().unwrap();
         let parent = standard::TcpConnection::new(socket).unwrap();
+        let udp = standard::UdpEndpoint::new(std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap()).unwrap();
         let shared = parent.clone();
+        let shared_udp = udp.clone();
         std::thread::spawn(move || {
             gc::mark_worker();
-            let graph = Graph::malformed_with_tcp_for_test(shared);
+            let graph = Graph::malformed_with_sockets_for_test(shared, shared_udp);
             let acknowledged = AtomicBool::new(false);
-            let failure = WorkerTcpFailure {
-                sockets: graph.tcp_refs(),
+            let failure = WorkerSocketFailure {
+                sockets: graph.socket_refs(),
                 acknowledged: &acknowledged,
             };
             assert_eq!(graph.decode(), Err(VALUE_ERROR));
@@ -1069,14 +1071,16 @@ mod tests {
             assert_eq!(ownership::xb_check_allocations(), 0);
         }).join().unwrap();
         assert!(!parent.closed());
+        assert!(!udp.closed());
         // Once start has been acknowledged, an unsuccessful worker has to
         // stop the same shared connection, rather than leaving peers waiting.
         let acknowledged = AtomicBool::new(true);
-        drop(WorkerTcpFailure {
-            sockets: vec![parent.downgrade()],
+        drop(WorkerSocketFailure {
+            sockets: vec![parent.downgrade(), udp.downgrade()],
             acknowledged: &acknowledged,
         });
         assert!(parent.closed());
+        assert!(udp.closed());
         drop(peer);
     }
 

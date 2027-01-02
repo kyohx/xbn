@@ -5634,7 +5634,7 @@ net.udp_bind(host: str, port: int) -> net.UdpSocket
 - `host` — 受信するローカルアドレス。
 - `port` — ローカルポート。0〜65535。0なら OS が空きポートを割り当てる。
 
-**戻り値**　バインド済み UDP ソケット。
+**戻り値**　バインド済み UDP ソケット。ワーカーの開始引数として共有できる。
 
 **機能説明**　指定アドレスで UDP を利用する。失敗時は NetworkError。
 
@@ -5714,7 +5714,7 @@ net.udp_send(socket: net.UdpSocket, host: str, port: int, data: bytes) -> void
 
 **戻り値**　戻り値はない。
 
-**機能説明**　指定先へ1個のデータグラムを送信する。閉鎖済みや送信失敗には NetworkError。
+**機能説明**　指定先へ1個のデータグラムを送信する。同じソケットで受信中でも送信できる。別の送信が進行中なら `ResourceLimitError`、閉鎖済みや送信失敗なら `NetworkError`。
 
 **サンプルコード**
 
@@ -5753,7 +5753,7 @@ net.udp_recv(socket: net.UdpSocket) -> net.Datagram
 
 **戻り値**　`data: bytes`、`sender_host: str`、`sender_port: int` を持つ受信結果。
 
-**機能説明**　1個のデータグラムを受信するまで待つ。空のデータグラムも有効。閉鎖済みや受信失敗には NetworkError。
+**機能説明**　1個のデータグラムを受信するまで待つ。空のデータグラムも有効で、EOF ではない。別の受信が進行中なら `ResourceLimitError`、閉鎖や受信失敗なら `NetworkError`。
 
 **サンプルコード**
 
@@ -5793,7 +5793,7 @@ net.udp_close(socket: net.UdpSocket) -> void
 
 **戻り値**　戻り値はない。
 
-**機能説明**　全別名で閉じた状態を共有する。再度閉じても正常終了する。最後の参照がなくなった場合も自動で閉じる。
+**機能説明**　全共有先で閉じ、待機中の送受信を解除する。閉鎖後の操作と自動クローズの条件は[共有 UDP ソケット](XBN-STANDARD-LIBRARY.md#共有-udp-ソケット)を参照。
 
 **サンプルコード**
 
@@ -6063,7 +6063,7 @@ thread.spawn(function) -> thread.Thread[T]
 thread.spawn(function, value) -> thread.Thread[T]
 ```
 
-引数を0個または1個受け取るトップレベルの名前付き関数を開始する。値と既定引数を開始元で一度だけ評価し、別スレッドにコピーする。チャネル端点と `net.TcpStream` は開始時の引数だけに含められる。
+引数を0個または1個受け取るトップレベルの名前付き関数を開始する。値と既定引数を開始元で一度だけ評価し、別スレッドにコピーする。チャネル端点、`net.TcpStream`、`net.UdpSocket` は開始時の引数だけに含められる。
 
 戻り値がある関数では `T` がその型になり、戻り値がない関数では `thread.Thread[void]` となる。開始対象の具体的な関数と引数型はコンパイル時に確定する。使用中の枠が `thread.MAX_THREADS` に達した場合は、待たずに `ResourceLimitError` を送出する。
 
@@ -6212,7 +6212,7 @@ endfunc
 
 - ワーカーから `spawn`、`system.exit` を呼べない。未知の呼出先や変更可能なモジュール変数も使用できない。
 - `thread.spawn()` は実行プログラムに限る。ローカルモジュールでは利用できるが、XBN 製外部ライブラリ（`--emit=lib`）では使えない。
-- ファイル・TCP待ち受け・UDPソケット・stream・関数値・Rust管理参照・Threadハンドルを転送できない。TCP 接続とチャネル端点を除き、別スレッドのヒープと所有参照を共有しない。
-- チャネル端点や `net.TcpStream` を送受信メッセージや戻り値に含められない。Channel生成値は開始引数としても転送できない。
+- ファイル・TCP待ち受け・stream・関数値・Rust管理参照・Threadハンドルを転送できない。スレッド間で XBN のヒープは共有しない。開始引数ではチャネル端点、TCP 接続、UDP ソケットの資源を共有できる。
+- チャネル端点、`net.TcpStream`、`net.UdpSocket` を送受信メッセージや戻り値に含められない。Channel生成値は開始引数としても転送できない。
 - 共有メモリ、mutex、アトミック操作、デタッチ、強制終了は提供しない。
 - 外部資源の競合、一般のデッドロック、外部I/Oの強制中断は扱わない。
