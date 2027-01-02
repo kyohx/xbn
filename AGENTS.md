@@ -31,6 +31,13 @@ HIR の型は [hir.rs](crates/semantic/src/hir.rs)、文の意味解析は [anal
 - CLI の引数と動作は [CLI ガイド](docs/CLI.md)を参照してください。
 - 内部 ABI や参照カウントの設計は [v0.1 の実装設計書](docs/XBN-DESIGN-0-1.md)を参照してください。[v0.2 の機能設計案](docs/XBN-DESIGN-0-2.md)は将来の変更案です。
 
+### MCP とローカルツールの使い分け
+
+- XBN のAPI名や機能名が分かっている場合、[XBN MCP](tools/xbn-mcp/README.md) の `search_reference` で現行仕様を、`search_examples` でサンプルを調べる。返される版と参照先を確認する。
+- 実装コード、広い範囲の探索、検索語が不明な場合やMCPで十分な結果が得られない場合は、`rg` とファイルの直接参照を使う。抜粋だけでは不足する場合は参照先を読む。
+- シェルで検査できる場合は `xbn check` を直接実行する。シェルを使えない場合や構造化診断が必要な場合はMCPの `check` を使う。
+- 同じ調査を両方で繰り返さない。文書とコンパイラの版が異なる場合は、対象チェックアウトの実装と仕様を確認する。
+
 ## 開発と検証
 
 開発環境は macOS を前提とします。以下のコマンドはリポジトリのルートで実行します。Rust のバージョンは [`rust-toolchain.toml`](rust-toolchain.toml) で固定しています。

@@ -21,10 +21,12 @@ class Client:
         if modern:
             result = self.request("server/discover", {})["result"]
             assert "2026-07-28" in result["supportedVersions"], result
+            assert "rg" in result["instructions"] and "xbn check directly" in result["instructions"], result
             return
         result = self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                              "clientInfo": {"name": "xbn-mcp-test", "version": "1"}})
         assert result["result"]["serverInfo"]["name"] == "xbn-mcp", result
+        assert "rg" in result["result"]["instructions"] and "xbn check directly" in result["result"]["instructions"], result
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def send(self, value):
