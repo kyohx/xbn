@@ -405,13 +405,39 @@ def restored_victim(ref, keys, matched, active, kind):
     return restored[0]
 
 
+def incompatible_victim(ref, keys, matched, active, kind):
+    """A cold restore may replace one uniquely identified incompatible main archive."""
+    if ref != MAIN or matched.get(kind):
+        return None
+    prefix = keys[kind].rsplit("-", 1)[0] + "-"
+    archive_family = [e for e in active if e["ref"] == MAIN
+                      and family(e["key"]) == family(keys[kind])]
+    # Any compatible key, even with ambiguous/incomplete version metadata,
+    # means that this may be a restore error rather than a new environment.
+    if not archive_family or any(e["key"].startswith(prefix) for e in archive_family):
+        return None
+    newest = max(e["created_at"] for e in archive_family)
+    latest = [e for e in archive_family if e["created_at"] == newest]
+    if len(latest) != 1 or not complete_archive(latest[0]):
+        return None
+    old = latest[0]
+    if sum(e["key"] == old["key"] for e in archive_family) != 1:
+        return None
+    return old
+
+
+def replacement_victim(ref, keys, matched, active, kind):
+    return (restored_victim(ref, keys, matched, active, kind)
+            or incompatible_victim(ref, keys, matched, active, kind))
+
+
 def measurement_limit(api, ref, keys, matched, kind=None):
     target, _, free, owned, active, keep = cache_space(api, ref, keys, matched)
     # For main, staleness changes the retirement order, not the total
     # available capacity. No need to query it during this read-only preflight.
     victims = retirement_candidates(api, ref, owned, keep, check_stale=ref != MAIN)
     capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
-    if kind is not None and (old := restored_victim(ref, keys, matched, active, kind)):
+    if kind is not None and (old := replacement_victim(ref, keys, matched, active, kind)):
         capacity += old["size_in_bytes"]
     return max(0, min(BUDGET[target], capacity))
 
@@ -441,7 +467,7 @@ def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confir
 
 
 def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=(), commit=None):
-    """Reserve a completed archive; main may replace only its restored family."""
+    """Reserve a completed archive; main may replace only one protected archive of the same family."""
     if rotate and len(sizes) != 1:
         raise ValueError("rotation requires a single completed archive")
     target, entries, free, owned, active, keep = cache_space(api, ref, keys, matched)
@@ -458,14 +484,24 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
     for k in queue:
         capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
         if sizes[k] > capacity:
-            old = restored_victim(ref, keys, matched, active, k) if rotate else None
+            old = replacement_victim(ref, keys, matched, active, k) if rotate else None
             if old is None or sizes[k] > capacity + old["size_in_bytes"]:
                 continue
             # Use ordinary retirements first; this is the only protected
             # generation that may be removed before its replacement exists.
-            victims.append((3, old["created_at"], old["id"], old))
+            victims.append((3 if matched.get(k) else 4, old["created_at"], old["id"], old))
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
+            if rank == 4:
+                # A cold migration must still be cold in the fresh inventory:
+                # do not retire a fallback if a compatible archive has appeared.
+                _, _, current_free, _, current_active, _ = cache_space(api, ref, keys, matched)
+                if current_free >= sizes[k]:
+                    free = current_free
+                    break
+                if (incompatible_victim(ref, keys, matched, current_active, k) != entry
+                        or current_free + entry["size_in_bytes"] < sizes[k]):
+                    raise ValueError("incompatible replacement or available capacity changed; stopping uploads")
             if rotate:
                 require_current_main(api, ref, commit)
             try:
@@ -474,7 +510,7 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
                 if error.code != 404:
                     raise
                 error.close()
-            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement')[rank]})")
+            observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement', 'incompatible main replacement')[rank]})")
             retired.add(cache_id)
             free += entry["size_in_bytes"]
         if retired:

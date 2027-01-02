@@ -726,6 +726,85 @@ class CacheAdmissionTest(unittest.TestCase):
                                              rotate=True, commit=self.main_head)), {"rust"})
         self.assertEqual(self.deleted, [old_id])
 
+    def test_incompatible_rotation_preserves_existing_compatible_or_ambiguous_archive(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        for mode in ("compatible", "incomplete-compatible", "duplicate", "incomplete-old", "tie", "foreign"):
+            with self.subTest(mode=mode):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                self.put(old["smoke"], 1200*self.MB)
+                if mode in ("compatible", "incomplete-compatible"):
+                    self.put(keys["rust"], self.MB)
+                    if mode == "incomplete-compatible":
+                        self.entries[-1]["version"] = ""
+                elif mode == "duplicate":
+                    self.put(old["rust"], self.MB)
+                elif mode == "incomplete-old":
+                    self.entries[0]["version"] = ""
+                elif mode == "tie":
+                    self.put(self.keys(target, 3)["rust"], self.MB)
+                    self.entries[-1]["created_at"] = self.entries[0]["created_at"]
+                else:
+                    self.entries[0]["ref"] = "refs/heads/feature"
+                ref = "refs/heads/feature" if mode == "foreign" else CACHE.MAIN
+                _, _, _, _, active, keep = CACHE.cache_space(self.api, ref, keys, {})
+                self.assertIsNone(CACHE.incompatible_victim(ref, keys, {}, active, "rust"))
+                CACHE.admission(self.api, ref, keys, {"rust": 800*self.MB}, {},
+                                rotate=True, commit=self.main_head)
+                # Ordinary retirement remains possible; no protected archive
+                # may be selected by the cold-migration exception.
+                self.assertTrue(keep.isdisjoint(self.deleted))
+
+    def test_incompatible_rotation_only_when_required_and_stops_on_unconfirmed_save(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        rust = self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        self.assertEqual(set(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 100*self.MB}, {},
+                                             rotate=True, commit=self.main_head)), {"rust"})
+        self.assertFalse(self.deleted)
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes", return_value=800*self.MB) as probe:
+            state = Path(temp)/"state"
+            self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"rust"})
+            self.assertEqual(self.deleted, [rust])
+            self.assert_upload_unconfirmed(state)
+            probe.assert_called_once()
+
+    def test_incompatible_rotation_requires_complete_measurement_and_current_main(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        del keys["standalone"]
+        self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes", return_value=None) as probe:
+            self.assertEqual(CACHE.prepare_save(self.api, Path(temp)/"state"), {})
+            self.assertFalse(self.deleted)
+            self.assertTrue(probe.called)
+        self.main_head = "f"*40
+        with self.assertRaisesRegex(ValueError, "not current main"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                            rotate=True, commit="e"*40)
+        self.assertFalse(self.deleted)
+
+    def test_incompatible_rotation_rechecks_prefix_before_deletion(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        initial = list(self.entries)
+        self.put(keys["rust"], self.MB)
+        later = list(self.entries)
+        self.api.caches.side_effect = [initial, later]
+        with self.assertRaisesRegex(ValueError, "incompatible replacement"):
+            CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                            rotate=True, commit=self.main_head)
+        self.assertFalse(self.deleted)
+
     def assert_upload_unconfirmed(self, state):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -952,6 +1031,14 @@ class CacheAdmissionTest(unittest.TestCase):
             original = {e["id"]: e for e in self.entries}
             _, _, _, _, active, keep = CACHE.cache_space(self.api, ref, keys, matched)
             eligible = CACHE.restored_victim(ref, keys, matched, active, k)
+            if eligible is None and ref == CACHE.MAIN and not matched.get(k):
+                f = CACHE.family(keys[k])
+                candidates = [e for e in active if e["ref"] == CACHE.MAIN and CACHE.family(e["key"]) == f]
+                if candidates and all(not e["key"].startswith(keys[k].rsplit("-", 1)[0] + "-") for e in candidates):
+                    # The generated cases have unique creation timestamps.
+                    newest = max(candidates, key=lambda e: e["created_at"])
+                    if sum(e["key"] == newest["key"] for e in candidates) == 1:
+                        eligible = newest
             limit = CACHE.measurement_limit(self.api, ref, keys, matched, k)
             result = CACHE.admission(self.api, ref, keys, {k: size}, matched, lambda _: None, rotate=True, commit=self.main_head)
             self.assertEqual(bool(result), size <= limit)
