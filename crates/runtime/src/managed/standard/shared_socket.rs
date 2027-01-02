@@ -1,21 +1,24 @@
-//! Lifetime and directional ownership shared by full-duplex socket resources.
+//! Shared socket lifetime and optional full-duplex directional ownership.
 //! A lease keeps its OS handle alive during a wait; close unpublishes it first.
 use super::socket_readiness::{self, Direction, Wait};
 use super::*;
 use std::{
-    net::{Shutdown, TcpStream, UdpSocket},
+    net::{Shutdown, TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-pub(in crate::managed) trait Duplex: Send + Sync + 'static {
-    const BUSY: i32;
+pub(in crate::managed) trait SocketHandle: Send + Sync + 'static {
     fn nonblocking(&self) -> io::Result<()>;
-    fn interrupt(&self);
+    // Only connected streams can interrupt readiness through shutdown.
+    fn interrupt(&self) {}
 }
 
-impl Duplex for TcpStream {
-    const BUSY: i32 = xb_abi::TCP_DIRECTION_BUSY_ERROR;
+pub(in crate::managed) trait Duplex: SocketHandle {
+    const BUSY: i32;
+}
+
+impl SocketHandle for TcpStream {
     fn nonblocking(&self) -> io::Result<()> {
         self.set_nonblocking(true)
     }
@@ -24,27 +27,38 @@ impl Duplex for TcpStream {
     }
 }
 
-impl Duplex for UdpSocket {
-    const BUSY: i32 = xb_abi::UDP_DIRECTION_BUSY_ERROR;
+impl Duplex for TcpStream {
+    const BUSY: i32 = xb_abi::TCP_DIRECTION_BUSY_ERROR;
+}
+
+impl SocketHandle for UdpSocket {
     fn nonblocking(&self) -> io::Result<()> {
         self.set_nonblocking(true)
     }
-    fn interrupt(&self) {
-        // An unconnected datagram socket cannot rely on TCP shutdown.
-        // The bounded readiness wait observes the unpublished socket.
+}
+
+impl Duplex for UdpSocket {
+    const BUSY: i32 = xb_abi::UDP_DIRECTION_BUSY_ERROR;
+}
+
+impl SocketHandle for TcpListener {
+    fn nonblocking(&self) -> io::Result<()> {
+        self.set_nonblocking(true)
     }
 }
 
-pub(in crate::managed) struct Socket<S: Duplex>(pub(super) Arc<Connection<S>>);
+// A listener uses the published socket but cannot acquire a directional
+// permit. The two direction flags remain false for that socket kind.
+pub(in crate::managed) struct Socket<S: SocketHandle>(pub(super) Arc<PublishedSocket<S>>);
 
-impl<S: Duplex> Clone for Socket<S> {
+impl<S: SocketHandle> Clone for Socket<S> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
-impl<S: Duplex> super::super::threads::ResourceType for Socket<S> {}
+impl<S: SocketHandle> super::super::threads::ResourceType for Socket<S> {}
 
-pub(super) struct Connection<S>(pub(super) Mutex<State<S>>);
+pub(super) struct PublishedSocket<S>(pub(super) Mutex<State<S>>);
 pub(super) struct State<S> {
     pub(super) socket: Option<Arc<S>>,
     pub(super) reading: bool,
@@ -73,7 +87,7 @@ impl<S> State<S> {
 // The direction is reserved even while resolving a host, but reserving a
 // direction alone must not retain the OS descriptor after close.
 pub(super) struct Permit<'a, S: Duplex> {
-    pub(super) connection: &'a Connection<S>,
+    pub(super) connection: &'a PublishedSocket<S>,
     pub(super) direction: Direction,
 }
 
@@ -88,7 +102,7 @@ impl<S: Duplex> Drop for Permit<'_, S> {
     }
 }
 
-impl<S: Duplex> Connection<S> {
+impl<S: Duplex> PublishedSocket<S> {
     fn acquire<R>(
         &self,
         direction: Direction,
@@ -118,7 +132,9 @@ impl<S: Duplex> Connection<S> {
     pub(super) fn reserve(&self, direction: Direction) -> Result<Permit<'_, S>, i32> {
         self.acquire(direction, |_| ()).map(|(permit, ())| permit)
     }
+}
 
+impl<S: SocketHandle> PublishedSocket<S> {
     // Only short, nonblocking OS operations belong here. Completion and
     // removing the published socket are ordered by the same mutex.
     pub(super) fn with_open<T>(&self, op: impl FnOnce(&S) -> T) -> Result<T, i32> {
@@ -151,7 +167,7 @@ impl<S: Duplex> Connection<S> {
 pub(super) trait Cancel: Send + Sync {
     fn cancel(&self);
 }
-impl<S: Duplex> Cancel for Connection<S> {
+impl<S: SocketHandle> Cancel for PublishedSocket<S> {
     fn cancel(&self) {
         self.close();
     }
@@ -165,10 +181,10 @@ impl WeakSocket {
     }
 }
 
-impl<S: Duplex> Socket<S> {
+impl<S: SocketHandle> Socket<S> {
     pub(in crate::managed) fn new(socket: S) -> Result<Self, i32> {
         socket.nonblocking().map_err(|_| NETWORK_ERROR)?;
-        Ok(Self(Arc::new(Connection(Mutex::new(State {
+        Ok(Self(Arc::new(PublishedSocket(Mutex::new(State {
             socket: Some(Arc::new(socket)),
             reading: false,
             writing: false,
@@ -189,6 +205,52 @@ impl<S: Duplex> Socket<S> {
     }
     pub(in crate::managed) fn downgrade(&self) -> WeakSocket {
         WeakSocket(Arc::downgrade(&self.0) as Weak<dyn Cancel>)
+    }
+}
+
+// Bound an individual OS wait so close is observable even when the provider
+// does not wake a listener, datagram, or already-pending stream operation.
+const CLOSE_CHECK: Duration = Duration::from_millis(100);
+
+impl<S: SocketHandle + socket_readiness::Descriptor> PublishedSocket<S> {
+    pub(super) fn poll_published(
+        &self,
+        direction: Direction,
+        remaining: impl FnOnce() -> Result<Duration, i32>,
+    ) -> Result<Wait, i32> {
+        let (socket, remaining) = {
+            let state = self.0.lock().unwrap();
+            let socket = state.socket.as_ref().ok_or(NETWORK_ERROR)?;
+            // Prioritize close if already unpublished; a timeout can only
+            // win while the socket is still published under the same lock.
+            (socket.clone(), remaining()?)
+        };
+        self.poll_wait(&socket, direction, remaining)
+    }
+
+    fn poll(
+        &self,
+        socket: &S,
+        direction: Direction,
+        remaining: impl FnOnce() -> Result<Duration, i32>,
+    ) -> Result<Wait, i32> {
+        let remaining = self.with_open(|_| remaining())??;
+        self.poll_wait(socket, direction, remaining)
+    }
+
+    fn poll_wait(
+        &self,
+        socket: &S,
+        direction: Direction,
+        remaining: Duration,
+    ) -> Result<Wait, i32> {
+        // The Arc owner retains a live descriptor; never hold the mutex here.
+        let result = socket_readiness::wait(socket, direction, remaining.min(CLOSE_CHECK));
+        if self.closed() {
+            Err(NETWORK_ERROR)
+        } else {
+            result
+        }
     }
 }
 
@@ -217,25 +279,20 @@ impl<S: Duplex + socket_readiness::Descriptor> Permit<'_, S> {
                 Direction::Write => state.write_gate.take(),
             }
         };
-        if self.connection.closed() {
-            return Err(NETWORK_ERROR);
-        }
         #[cfg(test)]
         if let Some(gate) = &gate {
             gate.reached.send(()).unwrap();
         }
-
-        // No lock held during OS poll; this is a cancellation checkpoint,
-        // not a public timeout. TCP shutdown may not wake all providers.
-        let result = socket_readiness::wait(socket, self.direction, Duration::from_millis(100));
+        let result = self
+            .connection
+            .poll(socket, self.direction, || Ok(CLOSE_CHECK));
         #[cfg(test)]
         if let Some(gate) = gate {
             gate.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            if self.connection.closed() {
+                return Err(NETWORK_ERROR);
+            }
         }
-        if self.connection.closed() {
-            Err(NETWORK_ERROR)
-        } else {
-            result
-        }
+        result
     }
 }

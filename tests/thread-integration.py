@@ -86,7 +86,9 @@ def checks(xbn, work):
         "function-input": ('func target()\nendfunc\nfunc worker(f: func())\nendfunc', "worker(target)", "thread.spawn(worker, target)", ""),
         "stream-input": ('import files\nfunc worker(s: stream[str])\nendfunc', 'worker(files.lines("x"))', 'thread.spawn(worker, files.lines("x"))', ""),
         "stream-return": ('import files\nfunc worker() -> stream[str]\n    return files.lines("x")\nendfunc', "worker()", "thread.spawn(worker)", ""),
-        "listener-input": ('import net\nfunc worker(s: net.TcpListener)\nendfunc', 'worker(net.tcp_listen("127.0.0.1", 0))', 'thread.spawn(worker, net.tcp_listen("127.0.0.1", 0))', ""),
+        "listener-return": ('import net\nfunc worker() -> net.TcpListener\n    return net.tcp_listen("127.0.0.1", 0)\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "listener-message": ("import net", "", "thread.channel[net.TcpListener](1)", ""),
+        "listener-nested-message": ("import net\nstruct Box\n    listeners: net.TcpListener?[]\nendstruct", "", "thread.channel[Box](1)", ""),
         "udp-return": ('import net\nfunc worker() -> net.UdpSocket\n    return net.udp_bind("127.0.0.1", 0)\nendfunc', 'worker()', 'thread.spawn(worker)', ""),
         "udp-message": ("import net", "", "thread.channel[net.UdpSocket](1)", ""),
         "udp-nested-message": ("import net\nstruct Box\n    sockets: net.UdpSocket?[]\nendstruct", "", "thread.channel[Box](1)", ""),
@@ -378,6 +380,18 @@ endfunc
 pub func close(socket: net.TcpStream)
     socket.close()
 endfunc
+pub func listen_tcp() -> net.TcpListener
+    return net.tcp_listen("127.0.0.1", 0)
+endfunc
+pub func accept_tcp(listener: net.TcpListener) -> net.TcpStream
+    return net.tcp_accept(listener)
+endfunc
+pub func listener_port(listener: net.TcpListener) -> int
+    return net.tcp_local_port(listener)
+endfunc
+pub func close_listener(listener: net.TcpListener)
+    net.tcp_close(listener)
+endfunc
 pub func bind_udp() -> net.UdpSocket
     return net.udp_bind("127.0.0.1", 0)
 endfunc
@@ -427,6 +441,100 @@ func await_close(s: net.UdpSocket) -> bool
     endtry
     return false
 endfunc
+struct ListenerAliases
+    first: net.TcpListener
+    second: net.TcpListener
+endstruct
+func accept_one(listener: net.TcpListener) -> int
+    with peer = net.tcp_accept(listener, timeout=5.0)
+        let data = net.tcp_read(peer, 1)
+        return int(data[0])
+    endwith
+endfunc
+struct AcceptAfterDisconnect
+    listener: net.TcpListener
+    ready: thread.Sender[int]
+endstruct
+func accept_after_disconnect(args: AcceptAfterDisconnect) -> int
+    try
+        with peer = net.tcp_accept(args.listener, timeout=5.0)
+            args.ready.send(1)
+            test.assert_equal(len(net.tcp_read(peer, 1)), 0)
+            net.tcp_read(peer, 1)
+            test.assert(false)
+        endwith
+    catch error: NetworkError
+        test.assert(not args.listener.is_closed())
+    endtry
+    return accept_one(args.listener)
+endfunc
+func wait_for_accept(listener: net.TcpListener) -> bool
+    try
+        with peer = net.tcp_accept(listener)
+            return false
+        endwith
+    catch err: NetworkError
+        return listener.is_closed()
+    endtry
+endfunc
+func fail_accept(listener: net.TcpListener)
+    throw ValueError("listener worker failure")
+endfunc
+func close_listener_aliases(args: ListenerAliases)
+    with listener = args.first
+        test.assert(not listener.is_closed())
+    endwith
+    test.assert(args.second.is_closed())
+endfunc
+func test_shared_listener()
+    let listener = sockets.listen_tcp()
+    let listener_ref = listener
+    let port = sockets.listener_port(listener_ref)
+    ' Calls through the old ABI and current workers share one listener.
+    with client = net.tcp_connect("127.0.0.1", port)
+        with peer = sockets.accept_tcp(listener)
+            net.tcp_write(client, b"Z")
+            test.assert_equal(decode(net.tcp_read(peer, 1)), "Z")
+        endwith
+    endwith
+    let a = thread.spawn(accept_one, listener)
+    let b = thread.spawn(accept_one, listener_ref)
+    with pa = net.tcp_connect("127.0.0.1", port)
+        with pb = net.tcp_connect("127.0.0.1", port)
+            net.tcp_write(pa, b"A")
+            net.tcp_write(pb, b"B")
+            let first = a.join(timeout=5.0)
+            let second = b.join(timeout=5.0)
+            test.assert((first == 65 and second == 66) or (first == 66 and second == 65))
+        endwith
+    endwith
+    test.assert(not listener_ref.is_closed())
+    ' A caught per-connection EOF/NetworkError is not a listener failure.
+    let ready = thread.channel[int](1)
+    let c = thread.spawn(accept_after_disconnect, AcceptAfterDisconnect(listener, ready.take_sender()))
+    with disconnected = net.tcp_connect("127.0.0.1", port)
+        test.assert_equal(ready.take_receiver().receive(timeout=5.0), 1)
+    endwith
+    with client = net.tcp_connect("127.0.0.1", port)
+        net.tcp_write(client, b"C")
+        test.assert_equal(c.join(timeout=5.0), 67)
+    endwith
+    let pending = thread.spawn(wait_for_accept, listener_ref)
+    thread.spawn(close_listener_aliases, ListenerAliases(listener, listener_ref)).join(timeout=5.0)
+    test.assert(pending.join(timeout=5.0))
+    test.assert(is_closed(listener_ref))
+    sockets.close_listener(listener)
+    let other = sockets.listen_tcp()
+    let waiting = thread.spawn(wait_for_accept, other)
+    let failed = thread.spawn(fail_accept, other)
+    try
+        failed.join(timeout=5.0)
+        test.assert(false)
+    catch err: ValueError
+    endtry
+    test.assert(waiting.join(timeout=5.0))
+    test.assert(other.is_closed())
+endfunc
 func test_shared_udp()
     let s = sockets.bind_udp()
     let other_ref = s
@@ -474,6 +582,7 @@ func main()
     peer.close()
     listener.close()
     test_shared_udp()
+    test_shared_listener()
     print("sockets public ok")
 endfunc
 """, encoding="utf-8")
@@ -481,6 +590,55 @@ endfunc
     if network:
         execute(program(xbn, app, project, standalone), cwd=project, out=b"sockets public ok\n")
     print("  socket public API archive compatibility", flush=True)
+
+
+def timed_listener_archive(xbn, work, standalone, network, legacy=None):
+    # The timed ABI was added after v0.2.5. A separate compiler may provide
+    # the already-existing timed symbol without the v0.2.5 build constraint.
+    project = work / "timed-listener-api"
+    project.mkdir()
+    source = project / "timed.xbn"
+    package = project / "timed.xbn.lib"
+    source.write_text("""import net
+pub func accept(listener: net.TcpListener, timeout: float) -> net.TcpStream
+    return net.tcp_accept(listener, timeout=timeout)
+endfunc
+""", encoding="utf-8")
+    execute([legacy or xbn, "build", "--emit=lib", source, "-o", package], cwd=project)
+    source.unlink()
+    (project / "xbn.toml").write_text('[dependencies]\ntimed = "timed.xbn.lib"\n', encoding="utf-8")
+    app = project / "main.xbn"
+    app.write_text("""import net
+import timed
+import test
+func main()
+    with listener = net.tcp_listen("127.0.0.1", 0)
+        try
+            timed.accept(listener, 0.0)
+            test.assert(false)
+        catch error: TimeoutError
+            test.assert(not listener.is_closed())
+        endtry
+        with client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+            with peer = timed.accept(listener, 0.0)
+                net.tcp_write(client, b"T")
+                test.assert_equal(decode(net.tcp_read(peer, 1)), "T")
+            endwith
+        endwith
+        listener.close()
+        try
+            timed.accept(listener, 0.0)
+            test.assert(false)
+        catch error: NetworkError
+        endtry
+    endwith
+    print("timed listener ABI ok")
+endfunc
+""", encoding="utf-8")
+    execute([xbn, "check", app], cwd=project)
+    if network:
+        execute(program(xbn, app, project, standalone), cwd=project, out=b"timed listener ABI ok\n")
+    print("  timed listener archive compatibility", flush=True)
 
 
 def main():
@@ -492,6 +650,8 @@ def main():
     smoke["add_program_options"](parser)
     parser.add_argument("--legacy-xbn", type=lambda p: Path(p).resolve(),
                         help="create TCP/UDP API archive with the older compiler")
+    parser.add_argument("--legacy-timed-xbn", type=lambda p: Path(p).resolve(),
+                        help="create timed accept archive with the pre-shared-listener compiler")
     parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
     args = parser.parse_args()
     options = smoke["program_options"](args)
@@ -506,6 +666,8 @@ def main():
         stdin_cases(args.xbn, work, args.standalone, options)
         socket_public_api(args.xbn, work, args.standalone, args.network or args.shared_tcp,
                        args.legacy_xbn)
+        timed_listener_archive(args.xbn, work, args.standalone, args.network or args.shared_tcp,
+                               args.legacy_timed_xbn)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
                                 ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),
@@ -544,6 +706,8 @@ def main():
              stderr_contains=("ValueError: thread trace marker", "stack.xbn:3:", "stack.xbn:6:", "stack.xbn:9:"), standalone=args.standalone)
         if args.network or args.shared_tcp:
             case(args.xbn, work, "shared-tcp", b"shared tcp ok\n", standalone=args.standalone)
+            sample = ROOT / "examples/tcp-worker-pool.xbn"
+            execute(program(args.xbn, sample, work, args.standalone), cwd=work, out=b"8 204\n")
         if args.network:
             sample = ROOT / "examples/udp-beacon.xbn"
             execute(program(args.xbn, sample, work, args.standalone), cwd=work,
