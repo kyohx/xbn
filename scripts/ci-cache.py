@@ -327,6 +327,31 @@ def measurement_limit(api, ref, keys, matched, kind=None):
     return max(0, min(BUDGET[target], capacity))
 
 
+def require_current_main(api, ref, keys):
+    if ref != MAIN:
+        return
+    commits = {key.rsplit("-", 1)[-1] for key in keys.values()}
+    remote = api.request("git/ref/heads/main")
+    obj = remote.get("object") if isinstance(remote, dict) else None
+    if (not isinstance(obj, dict) or remote.get("ref") != MAIN or obj.get("type") != "commit"
+            or not isinstance(obj.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", obj["sha"])
+            or commits != {obj["sha"]}):
+        raise ValueError("cache publication skipped: this commit is not current main")
+
+
+def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confirmed):
+    """Deletion acknowledgments are not evidence of released quota."""
+    for attempt in range(3):
+        _, entries, free, _, active, _ = cache_space(api, ref, keys, matched)
+        if (retired.isdisjoint(e["id"] for e in entries)
+                and set(confirmed) <= {e["id"] for e in active}
+                and free - reserved >= size):
+            return free - reserved
+        if attempt < 2:
+            time.sleep(0.5)
+    raise ValueError("cache retirement or released capacity not confirmed; stopping uploads")
+
+
 def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=()):
     """Reserve a completed archive; main may replace only its restored family."""
     if rotate and len(sizes) != 1:
@@ -341,6 +366,7 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
     if queue and sum(sizes[k] for k in queue) > free:
         victims = retirement_candidates(api, ref, owned, keep)
     admitted = {}
+    retired = set()
     for k in queue:
         capacity = free + sum(v[-1]["size_in_bytes"] for v in victims)
         if sizes[k] > capacity:
@@ -352,6 +378,8 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
             victims.append((3, old["created_at"], old["id"], old))
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
+            if rotate:
+                require_current_main(api, ref, keys)
             try:
                 api.request(f"actions/caches/{cache_id}", method="DELETE")
             except urllib.error.HTTPError as error:
@@ -359,7 +387,13 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
                     raise
                 error.close()
             observe(f"Retired {cache_id} ({('inactive ref', 'old generation', 'non-main cache', 'restored main replacement')[rank]})")
+            retired.add(cache_id)
             free += entry["size_in_bytes"]
+        if retired:
+            free = confirm_retirements(api, ref, keys, matched, retired, sizes[k],
+                                       sum(sizes[name] for name in admitted), confirmed)
+        if rotate:
+            require_current_main(api, ref, keys)
         free -= sizes[k]
         admitted[k] = {"key": keys[k], "matched": matched.get(k, ""),
                        "old_ids": [e["id"] for e in active if e["ref"] == ref and e["key"] == keys[k]]}
@@ -378,7 +412,10 @@ def save_inputs():
 def saved_entry(entries, ref, base):
     new = [e for e in entries if e["ref"] == ref and e["key"] == base["key"]
            and e["id"] not in base["old_ids"]]
-    return new[0] if len(new) == 1 and new[0].get("version") else None
+    if len(new) != 1 or not isinstance(new[0].get("version"), str) or not new[0]["version"].strip():
+        return None
+    size = new[0].get("size_in_bytes")
+    return new[0] if type(size) is int and size > 0 else None
 
 
 def prepare_save(api, state_path):
@@ -412,6 +449,7 @@ def prepare_save(api, state_path):
     pending = [k for k in keys if effective[k] != keys[k] and k not in state["attempted"]]
     if not pending:
         return {}
+    require_current_main(api, ref, keys)
     _, _, _, _, active, _ = cache_space(api, ref, keys, effective)
     # Cold families first; on main rotate the least recently published family
     # before newer ones, so fixed kind order cannot starve a growing archive.

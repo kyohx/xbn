@@ -320,9 +320,13 @@ class CacheAdmissionTest(unittest.TestCase):
         self.entries = []
         self.sequence = 0
         self.deleted = []
+        self.main_head = f"{2:040x}"
         self.api = Mock()
         self.api.caches.side_effect = lambda **kw: list(self.entries)
         def request(path, method="GET"):
+            if path == "git/ref/heads/main":
+                self.assertEqual(method, "GET")
+                return {"ref": CACHE.MAIN, "object": {"type": "commit", "sha": self.main_head}}
             if path.startswith("pulls/"):
                 return {"state": "closed" if path.endswith("123") else "open"}
             if path.startswith("branches/"):
@@ -472,6 +476,7 @@ class CacheAdmissionTest(unittest.TestCase):
         target = self.TARGETS[0]
         env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_REF": CACHE.MAIN,
                "STANDALONE_CACHE_ENABLED": "false"}
+        self.main_head = f"{10:040x}"
         for k, v in self.keys(target, 10).items():
             env.update({k.upper()+"_KEY": v, k.upper()+"_MATCH": v, k.upper()+"_PATHS": "folder"})
         with tempfile.TemporaryDirectory() as temp:
@@ -488,10 +493,11 @@ class CacheAdmissionTest(unittest.TestCase):
                     self.assertIsNone(CACHE.main())
                 probe.assert_called_once()
                 self.assertEqual(self.api.caches.call_count, 2)
-                self.api.request.assert_not_called()
+                self.api.request.assert_called_once_with("git/ref/heads/main")
                 self.assertFalse(output.exists())
 
     def slot_env(self, keys, matched, ref=CACHE.MAIN):
+        self.main_head = keys["rust"].rsplit("-", 1)[-1]
         env = {"GITHUB_REF": ref, "STANDALONE_CACHE_ENABLED": str("standalone" in keys).lower()}
         for k, key in keys.items():
             env.update({k.upper()+"_KEY": key, k.upper()+"_MATCH": matched.get(k, ""),
@@ -583,7 +589,12 @@ class CacheAdmissionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, old)), \
              patch.object(CACHE, "upload_bytes", return_value=800*self.MB):
             state = Path(temp)/"state"
-            with patch.object(self.api, "request", side_effect=urllib.error.URLError("lost")):
+            request = self.api.request.side_effect
+            def interrupted(path, method="GET"):
+                if method == "DELETE":
+                    raise urllib.error.URLError("lost")
+                return request(path, method)
+            with patch.object(self.api, "request", side_effect=interrupted):
                 with self.assertRaises(urllib.error.URLError):
                     CACHE.prepare_save(self.api, state)
             self.assertEqual(CACHE.prepare_save(self.api, state), {})
@@ -613,6 +624,89 @@ class CacheAdmissionTest(unittest.TestCase):
                 self.put(keys[kind], 500*self.MB)
             self.assertEqual(CACHE.prepare_save(self.api, state), {})
             self.assertLessEqual(sum(e["size_in_bytes"] for e in self.entries), CACHE.BUDGET[target])
+
+    def test_delete_visibility_retry_and_capacity_confirmation(self):
+        target = ("windows", "x86_64")
+        keys, old = self.keys(target, 2), self.keys(target, 1)
+        for mode in ("delayed", "invisible", "capacity"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                self.put(old["smoke"], 1200*self.MB)
+                stale = list(self.entries)
+                calls = 0
+                def inventory(**kw):
+                    nonlocal calls
+                    if not self.deleted:
+                        return list(self.entries)
+                    calls += 1
+                    if mode == "invisible" or mode == "delayed" and calls < 3:
+                        return stale
+                    if mode == "capacity":
+                        return list(self.entries) + [{"key": "unmanaged", "id": 999,
+                            "size_in_bytes": 9*CACHE.GB, "ref": CACHE.MAIN}]
+                    return list(self.entries)
+                self.api.caches.side_effect = inventory
+                state = Path(temp)/"state"
+                with patch.dict(os.environ, self.slot_env(keys, old)), \
+                     patch.object(CACHE, "upload_bytes", return_value=800*self.MB), \
+                     patch.object(CACHE.time, "sleep") as sleep:
+                    if mode == "delayed":
+                        self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"rust"})
+                    else:
+                        with self.assertRaisesRegex(ValueError, "released capacity not confirmed"):
+                            CACHE.prepare_save(self.api, state)
+                        self.assertEqual(json.loads(state.read_text())["pending"], ["rust", None])
+                        self.assertEqual(CACHE.prepare_save(self.api, state), {})
+                    self.assertEqual(calls, 3)
+                    self.assertEqual(sleep.call_count, 2)
+                self.assertEqual(len(self.deleted), 1)
+
+    def test_saved_entry_requires_unique_nonempty_archive(self):
+        target = ("windows", "x86_64")
+        key = self.keys(target, 2)["rust"]
+        entry = {"key": key, "id": 5, "ref": CACHE.MAIN, "version": "v", "size_in_bytes": 1}
+        base = save_base(key)
+        self.assertEqual(CACHE.saved_entry([entry], CACHE.MAIN, base), entry)
+        for size in (0, -1, None, True, "1", 1.0):
+            self.assertIsNone(CACHE.saved_entry([dict(entry, size_in_bytes=size)], CACHE.MAIN, base))
+        no_size = dict(entry)
+        del no_size["size_in_bytes"]
+        self.assertIsNone(CACHE.saved_entry([no_size], CACHE.MAIN, base))
+        self.assertIsNone(CACHE.saved_entry([dict(entry, version="")], CACHE.MAIN, base))
+        self.assertIsNone(CACHE.saved_entry([entry, dict(entry, id=6)], CACHE.MAIN, base))
+
+    def test_stale_main_and_changed_head_never_publish_or_retire(self):
+        target = ("windows", "x86_64")
+        keys, old = self.keys(target, 2), self.keys(target, 1)
+        self.put(old["rust"], 900*self.MB)
+        self.put(old["smoke"], 1200*self.MB)
+        self.put(old["standalone"], 50*self.MB)
+        for mode in ("stale", "changed", "unavailable"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                state = Path(temp)/"state"
+                env = self.slot_env(keys, old)
+                def measured(kind, limit):
+                    self.main_head = f"{3:040x}"
+                    return 800*self.MB
+                request = self.api.request.side_effect
+                def unavailable(path, method="GET"):
+                    if path == "git/ref/heads/main" and mode == "unavailable":
+                        raise urllib.error.URLError("unavailable")
+                    return request(path, method)
+                if mode == "stale":
+                    self.main_head = f"{3:040x}"
+                with patch.dict(os.environ, env), patch.object(CACHE, "upload_bytes", side_effect=measured) as probe, \
+                     patch.object(self.api, "request", side_effect=unavailable):
+                    with self.assertRaises((ValueError, urllib.error.URLError)):
+                        CACHE.prepare_save(self.api, state)
+                    if mode == "changed":
+                        probe.assert_called_once()
+                        self.assertEqual(json.loads(state.read_text())["pending"], ["rust", None])
+                    else:
+                        probe.assert_not_called()
+                self.assertFalse(self.deleted)
 
     def test_slot_cli_publishes_same_multiline_paths_as_measurement(self):
         target = ("windows", "x86_64")
@@ -660,6 +754,7 @@ class CacheAdmissionTest(unittest.TestCase):
             self.deleted.clear()
             k = rng.choice(CACHE.KINDS)
             keys, old = self.keys(t, 9), self.keys(t, 1)
+            self.main_head = keys["rust"].rsplit("-", 1)[-1]
             matched = old if rng.random() < .8 else {}
             for generation in range(1, 5):
                 for kind in CACHE.KINDS:
