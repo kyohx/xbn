@@ -47,7 +47,6 @@ enum Object {
     Regex(regex::Regex),
     DateTime(chrono::DateTime<chrono::Utc>),
     Duration(chrono::TimeDelta),
-    TcpStream(Option<std::net::TcpStream>),
     TcpListener(Option<std::net::TcpListener>),
     UdpSocket(Option<std::net::UdpSocket>),
     OpaqueNative(library_sdk::OpaqueNative),

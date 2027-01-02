@@ -251,11 +251,6 @@ operations! {
     ThreadClose,
     ThreadCount,
     ThreadState,
-    TcpShare,
-    TcpSharedRead,
-    TcpSharedWrite,
-    TcpSharedClose,
-    TcpSharedIsClosed,
     TcpAcceptTimeout,
 }
 
@@ -370,8 +365,7 @@ impl Operation {
         match self {
             ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
             | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
-            TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
-            | TcpSharedIsClosed => "xb_shared_tcp_op",
+            TcpRead | TcpWrite => "xb_tcp_op",
             TcpAcceptTimeout => "xb_tcp_accept_timeout",
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
@@ -384,7 +378,7 @@ impl Operation {
             | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir
             | FilesCreateDir | FilesReadLine | FilesLines | FilesSize | FilesCopy | FilesRename
             | FilesRemove => "xb_files_op",
-            TcpConnect | TcpRead | TcpWrite | TcpClose | TcpListen | TcpAccept | TcpLocalPort
+            TcpConnect | TcpClose | TcpListen | TcpAccept | TcpLocalPort
             | UdpBind | UdpLocalPort | UdpSend | UdpRecv | UdpClose => "xb_net_op",
             Input | ReadLine => "xb_console_op",
             IntToFloat | Numeric | FloatNegate | BitNot | IntCast | FloatCast | BoolCast
@@ -420,5 +414,42 @@ impl Operation {
             ArrayUpdate => "xb_array_update",
             _ => "xb_collection_op",
         }
+    }
+}
+
+#[cfg(test)]
+mod tcp_abi_tests {
+    use super::{
+        Operation,
+        standard::{Module, PublicType},
+    };
+
+    #[test]
+    fn tcp_public_api_preserves_released_operation_ids() {
+        use Operation::*;
+        for (id, op, symbol) in [
+            (69, TcpConnect, "xb_net_op"),
+            (70, TcpRead, "xb_tcp_op"),
+            (71, TcpWrite, "xb_tcp_op"),
+            (72, TcpClose, "xb_net_op"),
+            (73, TcpListen, "xb_net_op"),
+            (74, TcpAccept, "xb_net_op"),
+            (75, TcpLocalPort, "xb_net_op"),
+            (153, IsClosed, "xb_collection_op"),
+            (229, TcpAcceptTimeout, "xb_tcp_accept_timeout"),
+        ] {
+            assert_eq!(Operation::from_word(id), Some(op));
+            assert_eq!(op as i64, id);
+            assert_eq!(op.runtime_symbol(), symbol);
+        }
+        assert_eq!(
+            PublicType::named(Module::Net, "TcpStream"),
+            Some(PublicType::TcpStream)
+        );
+        assert!(PublicType::named(Module::Net, "SharedTcpStream").is_none());
+        assert!(Module::Net.functions("tcp_share").next().is_none());
+        assert_eq!(Module::Net.functions("tcp_read").count(), 1);
+        assert_eq!(Module::Net.functions("tcp_write").count(), 1);
+        assert_eq!(Operation::from_word(230), None);
     }
 }

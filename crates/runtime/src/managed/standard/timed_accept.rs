@@ -1,5 +1,6 @@
 //! A timed accept uses readiness waiting, not a background accept that could
 //! consume a connection after the caller has timed out.
+use super::socket_readiness::{self, Direction, Wait};
 use super::*;
 use std::{
     net::{TcpListener, TcpStream},
@@ -67,8 +68,8 @@ fn accept(listener: &TcpListener, until: Instant) -> Result<TcpStream, i32> {
         first = false;
         match listener.accept() {
             Ok((stream, _)) => {
-                // Inheritance of nonblocking mode differs between OSes.
-                stream.set_nonblocking(false).map_err(|_| NETWORK_ERROR)?;
+                // Both accepted and connected TCP streams enter the same
+                // nonblocking resource constructor before publication.
                 return Ok(stream);
             }
             Err(error)
@@ -88,56 +89,11 @@ fn accept(listener: &TcpListener, until: Instant) -> Result<TcpStream, i32> {
     }
 }
 
-// poll/WSAPoll take bounded millisecond timeouts on some supported systems.
-// Round up so a sub-millisecond wait does not become a busy poll.
-fn wait_milliseconds(remaining: Duration) -> i32 {
-    remaining
-        .as_nanos()
-        .div_ceil(1_000_000)
-        .min(i32::MAX as u128) as i32
-}
-
-#[cfg(unix)]
 fn wait_readable(listener: &TcpListener, remaining: Duration) -> Result<(), i32> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let ms = i64::from(wait_milliseconds(remaining));
-    let timeout = Timespec {
-        tv_sec: ms / 1000,
-        tv_nsec: ((ms % 1000) * 1_000_000) as _,
-    };
-    let mut fds = [PollFd::new(listener, PollFlags::IN)];
-    match poll(&mut fds, Some(&timeout)) {
-        Ok(0) | Err(rustix::io::Errno::INTR) => Ok(()),
-        Ok(_) if fds[0].revents().contains(PollFlags::IN) => Ok(()),
+    match socket_readiness::wait(listener, Direction::Read, remaining)? {
+        Wait::TimedOut | Wait::Interrupted => Ok(()),
+        Wait::Events(events) if events.readable() => Ok(()),
         _ => Err(NETWORK_ERROR),
-    }
-}
-
-#[cfg(windows)]
-fn wait_readable(listener: &TcpListener, remaining: Duration) -> Result<(), i32> {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{
-        POLLRDNORM, SOCKET_ERROR, WSAEINTR, WSAGetLastError, WSAPOLLFD, WSAPoll,
-    };
-    let mut fd = WSAPOLLFD {
-        fd: listener.as_raw_socket() as _,
-        events: POLLRDNORM,
-        revents: 0,
-    };
-    // SAFETY: the borrowed listener keeps the socket live, fd is a fully
-    // initialized one-element writable array for the duration of WSAPoll.
-    let status = unsafe { WSAPoll(&mut fd, 1, wait_milliseconds(remaining)) };
-    if status == SOCKET_ERROR {
-        // SAFETY: read the last Winsock error immediately on the calling thread.
-        if unsafe { WSAGetLastError() } == WSAEINTR {
-            return Ok(());
-        }
-        return Err(NETWORK_ERROR);
-    }
-    if status == 0 || fd.revents & POLLRDNORM != 0 {
-        Ok(())
-    } else {
-        Err(NETWORK_ERROR)
     }
 }
 
@@ -153,7 +109,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
     let mut mode = Nonblocking::enter(listener)?;
     let result = accept(mode.socket(), until);
     mode.restore()?;
-    Ok(object(Object::TcpStream(Some(result?))))
+    TcpConnection::object(result?)
 }
 
 #[cfg(test)]
@@ -167,9 +123,12 @@ mod tests {
         }
         assert!(timeout_deadline(0.0).is_ok());
         assert!(timeout_deadline(0.1).is_ok());
-        assert_eq!(wait_milliseconds(Duration::from_nanos(1)), 1);
-        assert_eq!(wait_milliseconds(Duration::from_micros(1001)), 2);
-        assert_eq!(wait_milliseconds(Duration::MAX), i32::MAX);
+        assert_eq!(socket_readiness::milliseconds(Duration::from_nanos(1)), 1);
+        assert_eq!(
+            socket_readiness::milliseconds(Duration::from_micros(1001)),
+            2
+        );
+        assert_eq!(socket_readiness::milliseconds(Duration::MAX), i32::MAX);
     }
 
     #[test]
@@ -211,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn positive_timeout_waits_for_arrival_and_returns_blocking_stream() {
+    fn positive_timeout_waits_for_arrival_and_accepts_unified_stream() {
         let mut listener = Some(TcpListener::bind(("127.0.0.1", 0)).unwrap());
         let addr = listener.as_ref().unwrap().local_addr().unwrap();
         let peer = std::thread::spawn(move || {
@@ -221,17 +180,14 @@ mod tests {
             stream.write_all(b"K").unwrap();
         });
         let mut mode = Nonblocking::enter(&mut listener).unwrap();
-        let mut stream = accept(mode.socket(), timeout_deadline(5.0).unwrap()).unwrap();
+        let stream = accept(mode.socket(), timeout_deadline(5.0).unwrap()).unwrap();
         mode.restore().unwrap();
-        // A nonblocking accepted socket would return WouldBlock before the
-        // delayed write. The explicit blocking-mode restoration prevents it.
-        use std::io::Read;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut data = [0];
-        stream.read_exact(&mut data).unwrap();
-        assert_eq!(data, *b"K");
+        let stream = TcpConnection::new(stream).unwrap();
+        // Public accepted connections wait for data even though their OS
+        // socket mode is nonblocking.
+        let data = stream.read(1).unwrap();
+        let handle = unsafe { Handle::from_owned_word(data) }.unwrap();
+        assert!(matches!(&*handle.borrow(), Object::Bytes(b) if b == b"K"));
         peer.join().unwrap();
     }
 }

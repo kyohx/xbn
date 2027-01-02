@@ -23,7 +23,7 @@ struct ChatOptions
 endstruct
 
 ' 改行まで1件のメッセージを読み取る。何も受信せず切断されたら null を返す。
-func receive_message(tcpstream: net.SharedTcpStream) -> str?
+func receive_message(tcpstream: net.TcpStream) -> str?
     ' TCP が一度に返す範囲とメッセージの境界は別なので、LF まで読む。
     let message = b""
     while true
@@ -63,7 +63,7 @@ endstruct
 
 ' 受信ワーカーに必要な共有接続、通知先、通信形式をまとめる。
 struct ReceiveArgs
-    peer: net.SharedTcpStream
+    peer: net.TcpStream
     events: thread.Sender[ChatEvent]
     peer_id: int
     server_frames: bool
@@ -71,7 +71,7 @@ endstruct
 
 ' サーバーが管理する参加者の接続と受信ワーカー。
 struct ChatPeer
-    connection: net.SharedTcpStream
+    connection: net.TcpStream
     reader: thread.Thread[void]
 endstruct
 
@@ -135,14 +135,14 @@ func receive_peer(args: ReceiveArgs)
 endfunc
 
 ' クライアントからサーバーへ本文1行を送信する。
-func send_message(peer: net.SharedTcpStream, message: str)
+func send_message(peer: net.TcpStream, message: str)
     let data = encode(message)
     append(data, 10)
     net.tcp_write(peer, data)
 endfunc
 
 ' サーバーからクライアントへ送信元と本文を2行で送信する。
-func send_packet(peer: net.SharedTcpStream, sender: str, message: str)
+func send_packet(peer: net.TcpStream, sender: str, message: str)
     net.tcp_write(peer, encode(sender + "\n" + message + "\n"))
 endfunc
 
@@ -186,7 +186,7 @@ endfunc
 
 ' 参加したクライアントを登録し、その受信ワーカーを開始する。
 func add_peer(peers: dict[int, ChatPeer], listener: net.TcpListener, events: thread.Sender[ChatEvent], id: int) -> bool
-    let peer = net.tcp_share(net.tcp_accept(listener, timeout=ACCEPT_TIMEOUT))
+    let peer = net.tcp_accept(listener, timeout=ACCEPT_TIMEOUT)
     if len(peers) >= MAX_CLIENTS then
         with refused = peer
             try
@@ -285,7 +285,7 @@ func server_chat(listener: net.TcpListener)
 endfunc
 
 ' クライアントは入力と受信を別ワーカーに任せ、main は送信と表示を行う。
-func client_chat(peer: net.SharedTcpStream)
+func client_chat(peer: net.TcpStream)
     let channel = thread.channel[ChatEvent](16)
     let tx = channel.take_sender()
     let rx = channel.take_receiver()
@@ -373,7 +373,7 @@ func main()
                     server_chat(listener)
                 endwith
             case Mode.Client
-                with peer = net.tcp_share(net.tcp_connect(HOST, options.port))
+                with peer = net.tcp_connect(HOST, options.port)
                     client_chat(peer)
                 endwith
         endswitch

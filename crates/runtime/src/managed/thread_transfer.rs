@@ -101,7 +101,7 @@ enum Node {
     Exception(exceptions::Exception),
     Sender(Sender),
     Receiver(Receiver),
-    SharedTcp(standard::SharedTcp),
+    TcpConnection(standard::TcpConnection),
 }
 
 pub(super) struct Graph {
@@ -168,8 +168,8 @@ impl Encoder {
                     Node::Sender(s.share()?)
                 } else if let Some(r) = v.thread_ref::<Receiver>() {
                     Node::Receiver(r.share()?)
-                } else if let Some(socket) = v.thread_ref::<standard::SharedTcp>() {
-                    Node::SharedTcp(socket.clone())
+                } else if let Some(socket) = v.thread_ref::<standard::TcpConnection>() {
+                    Node::TcpConnection(socket.clone())
                 } else {
                     return Err(VALUE_ERROR);
                 }
@@ -182,11 +182,11 @@ impl Encoder {
 impl Graph {
     // Only invoked at worker start, never for ordinary channel payloads.
     // Weak references do not prolong the connection after argument cleanup.
-    pub(super) fn shared_tcp_refs(&self) -> Vec<standard::WeakSharedTcp> {
+    pub(super) fn tcp_refs(&self) -> Vec<standard::WeakTcpConnection> {
         self.nodes
             .iter()
             .filter_map(|(node, _)| match node {
-                Node::SharedTcp(socket) => Some(socket.downgrade()),
+                Node::TcpConnection(socket) => Some(socket.downgrade()),
                 _ => None,
             })
             .collect()
@@ -254,7 +254,7 @@ impl Graph {
                 Node::Exception(e) => Object::Exception(e.clone()),
                 Node::Sender(s) => Object::thread_resource(s.share()?),
                 Node::Receiver(r) => Object::thread_resource(r.share()?),
-                Node::SharedTcp(socket) => Object::thread_resource(socket.clone()),
+                Node::TcpConnection(socket) => Object::thread_resource(socket.clone()),
             };
             heap.handles.push(Handle::new_classified(value, *tracked));
         }
@@ -474,10 +474,10 @@ mod tests {
 
 #[cfg(test)]
 impl Graph {
-    pub(super) fn malformed_with_shared_tcp_for_test(socket: standard::SharedTcp) -> Self {
+    pub(super) fn malformed_with_tcp_for_test(socket: standard::TcpConnection) -> Self {
         let mut graph = Self::malformed_for_test();
         let index = graph.nodes.len();
-        graph.nodes.push((Node::SharedTcp(socket), false));
+        graph.nodes.push((Node::TcpConnection(socket), false));
         let Node::Record(fields) = &mut graph.nodes[0].0 else {
             unreachable!()
         };

@@ -498,11 +498,6 @@ pub(super) fn worker_operation(op: Operation) -> bool {
         | FilesListDir
         | FilesCreateDir
         | TcpConnect
-        | TcpShare
-        | TcpSharedRead
-        | TcpSharedWrite
-        | TcpSharedClose
-        | TcpSharedIsClosed
         | TcpRead
         | TcpWrite
         | TcpClose

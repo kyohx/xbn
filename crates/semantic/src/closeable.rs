@@ -32,17 +32,8 @@ pub(super) fn close_op(ty: &Type) -> Option<Operation> {
         Type::Standard(PublicType::TcpStream | PublicType::TcpListener) => {
             Some(Operation::TcpClose)
         }
-        Type::Standard(PublicType::SharedTcpStream) => Some(Operation::TcpSharedClose),
         Type::Standard(PublicType::UdpSocket) => Some(Operation::UdpClose),
         _ => None,
-    }
-}
-
-pub(super) fn is_closed_op(ty: &Type) -> Operation {
-    if matches!(ty, Type::Standard(PublicType::SharedTcpStream)) {
-        Operation::TcpSharedIsClosed
-    } else {
-        Operation::IsClosed
     }
 }
 
@@ -57,7 +48,7 @@ pub(super) fn handle_method(
     };
     let selected = match name.text.as_str() {
         "close" => (op, Type::Void),
-        "is_closed" => (is_closed_op(&receiver.ty), Type::Bool),
+        "is_closed" => (Operation::IsClosed, Type::Bool),
         _ => return Ok(None),
     };
     if !actual.values.is_empty() {

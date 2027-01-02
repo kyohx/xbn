@@ -229,7 +229,7 @@ impl Analyzer<'_, '_> {
                     || closeable::close_op(&receiver.ty).is_some()
                 {
                     return Ok(Some(collections::builtin(
-                        closeable::is_closed_op(&receiver.ty),
+                        Operation::IsClosed,
                         vec![receiver],
                         Type::Bool,
                         span,

@@ -138,7 +138,10 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word], pending: *mut 
             Object::NativeStream(stream) => stream.is_closed(),
             Object::File(file) => file.is_none(),
             Object::FileLines(lines) => lines.is_closed(),
-            Object::TcpStream(socket) => socket.is_none(),
+            value @ Object::ThreadResource(_) => value
+                .thread_ref::<standard::TcpConnection>()
+                .ok_or(VALUE_ERROR)?
+                .closed(),
             Object::TcpListener(socket) => socket.is_none(),
             Object::UdpSocket(socket) => socket.is_none(),
             _ => return Err(VALUE_ERROR),
