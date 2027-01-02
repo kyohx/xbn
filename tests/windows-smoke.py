@@ -65,8 +65,9 @@ def main():
     SMOKE.run(thread_args, stdout=None, timeout=600)
     # Run examples once with the development compiler, not again in the no-tools suite.
     if shutil.which("cargo") is not None:
-        SMOKE.run([sys.executable, TESTS / "examples-smoke.py", args.xbn.resolve(strict=True), "--build-once"],
-                  stdout=None, timeout=600)
+        output = SMOKE.run([sys.executable, TESTS / "examples-smoke.py", args.xbn.resolve(strict=True), "--build-once"],
+                           stdout=None, timeout=600)
+        print(output.decode("utf-8").rstrip(), flush=True)
     print("Windows standard library smoke tests passed", flush=True)
 
 

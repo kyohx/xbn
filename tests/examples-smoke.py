@@ -39,6 +39,41 @@ def check_examples(xbn: Path, work: Path, *, build_once=False):
     ):
         expect(program(name), output=output)
 
+    # Game events can arrive in any order across workers; each worker's
+    # events must stay ordered, with final scores matching its discoveries.
+    treasure = program("thread-treasure")
+    for args, searches in (((), 10), (("1",), 1)):
+        result = run([*treasure, *args], stdout=None).decode("utf-8").splitlines()
+        assert result[0] == f"宝探しレース！ 二人で{searches}回ずつ探索します。"
+        assert len(result) == 2 * searches + 4, result
+        names = ("アオ", "ミドリ")
+        progress = {name: (0, 0, 0) for name in names}
+        for line in result[1:-3]:
+            match = re.fullmatch(r"(アオ|ミドリ): ([0-9]+)回目、金貨 ([0-9]+)枚、宝石 ([0-9]+)個", line)
+            assert match, line
+            name, step, coins, jewels = match.groups()
+            step, coins, jewels = int(step), int(coins), int(jewels)
+            old_step, old_coins, old_jewels = progress[name]
+            assert step == old_step + 1
+            assert (coins - old_coins, jewels - old_jewels) in ((0, 0), (1, 0), (0, 1))
+            progress[name] = (step, coins, jewels)
+        scores = []
+        for name, line in zip(names, result[-3:-1]):
+            step, coins, jewels = progress[name]
+            assert step == searches
+            score = coins + 5 * jewels
+            scores.append(score)
+            assert line == f"{name}: 金貨 {coins}枚、宝石 {jewels}個、{score}点"
+        if scores[0] == scores[1]:
+            assert result[-1] == "引き分け！"
+        else:
+            winner = names[0] if scores[0] > scores[1] else names[1]
+            assert result[-1] == f"{winner}の勝ち！"
+
+    treasure_usage = "使い方: xbn run examples/thread-treasure.xbn -- <探索回数 1〜100>\n"
+    expect(treasure, "0", output=treasure_usage, status=1)
+    expect(treasure, "101", output=treasure_usage, status=1)
+
     data = work / "data"
     data.mkdir()
     (data / "sales.txt").write_bytes(b"100\n250\n")
@@ -59,27 +94,27 @@ def check_examples(xbn: Path, work: Path, *, build_once=False):
     invalid.write_bytes(b"9223372036854775807\n1\n")
     expect(sales, invalid, output="売上の合計が整数の範囲を超えました。\n", status=1)
 
-    # The synthetic forecast tests decoding/formatting without a real HTTP request.
+    # The debug option tests decoding/formatting without a real HTTP request.
     weather = program("weather")
     forecast = EXAMPLES / "data/forecast.json"
-    expect(weather, "--file", forecast, output=(
+    expect(weather, "--debug", forecast, output=(
         "サンプル気象台  2026-12-20T09:00:00+09:00 発表\n\n"
         "天気\n  サンプル地域\n    2026-12-20  晴れ\n\n"
         "降水確率（日本時間・6時間ごと）\n  サンプル地域\n    2026-12-20T12:00  10%\n"
     ))
     bad_forecast = work / "bad.json"
     bad_forecast.write_bytes(b"[]")
-    expect(weather, "--file", bad_forecast,
+    expect(weather, "--debug", bad_forecast,
            output="予報データの形式、または予報エリアコードを確認してください。\n", status=1)
     payload = json.loads(forecast.read_text(encoding="utf-8"))
     payload[0]["timeSeries"] = []
     bad_forecast.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    expect(weather, "--file", bad_forecast,
+    expect(weather, "--debug", bad_forecast,
            output="予報データの形式、または予報エリアコードを確認してください。\n", status=1)
     payload = json.loads(forecast.read_text(encoding="utf-8"))
     payload[0]["timeSeries"][0]["areas"][0]["weathers"] = []
     bad_forecast.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    expect(weather, "--file", bad_forecast, output=(
+    expect(weather, "--debug", bad_forecast, output=(
         "サンプル気象台  2026-12-20T09:00:00+09:00 発表\n\n天気\n"
         "予報データの形式、または予報エリアコードを確認してください。\n"
     ), status=1)

@@ -38,7 +38,7 @@ endstruct
 func usage(exit_code: int = 0)
     print("使い方: weather <予報エリアコード>")
     print("例: 130000（東京都）、270000（大阪府）、340000（広島県）")
-    print("保存済みJSON: weather --file <ファイル>")
+    print("デバッグ用: weather --debug <保存済みJSON>")
     print("エリアコード一覧: https://www.jma.go.jp/bosai/common/const/area.json の offices")
     system.exit(exit_code)
 endfunc
@@ -120,10 +120,10 @@ func main()
         return
     endif
     try
-        if len(args) == 2 and args[0] == "--file" then
-            print_forecast(parse_forecast(files.read_text(args[1])))
-        elseif len(args) == 1 and regex.is_match("^[0-9]{6}$", args[0]) then
+        if len(args) == 1 and regex.is_match("^[0-9]{6}$", args[0]) then
             print_forecast(fetch_forecast(args[0]))
+        elseif len(args) == 2 and args[0] == "--debug" then
+            print_forecast(parse_forecast(files.read_text(args[1])))
         else
             usage(2)
         endif
