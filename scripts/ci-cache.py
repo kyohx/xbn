@@ -357,7 +357,8 @@ def cache_space(api, ref, keys, matched):
         kind = family(e["key"])[2]
         newest[e["ref"], kind] = e["id"]
         if e["key"].startswith(keys[kind].rsplit("-", 1)[0] + "-"):
-            newest[e["ref"], kind, "compatible", e["version"]] = e["id"]
+            version = e.get("version")
+            newest[e["ref"], kind, "compatible", version if isinstance(version, str) else None] = e["id"]
         if e["key"] == matched.get(kind) or e["key"] == keys[kind]:
             keep.add(e["id"])
     keep.update(newest.values())
@@ -433,6 +434,10 @@ def replacement_victim(ref, keys, matched, active, kind):
 
 def measurement_limit(api, ref, keys, matched, kind=None):
     target, _, free, owned, active, keep = cache_space(api, ref, keys, matched)
+    if kind is not None and ref == MAIN and primary_exists(active, ref, keys[kind]):
+        # Same-key different-version saves can succeed, but they must fit
+        # without retiring anything: the service may reject an immutable key.
+        return max(0, min(BUDGET[target], free))
     # For main, staleness changes the retirement order, not the total
     # available capacity. No need to query it during this read-only preflight.
     victims = retirement_candidates(api, ref, owned, keep, check_stale=ref != MAIN)
@@ -466,6 +471,12 @@ def confirm_retirements(api, ref, keys, matched, retired, size, reserved, confir
     raise ValueError("cache retirement or released capacity not confirmed; stopping uploads")
 
 
+def primary_exists(active, ref, key):
+    # The service's archive version is opaque. An existing primary key may
+    # reject another save as immutable, even if the preceding restore missed.
+    return any(e["ref"] == ref and e["key"] == key for e in active)
+
+
 def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, confirmed=(), commit=None):
     """Reserve a completed archive; main may replace only one protected archive of the same family."""
     if rotate and len(sizes) != 1:
@@ -476,6 +487,8 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
     # Attempt missing families before refreshing working snapshots.
     queue = sorted(sizes, key=lambda k: (bool(matched.get(k)), KINDS.index(k)))
     queue = [k for k in queue if sizes[k] <= BUDGET[target]]
+    if rotate and ref == MAIN:
+        queue = [k for k in queue if sizes[k] <= free or not primary_exists(active, ref, keys[k])]
     victims = []
     if queue and sum(sizes[k] for k in queue) > free:
         victims = retirement_candidates(api, ref, owned, keep)
@@ -492,10 +505,23 @@ def admission(api, ref, keys, sizes, matched, observe=print, *, rotate=False, co
             victims.append((3 if matched.get(k) else 4, old["created_at"], old["id"], old))
         while free < sizes[k]:
             rank, _, cache_id, entry = victims.pop(0)
+            if rotate and ref == MAIN:
+                # The primary may have appeared since admission measured it.
+                # Recheck before DELETE, not after an immutable upload fails.
+                _, _, current_free, _, current_active, _ = cache_space(api, ref, keys, matched)
+                if not set(confirmed) <= {e["id"] for e in current_active}:
+                    raise ValueError("a previously confirmed cache disappeared; stopping uploads")
+                if primary_exists(current_active, ref, keys[k]):
+                    if retired:
+                        raise ValueError("primary archive appeared after retirement; stopping uploads")
+                    if current_free >= sizes[k]:
+                        free = current_free
+                        break
+                    observe(f"Cache admission: {k} primary archive already exists; skipped")
+                    return {}
             if rank == 4:
                 # A cold migration must still be cold in the fresh inventory:
                 # do not retire a fallback if a compatible archive has appeared.
-                _, _, current_free, _, current_active, _ = cache_space(api, ref, keys, matched)
                 if current_free >= sizes[k]:
                     free = current_free
                     break
@@ -577,6 +603,8 @@ def prepare_save(api, state_path):
         return {}
     require_current_main(api, ref, commit)
     _, _, _, _, active, _ = cache_space(api, ref, keys, effective)
+    if not set(state["saved"].values()) <= {e["id"] for e in active}:
+        raise ValueError("a previously confirmed cache disappeared; stopping uploads")
     # Cold families first; on main rotate the least recently published family
     # before newer ones, so fixed kind order cannot starve a growing archive.
     newest = {k: max((e["created_at"] for e in active if e["ref"] == ref
@@ -588,6 +616,9 @@ def prepare_save(api, state_path):
         started = time.monotonic()
         limit = measurement_limit(api, ref, keys, effective, k)
         print(f"Cache preflight: {k} limit={limit} bytes; {time.monotonic() - started:.3f}s", flush=True)
+        if limit < reserved_upload_bytes(0):
+            print(f"Cache measurement: {k} cannot fit; skipped without compression", flush=True)
+            continue
         started = time.monotonic()
         size = upload_bytes(os.environ[k.upper() + "_PATHS"], limit)
         elapsed = time.monotonic() - started

@@ -797,13 +797,92 @@ class CacheAdmissionTest(unittest.TestCase):
         self.put(old["rust"], 900*self.MB)
         self.put(old["smoke"], 1200*self.MB)
         initial = list(self.entries)
-        self.put(keys["rust"], self.MB)
+        self.put(self.keys(target, 3, recipe="new")["rust"], self.MB)
         later = list(self.entries)
         self.api.caches.side_effect = [initial, later]
         with self.assertRaisesRegex(ValueError, "incompatible replacement"):
             CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
                             rotate=True, commit=self.main_head)
         self.assertFalse(self.deleted)
+
+    def test_cold_rotation_stops_when_confirmed_archive_disappears_before_deletion(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2, recipe="new")
+        for capacity_grew in (False, True):
+            with self.subTest(capacity_grew=capacity_grew):
+                self.entries.clear()
+                self.deleted.clear()
+                self.put(old["rust"], 900*self.MB)
+                confirmed = self.put(keys["smoke"], 1200*self.MB)
+                initial = list(self.entries)
+                self.entries.pop()
+                if not capacity_grew:
+                    # A different ID consumes the space of the lost upload.
+                    self.put(keys["smoke"], 1200*self.MB)
+                later = list(self.entries)
+                self.api.caches.side_effect = [initial, later]
+                with self.assertRaisesRegex(ValueError, "previously confirmed cache disappeared"):
+                    CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB},
+                                    {"smoke": keys["smoke"]}, rotate=True,
+                                    commit=self.main_head, confirmed=[confirmed])
+                self.assertFalse(self.deleted)
+
+    def test_existing_primary_allows_only_non_destructive_save(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        old_id = self.put(old["rust"], 750*self.MB)
+        self.put(keys["rust"], 800*self.MB)
+        self.put(old["smoke"], 700*self.MB)
+        self.assertEqual(CACHE.measurement_limit(self.api, CACHE.MAIN, keys, {}, "rust"), 100*self.MB)
+        self.assertEqual(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                                         rotate=True, commit=self.main_head), {})
+        self.assertFalse(self.deleted)
+        # A proven full measurement fitting without deletion can still save
+        # an archive with another server-side version.
+        result = CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 50*self.MB}, {},
+                                 rotate=True, commit=self.main_head)
+        self.assertEqual(set(result), {"rust"})
+        self.assertFalse(self.deleted)
+        # Missing version metadata is not evidence that another upload is safe.
+        self.entries[1].pop("version")
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, self.slot_env(keys, {})), \
+             patch.object(CACHE, "upload_bytes",
+                          side_effect=lambda k, limit: (800*self.MB if k == "rust" else 50*self.MB)
+                          if (800*self.MB if k == "rust" else 50*self.MB) <= limit else None) as probe:
+            state = Path(temp)/"state"
+            # Rust's existing primary cannot cause a deletion; other family
+            # still gets admission and no protected archive is retired.
+            self.assertEqual(set(CACHE.prepare_save(self.api, state)), {"smoke"})
+            self.assertEqual([c.args[0] for c in probe.call_args_list], ["rust", "smoke"])
+            self.assertFalse(self.deleted)
+            self.assertIn(old_id, [e["id"] for e in self.entries])
+
+    def test_primary_appears_just_before_ordinary_retirement(self):
+        target = ("windows", "x86_64")
+        old, keys = self.keys(target, 1), self.keys(target, 2)
+        self.put(old["rust"], 750*self.MB)
+        self.put(self.keys(target, 3)["rust"], 800*self.MB)
+        self.put(old["smoke"], 700*self.MB)
+        initial = list(self.entries)
+        self.put(keys["rust"], self.MB)
+        self.api.caches.side_effect = [initial, list(self.entries)]
+        self.assertEqual(CACHE.admission(self.api, CACHE.MAIN, keys, {"rust": 800*self.MB}, {},
+                                         rotate=True, commit=self.main_head), {})
+        self.assertFalse(self.deleted)
+
+    def test_primary_with_no_space_skips_compression(self):
+        target = ("windows", "x86_64")
+        keys = self.keys(target, 2)
+        self.put(keys["rust"], 800*self.MB)
+        self.put(keys["smoke"], 1550*self.MB)
+        del keys["standalone"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,
+                self.slot_env(keys, {"smoke": keys["smoke"]})), \
+             patch.object(CACHE, "upload_bytes") as probe:
+            self.assertEqual(CACHE.prepare_save(self.api, Path(temp)/"state"), {})
+            probe.assert_not_called()
+            self.assertFalse(self.deleted)
 
     def assert_upload_unconfirmed(self, state):
         output = io.StringIO()
