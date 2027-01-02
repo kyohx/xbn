@@ -52,10 +52,9 @@ enum Object {
     UdpSocket(Option<std::net::UdpSocket>),
     OpaqueNative(library_sdk::OpaqueNative),
     NativeStream(library_sdk::NativeStream),
-    Thread(threads::ThreadHandle),
-    Channel(threads::Channel),
-    Sender(threads::Sender),
-    Receiver(threads::Receiver),
+    // These leaf payloads use typed vtables so the ordinary allocation drop
+    // path does not keep the unused thread runtime alive at link time.
+    ThreadResource(threads::Resource),
 }
 
 fn object(value: Object) -> Word {

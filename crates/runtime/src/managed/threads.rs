@@ -12,6 +12,37 @@ use xb_abi::{
     TIMEOUT_ERROR,
 };
 
+// Only these independent, Send-only thread resources may enter this leaf.
+// The concrete destructor is selected by the boxed payload's vtable; normal
+// (non-threaded) Object destruction has no reference to those destructors.
+pub(super) struct Resource(Box<dyn std::any::Any + Send>);
+
+pub(super) trait ResourceType: std::any::Any + Send {}
+impl ResourceType for ThreadHandle {}
+impl ResourceType for Channel {}
+impl ResourceType for Sender {}
+impl ResourceType for Receiver {}
+
+impl Object {
+    pub(super) fn thread_resource<T: ResourceType>(value: T) -> Self {
+        Self::ThreadResource(Resource(Box::new(value)))
+    }
+
+    pub(super) fn thread_ref<T: ResourceType>(&self) -> Option<&T> {
+        match self {
+            Self::ThreadResource(value) => value.0.downcast_ref(),
+            _ => None,
+        }
+    }
+
+    fn thread_mut<T: ResourceType>(&mut self) -> Option<&mut T> {
+        match self {
+            Self::ThreadResource(value) => value.0.downcast_mut(),
+            _ => None,
+        }
+    }
+}
+
 struct Queue {
     items: VecDeque<Arc<Graph>>,
     receiving: bool,
@@ -449,7 +480,7 @@ fn spawn_graph(
         .map_err(|_| PROCESS_ERROR)?;
     response.recv().map_err(|_| PROCESS_ERROR)??;
     reserved.handed_off = true;
-    Ok(object(Object::Thread(ThreadHandle(
+    Ok(object(Object::thread_resource(ThreadHandle(
         reserved.worker.clone(),
     ))))
 }
@@ -571,17 +602,17 @@ unsafe fn execute(op: Operation, args: &[Word], pending: *mut Word) -> Result<Wo
             Ok(0)
         }
         Operation::ThreadCount => Ok(global().registry.lock().unwrap().active as Word),
-        Operation::ThreadChannel => Ok(object(Object::Channel(Channel::new(args[0])?))),
+        Operation::ThreadChannel => Ok(object(Object::thread_resource(Channel::new(args[0])?))),
         Operation::ThreadTakeSender | Operation::ThreadTakeReceiver => {
             let mut channel = unsafe { object_at(&args[0]) }.borrow_mut();
-            let Object::Channel(channel) = &mut *channel else {
+            let Some(channel) = channel.thread_mut::<Channel>() else {
                 return Err(VALUE_ERROR);
             };
             match op {
-                Operation::ThreadTakeSender => Ok(object(Object::Sender(
+                Operation::ThreadTakeSender => Ok(object(Object::thread_resource(
                     channel.sender.take().ok_or(VALUE_ERROR)?,
                 ))),
-                _ => Ok(object(Object::Receiver(
+                _ => Ok(object(Object::thread_resource(
                     channel.receiver.take().ok_or(VALUE_ERROR)?,
                 ))),
             }
@@ -591,7 +622,7 @@ unsafe fn execute(op: Operation, args: &[Word], pending: *mut Word) -> Result<Wo
             let graph =
                 unsafe { Graph::encode(args[2], ElementStorage::from_word(args[1]), false) }?;
             let receiver = unsafe { object_at(&args[0]) }.borrow();
-            let Object::Sender(sender) = &*receiver else {
+            let Some(sender) = receiver.thread_ref::<Sender>() else {
                 return Err(VALUE_ERROR);
             };
             sender.send(graph, timeout)
@@ -599,31 +630,33 @@ unsafe fn execute(op: Operation, args: &[Word], pending: *mut Word) -> Result<Wo
         Operation::ThreadReceive => {
             let timeout = timeout(args.get(1).copied())?;
             let receiver = unsafe { object_at(&args[0]) }.borrow();
-            let Object::Receiver(receiver) = &*receiver else {
+            let Some(receiver) = receiver.thread_ref::<Receiver>() else {
                 return Err(VALUE_ERROR);
             };
             receiver.receive(timeout)
         }
         Operation::ThreadClose => {
             let endpoint = unsafe { object_at(&args[0]) }.borrow();
-            match &*endpoint {
-                Object::Sender(s) => s.0.close(),
-                Object::Receiver(r) => r.0.close(),
-                _ => return Err(VALUE_ERROR),
+            if let Some(sender) = endpoint.thread_ref::<Sender>() {
+                sender.0.close();
+            } else if let Some(receiver) = endpoint.thread_ref::<Receiver>() {
+                receiver.0.close();
+            } else {
+                return Err(VALUE_ERROR);
             }
             Ok(0)
         }
         Operation::ThreadJoin => {
             let timeout = timeout(args.get(1).copied())?;
             let receiver = unsafe { object_at(&args[0]) }.borrow();
-            let Object::Thread(handle) = &*receiver else {
+            let Some(handle) = receiver.thread_ref::<ThreadHandle>() else {
                 return Err(VALUE_ERROR);
             };
             unsafe { handle.join(timeout, pending) }
         }
         Operation::ThreadState => {
             let receiver = unsafe { object_at(&args[0]) }.borrow();
-            let Object::Thread(handle) = &*receiver else {
+            let Some(handle) = receiver.thread_ref::<ThreadHandle>() else {
                 return Err(VALUE_ERROR);
             };
             Ok(handle.state())
@@ -635,6 +668,70 @@ unsafe fn execute(op: Operation, args: &[Word], pending: *mut Word) -> Result<Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resource_downcasts_and_drop_stay_type_checked() {
+        use std::mem::{align_of, size_of};
+        eprintln!(
+            "Object size/align: {}/{}; Allocation size/align: {}/{}",
+            size_of::<Object>(),
+            align_of::<Object>(),
+            size_of::<ownership::Allocation>(),
+            align_of::<ownership::Allocation>()
+        );
+
+        let channel = Object::thread_resource(Channel::new(1).unwrap());
+        assert!(!channel.gc_candidate());
+        assert!(channel.gc_slot(0).is_none());
+        assert!(channel.thread_ref::<Channel>().is_some());
+        assert!(channel.thread_ref::<ThreadHandle>().is_none());
+        assert!(channel.thread_ref::<Receiver>().is_none());
+        assert!(Object::Exit(0).thread_ref::<Channel>().is_none());
+
+        let handle = Handle::new(channel);
+        let word = handle.borrowed_word();
+        let mut pending = 0;
+        for op in [
+            Operation::ThreadClose,
+            Operation::ThreadState,
+            Operation::ThreadJoin,
+            Operation::ThreadReceive,
+        ] {
+            assert_eq!(
+                unsafe { execute(op, &[word], &mut pending) },
+                Err(VALUE_ERROR)
+            );
+        }
+        assert_eq!(pending, 0);
+        let sender =
+            unsafe { execute(Operation::ThreadTakeSender, &[word], &mut pending) }.unwrap();
+        let sender = unsafe { Handle::from_owned_word(sender) }.unwrap();
+        assert_eq!(
+            unsafe {
+                execute(
+                    Operation::ThreadTakeReceiver,
+                    &[sender.borrowed_word()],
+                    &mut pending,
+                )
+            },
+            Err(VALUE_ERROR)
+        );
+        let receiver =
+            unsafe { execute(Operation::ThreadTakeReceiver, &[word], &mut pending) }.unwrap();
+        let receiver = unsafe { Handle::from_owned_word(receiver) }.unwrap();
+        drop(sender);
+        // Dynamic destruction must close the last sender right.
+        assert_eq!(
+            unsafe {
+                execute(
+                    Operation::ThreadReceive,
+                    &[receiver.borrowed_word()],
+                    &mut pending,
+                )
+            },
+            Err(EOF_ERROR)
+        );
+    }
+
     fn graph(n: Word) -> Graph {
         unsafe { Graph::encode(n, StorageKind::Immediate.element(), false) }.unwrap()
     }
@@ -731,7 +828,7 @@ mod tests {
         let lhs = unsafe { spawn(&[worker as *const () as Word, 0, 41]) }.unwrap();
         let h = unsafe { Handle::from_owned_word(lhs) }.unwrap();
         let state = h.borrow();
-        let Object::Thread(handle) = &*state else {
+        let Some(handle) = state.thread_ref::<ThreadHandle>() else {
             panic!()
         };
         let mut pending = 0;
@@ -778,12 +875,12 @@ mod tests {
         // Start another worker before joining any of the completed handles.
         let next = unsafe { spawn(&[worker as *const () as Word, 0, 7]) }.unwrap();
         let next = unsafe { Handle::from_owned_word(next) }.unwrap();
-        if let Object::Thread(handle) = &*next.borrow() {
+        if let Some(handle) = next.borrow().thread_ref::<ThreadHandle>() {
             assert_eq!(unsafe { handle.join(None, &mut pending) }, Ok(8));
         }
         for (i, h) in workers.iter().enumerate() {
             let b = h.borrow();
-            let Object::Thread(handle) = &*b else {
+            let Some(handle) = b.thread_ref::<ThreadHandle>() else {
                 panic!()
             };
             assert_eq!(handle.state(), 1);
@@ -800,7 +897,7 @@ mod tests {
         }
         let failed = unsafe { spawn(&[failing as *const () as Word, 0, 0]) }.unwrap();
         let failed = unsafe { Handle::from_owned_word(failed) }.unwrap();
-        if let Object::Thread(handle) = &*failed.borrow() {
+        if let Some(handle) = failed.borrow().thread_ref::<ThreadHandle>() {
             assert_eq!(
                 unsafe { handle.join(None, &mut pending) },
                 Err(EXCEPTION_SIGNAL)
@@ -846,7 +943,7 @@ mod tests {
             std::thread::yield_now();
         }
         let tls_ref = tls.borrow();
-        let Object::Thread(tls_handle) = &*tls_ref else {
+        let Some(tls_handle) = tls_ref.thread_ref::<ThreadHandle>() else {
             panic!()
         };
         assert_eq!(tls_handle.state(), 0);
@@ -857,7 +954,7 @@ mod tests {
         );
         let other = unsafe { spawn(&[worker as *const () as Word, 0, 2]) }.unwrap();
         let other = unsafe { Handle::from_owned_word(other) }.unwrap();
-        if let Object::Thread(handle) = &*other.borrow() {
+        if let Some(handle) = other.borrow().thread_ref::<ThreadHandle>() {
             assert_eq!(
                 unsafe { handle.join(Some(Duration::from_secs(2)), &mut pending) },
                 Ok(3)
@@ -876,7 +973,7 @@ mod tests {
     #[test]
     fn endpoints_have_independent_rights_and_wire_aliases() {
         let mut ch = Channel::new(1).ok().unwrap();
-        let sender = Handle::new(Object::Sender(ch.sender.take().unwrap()));
+        let sender = Handle::new(Object::thread_resource(ch.sender.take().unwrap()));
         let record = Handle::new(Object::Record(vec![
             Value::Ref(sender.clone()),
             Value::Ref(sender.clone()),
@@ -898,11 +995,11 @@ mod tests {
         assert_eq!(fields[0].borrowed_word(), fields[1].borrowed_word());
         assert_ne!(fields[0].borrowed_word(), sender.borrowed_word());
         let endpoint = fields[0].owned_handle().unwrap().borrow();
-        let Object::Sender(other) = &*endpoint else {
+        let Some(other) = endpoint.thread_ref::<Sender>() else {
             panic!()
         };
         let original = sender.borrow();
-        let Object::Sender(original) = &*original else {
+        let Some(original) = original.thread_ref::<Sender>() else {
             panic!()
         };
         original.0.close();
@@ -940,8 +1037,8 @@ mod tests {
     #[test]
     fn failed_spawn_encoding_releases_endpoint_rights() {
         let mut ch = Channel::new(1).ok().unwrap();
-        let sender = Handle::new(Object::Sender(ch.sender.take().unwrap()));
-        let forbidden = Handle::new(Object::Channel(Channel::new(1).ok().unwrap()));
+        let sender = Handle::new(Object::thread_resource(ch.sender.take().unwrap()));
+        let forbidden = Handle::new(Object::thread_resource(Channel::new(1).ok().unwrap()));
         let record = Handle::new(Object::Record(vec![
             Value::Ref(sender.clone()),
             Value::Ref(forbidden),
@@ -951,7 +1048,9 @@ mod tests {
             Err(VALUE_ERROR)
         ));
         let s = sender.borrow();
-        let Object::Sender(s) = &*s else { panic!() };
+        let Some(s) = s.thread_ref::<Sender>() else {
+            panic!()
+        };
         s.0.close();
         let rx = ch.receiver.take().unwrap();
         assert_eq!(rx.receive(Some(Duration::ZERO)), Err(EOF_ERROR));

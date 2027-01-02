@@ -162,8 +162,15 @@ impl Encoder {
             Object::DateTime(d) => Node::DateTime(*d),
             Object::Duration(d) => Node::Duration(*d),
             Object::Exception(e) => Node::Exception(e.clone()),
-            Object::Sender(s) if self.endpoints => Node::Sender(s.share()?),
-            Object::Receiver(r) if self.endpoints => Node::Receiver(r.share()?),
+            Object::ThreadResource(_) if self.endpoints => {
+                if let Some(s) = v.thread_ref::<Sender>() {
+                    Node::Sender(s.share()?)
+                } else if let Some(r) = v.thread_ref::<Receiver>() {
+                    Node::Receiver(r.share()?)
+                } else {
+                    return Err(VALUE_ERROR);
+                }
+            }
             _ => return Err(VALUE_ERROR),
         })
     }
@@ -230,8 +237,8 @@ impl Graph {
                 Node::DateTime(d) => Object::DateTime(*d),
                 Node::Duration(d) => Object::Duration(*d),
                 Node::Exception(e) => Object::Exception(e.clone()),
-                Node::Sender(s) => Object::Sender(s.share()?),
-                Node::Receiver(r) => Object::Receiver(r.share()?),
+                Node::Sender(s) => Object::thread_resource(s.share()?),
+                Node::Receiver(r) => Object::thread_resource(r.share()?),
             };
             heap.handles.push(Handle::new_classified(value, *tracked));
         }
