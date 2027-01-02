@@ -368,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xbn", type=lambda p: Path(p).resolve())
     parser.add_argument("--standalone", action="store_true", help="small distribution-only subset")
+    parser.add_argument("--shared-tcp", action="store_true", help="shared TCP fixture only, in addition to selected suite")
     parser.add_argument("--network", action="store_true", help="loopback HTTP and TCP/UDP checks")
     parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
     args = parser.parse_args()
@@ -413,8 +414,9 @@ def main():
                     stderr_contains=("KeyError: unreceived worker failure",))
         case(args.xbn, work, "stack", b"", status=1, err=None,
              stderr_contains=("ValueError: thread trace marker", "stack.xbn:3:", "stack.xbn:6:", "stack.xbn:9:"), standalone=args.standalone)
-        if args.network:
+        if args.network or args.shared_tcp:
             case(args.xbn, work, "shared-tcp", b"shared tcp ok\n", standalone=args.standalone)
+        if args.network:
             with server() as base:
                 case(args.xbn, work, "network", b"network ok\n", base, standalone=args.standalone)
             out, _ = execute([sys.executable, ROOT / "tests/tcp-chat.py", args.xbn],

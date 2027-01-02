@@ -254,12 +254,84 @@ mod tests {
         assert_eq!(read_bytes(&socket, 0), Err(NETWORK_ERROR));
     }
 
+    // Limit real socket buffers, then observe backpressure rather than assuming
+    // that one huge send will block on every OS. Only tests set buffer sizes.
+    #[cfg(unix)]
+    fn limit_buffers(sender: &TcpStream, peer: &TcpStream) {
+        use rustix::net::sockopt::*;
+        set_socket_send_buffer_size(sender, 4096).unwrap();
+        set_socket_recv_buffer_size(peer, 4096).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn limit_buffers(sender: &TcpStream, peer: &TcpStream) {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::*;
+        for (socket, option) in [(sender, SO_SNDBUF), (peer, SO_RCVBUF)] {
+            let size = 4096_i32;
+            // SAFETY: The socket remains live and size is a valid int option.
+            let status = unsafe {
+                setsockopt(
+                    socket.as_raw_socket() as SOCKET,
+                    SOL_SOCKET,
+                    option,
+                    (&size as *const i32).cast(),
+                    std::mem::size_of_val(&size) as i32,
+                )
+            };
+            if status == SOCKET_ERROR {
+                panic!("setsockopt({option}) failed: {}", unsafe {
+                    WSAGetLastError()
+                });
+            }
+        }
+    }
+
     #[test]
     fn shared_tcp_close_wakes_a_blocked_write_and_releases_lease() {
         let (socket, peer) = pair();
-        // No reads from the peer. A large write exceeds the socket buffers;
-        // verify the real write is unfinished, rather than only testing a flag.
-        let data = vec![b'x'; 64 * 1024 * 1024];
+        let sender = socket.0.0.lock().unwrap().socket.as_ref().unwrap().clone();
+        limit_buffers(&sender, &peer);
+        // A nonblocking prefill provides an OS-level witness of backpressure;
+        // the peer never reads. Small sends also avoid provider limits on
+        // very large individual send requests.
+        sender.set_nonblocking(true).unwrap();
+        let mut raw = &*sender;
+        let mut filled = 0;
+        let start = Instant::now();
+        let mut last_progress = start;
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "prefill never stabilized"
+            );
+            match raw.write(&[b'x'; 4096]) {
+                Ok(n) => {
+                    assert!(n > 0, "prefill made no progress");
+                    filled += n;
+                    last_progress = Instant::now();
+                    assert!(filled < 8 * 1024 * 1024, "socket never backpressured");
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    // ACKs can free space after the first WouldBlock. Require
+                    // sustained backpressure before entering the blocking test.
+                    if last_progress.elapsed() >= Duration::from_millis(100) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => panic!("prefill failed after {filled} bytes: {error:?}"),
+            }
+        }
+        sender.set_nonblocking(false).unwrap();
+        // This timeout is only a fail-safe, much longer than the post-close
+        // deadline; a timeout must not masquerade as interruption by close.
+        sender
+            .set_write_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        drop(sender);
+        let data = vec![b'x'; 256 * 1024];
         let writer = socket.clone();
         let (sent, result) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
@@ -270,14 +342,19 @@ mod tests {
             if socket.0.0.lock().unwrap().writing {
                 break;
             }
-            assert!(Instant::now() < until, "no write reservation");
+            assert!(
+                Instant::now() < until,
+                "no write reservation (prefilled {filled}, result {:?})",
+                result.try_recv()
+            );
             std::thread::yield_now();
         }
         assert_eq!(socket.write(b"other"), Err(TCP_DIRECTION_BUSY_ERROR));
-        assert!(matches!(
+        assert_eq!(
             result.recv_timeout(Duration::from_millis(50)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ));
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "write completed before close (prefilled {filled})"
+        );
         assert!(socket.0.0.lock().unwrap().writing);
         assert!(socket.0.close());
         assert_eq!(

@@ -91,5 +91,5 @@ build() {
 . ./tests/linux-stdlib.sh
 . ./tests/standalone-execution.sh
 python=$(command -v python3)
-env -u XBN_RUNTIME PATH=/nonexistent "$python" tests/thread-integration.py "$xbn" --standalone
+env -u XBN_RUNTIME PATH=/nonexistent "$python" tests/thread-integration.py "$xbn" --standalone --shared-tcp
 printf 'Standalone Linux build tests passed\n'
