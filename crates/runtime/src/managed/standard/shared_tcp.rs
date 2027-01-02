@@ -1,5 +1,5 @@
 //! Explicitly shared TCP connections. A lease protects each I/O direction,
-//! but the state lock is never held while the operating system may block.
+//! but the state lock is never held while waiting for socket readiness.
 use super::*;
 use std::{
     io::Read,
@@ -42,6 +42,77 @@ struct Lease<'a> {
     direction: Direction,
 }
 
+// Winsock shutdown does not guarantee completion of already-issued blocking
+// receives. A bounded readiness wait (not an I/O timeout) lets both directions
+// observe close even if the provider never signals readiness after shutdown.
+const CLOSE_CHECK_MS: i32 = 100;
+
+#[cfg(unix)]
+fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let events = match direction {
+        Direction::Read => PollFlags::IN,
+        Direction::Write => PollFlags::OUT,
+    };
+    let mut fds = [PollFd::new(socket, events)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: (CLOSE_CHECK_MS * 1_000_000) as _,
+    };
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(_) if !fds[0].revents().contains(PollFlags::NVAL) => Ok(()),
+        Err(rustix::io::Errno::INTR) => Ok(()),
+        _ => Err(NETWORK_ERROR),
+    }
+}
+
+#[cfg(windows)]
+fn wait_ready(socket: &TcpStream, direction: Direction) -> Result<(), i32> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAEINTR, WSAGetLastError, WSAPOLLFD,
+        WSAPoll,
+    };
+    let mut fd = WSAPOLLFD {
+        fd: socket.as_raw_socket() as _,
+        events: match direction {
+            Direction::Read => POLLRDNORM,
+            Direction::Write => POLLWRNORM,
+        },
+        revents: 0,
+    };
+    // SAFETY: the borrowed stream keeps the descriptor live, and fd is an
+    // initialized writable one-element array for the duration of WSAPoll.
+    let status = unsafe { WSAPoll(&mut fd, 1, CLOSE_CHECK_MS) };
+    if status == SOCKET_ERROR {
+        // SAFETY: retrieve the error immediately on the calling thread.
+        if unsafe { WSAGetLastError() } == WSAEINTR {
+            return Ok(());
+        }
+        return Err(NETWORK_ERROR);
+    }
+    if fd.revents & POLLNVAL != 0 {
+        return Err(NETWORK_ERROR);
+    }
+    Ok(())
+}
+
+impl Lease<'_> {
+    fn wait_ready(&self) -> Result<(), i32> {
+        if self.connection.closed()
+            || wait_ready(&self.socket, self.direction).is_err()
+            || self.connection.closed()
+        {
+            self.connection.close();
+            Err(NETWORK_ERROR)
+        } else {
+            // Readiness (including a hang-up/error) is only a hint. The
+            // nonblocking operation itself decides whether bytes or EOF arrived.
+            Ok(())
+        }
+    }
+}
+
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         *self.connection.0.lock().unwrap().busy(self.direction) = false;
@@ -69,12 +140,12 @@ impl Connection {
     }
 
     // Linearization point for close is removing the published socket. Existing
-    // leases hold the OS descriptor alive until shutdown returns their I/O.
+    // leases keep the OS descriptor alive until readiness waits leave.
     fn close(&self) -> bool {
         let socket = self.0.lock().unwrap().socket.take();
         if let Some(socket) = socket {
             // Repeated close is harmless; even a disconnected peer cannot keep
-            // this socket in the shared object. shutdown wakes pending I/O.
+            // this socket in the shared object. Shutdown also notifies the peer.
             let _ = socket.shutdown(Shutdown::Both);
             true
         } else {
@@ -84,12 +155,21 @@ impl Connection {
 }
 
 impl SharedTcp {
-    pub(in crate::managed) fn new(socket: TcpStream) -> Self {
-        Self(Arc::new(Connection(Mutex::new(State {
-            socket: Some(Arc::new(socket)),
+    pub(in crate::managed) fn new(source: &mut Option<TcpStream>) -> Result<Self, i32> {
+        let socket = source.as_ref().ok_or(NETWORK_ERROR)?;
+        if socket.set_nonblocking(true).is_err() {
+            // Failed conversion leaves the original blocking stream usable,
+            // unless restoring its mode also fails.
+            if socket.set_nonblocking(false).is_err() {
+                source.take();
+            }
+            return Err(NETWORK_ERROR);
+        }
+        Ok(Self(Arc::new(Connection(Mutex::new(State {
+            socket: Some(Arc::new(source.take().unwrap())),
             reading: false,
             writing: false,
-        }))))
+        })))))
     }
 
     pub(in crate::managed) fn closed(&self) -> bool {
@@ -110,7 +190,14 @@ impl SharedTcp {
         let mut socket = &*lease.socket;
         let size = loop {
             match socket.read(&mut data) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    lease.wait_ready()?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if self.0.closed() {
+                        return Err(NETWORK_ERROR);
+                    }
+                }
                 Ok(size) => break size,
                 Err(_) => {
                     self.0.close();
@@ -134,9 +221,26 @@ impl SharedTcp {
     fn write(&self, data: &[u8]) -> Result<Word, i32> {
         let lease = self.0.lease(Direction::Write)?;
         let mut socket = &*lease.socket;
-        if socket.write_all(data).is_err() {
-            self.0.close();
-            return Err(NETWORK_ERROR);
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            match socket.write(remaining) {
+                Ok(0) => {
+                    self.0.close();
+                    return Err(NETWORK_ERROR);
+                }
+                Ok(size) => remaining = &remaining[size..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    lease.wait_ready()?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.0.close();
+                    return Err(NETWORK_ERROR);
+                }
+            }
+            if !remaining.is_empty() && self.0.closed() {
+                return Err(NETWORK_ERROR);
+            }
         }
         if self.0.closed() {
             return Err(NETWORK_ERROR);
@@ -160,8 +264,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
         let Object::TcpStream(stream) = &mut *source else {
             return Err(VALUE_ERROR);
         };
-        let socket = stream.take().ok_or(NETWORK_ERROR)?;
-        return Ok(object(Object::thread_resource(SharedTcp::new(socket))));
+        return Ok(object(Object::thread_resource(SharedTcp::new(stream)?)));
     }
     let target = args.get(0);
     let socket = target.thread_ref::<SharedTcp>().ok_or(VALUE_ERROR)?;
@@ -189,11 +292,12 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (socket, _) = listener.accept().unwrap();
-        for s in [&socket, &peer] {
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        }
-        (SharedTcp::new(socket), peer)
+        // Only the peer uses a safety timeout; a shared read must not mistake
+        // a socket timeout for cancellation by close.
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (SharedTcp::new(&mut Some(socket)).unwrap(), peer)
     }
 
     fn read_bytes(socket: &SharedTcp, count: Word) -> Result<Vec<u8>, i32> {
@@ -244,12 +348,24 @@ mod tests {
         assert!(!socket.0.closed());
 
         let receiver = socket.clone();
-        let thread = std::thread::spawn(move || read_bytes(&receiver, 1));
+        let (sent, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(read_bytes(&receiver, 1)).unwrap();
+        });
         wait_reading(&socket);
+        assert_eq!(
+            result.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
         assert!(socket.0.close());
         assert!(!socket.0.close());
         assert!(socket.0.closed());
-        assert_eq!(thread.join().unwrap(), Err(NETWORK_ERROR));
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(NETWORK_ERROR)
+        );
+        thread.join().unwrap();
+        assert!(!socket.0.0.lock().unwrap().reading);
         assert_eq!(socket.write(b"x"), Err(NETWORK_ERROR));
         assert_eq!(read_bytes(&socket, 0), Err(NETWORK_ERROR));
     }
@@ -287,15 +403,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shared_tcp_close_wakes_a_blocked_write_and_releases_lease() {
-        let (socket, peer) = pair();
+    fn prefill(socket: &SharedTcp, peer: &TcpStream) -> usize {
         let sender = socket.0.0.lock().unwrap().socket.as_ref().unwrap().clone();
-        limit_buffers(&sender, &peer);
+        limit_buffers(&sender, peer);
         // A nonblocking prefill provides an OS-level witness of backpressure;
         // the peer never reads. Small sends also avoid provider limits on
         // very large individual send requests.
-        sender.set_nonblocking(true).unwrap();
         let mut raw = &*sender;
         let mut filled = 0;
         let start = Instant::now();
@@ -314,7 +427,7 @@ mod tests {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // ACKs can free space after the first WouldBlock. Require
-                    // sustained backpressure before entering the blocking test.
+                    // sustained backpressure before starting the shared write.
                     if last_progress.elapsed() >= Duration::from_millis(100) {
                         break;
                     }
@@ -324,13 +437,13 @@ mod tests {
                 Err(error) => panic!("prefill failed after {filled} bytes: {error:?}"),
             }
         }
-        sender.set_nonblocking(false).unwrap();
-        // This timeout is only a fail-safe, much longer than the post-close
-        // deadline; a timeout must not masquerade as interruption by close.
-        sender
-            .set_write_timeout(Some(Duration::from_secs(15)))
-            .unwrap();
-        drop(sender);
+        filled
+    }
+
+    #[test]
+    fn shared_tcp_close_wakes_a_blocked_write_and_releases_lease() {
+        let (socket, peer) = pair();
+        let filled = prefill(&socket, &peer);
         let data = vec![b'x'; 256 * 1024];
         let writer = socket.clone();
         let (sent, result) = std::sync::mpsc::channel();
@@ -367,24 +480,104 @@ mod tests {
     }
 
     #[test]
-    fn shared_tcp_real_read_error_closes_both_directions() {
+    fn shared_tcp_write_resumes_after_backpressure_without_duplicates() {
         let (socket, mut peer) = pair();
-        socket
-            .0
-            .0
-            .lock()
-            .unwrap()
-            .socket
-            .as_ref()
-            .unwrap()
-            .set_read_timeout(Some(Duration::from_millis(30)))
-            .unwrap();
-        // The peer deliberately does not write. This yields a genuine OS I/O
-        // error, not the language's own resource-limit or value validation.
-        assert_eq!(read_bytes(&socket, 1), Err(NETWORK_ERROR));
+        let filled = prefill(&socket, &peer);
+        let expected: Vec<u8> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
+        let data = expected.clone();
+        let writer = socket.clone();
+        let (sent, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(writer.write(&data)).unwrap();
+        });
+        assert_eq!(
+            result.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        let mut prefilled = vec![0; filled];
+        peer.read_exact(&mut prefilled).unwrap();
+        assert!(prefilled.iter().all(|byte| *byte == b'x'));
+        let mut received = vec![0; expected.len()];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(received, expected);
+        assert_eq!(result.recv_timeout(Duration::from_secs(3)).unwrap(), Ok(0));
+        thread.join().unwrap();
+        assert!(!socket.closed());
+        assert!(!socket.0.0.lock().unwrap().writing);
+    }
+
+    #[test]
+    fn shared_tcp_idle_read_waits_across_internal_readiness_timeouts() {
+        let (socket, mut peer) = pair();
+        let receiver = socket.clone();
+        let (sent, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(read_bytes(&receiver, 1)).unwrap();
+        });
+        wait_reading(&socket);
+        assert_eq!(
+            result.recv_timeout(Duration::from_millis(350)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(!socket.closed());
+        peer.write_all(b"K").unwrap();
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Ok(b"K".to_vec())
+        );
+        thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn reset_on_drop(peer: &TcpStream) {
+        rustix::net::sockopt::set_socket_linger(peer, Some(Duration::ZERO)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn reset_on_drop(peer: &TcpStream) {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::*;
+        let linger = LINGER {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: peer remains live and linger is a valid SO_LINGER value.
+        let status = unsafe {
+            setsockopt(
+                peer.as_raw_socket() as SOCKET,
+                SOL_SOCKET,
+                SO_LINGER,
+                (&linger as *const LINGER).cast(),
+                std::mem::size_of_val(&linger) as i32,
+            )
+        };
+        if status == SOCKET_ERROR {
+            panic!("setsockopt(SO_LINGER) failed: {}", unsafe {
+                WSAGetLastError()
+            });
+        }
+    }
+
+    #[test]
+    fn shared_tcp_real_read_error_closes_both_directions() {
+        let (socket, peer) = pair();
+        // An abortive peer close yields a genuine transport error, not an
+        // internal readiness timeout or the language's resource validation.
+        reset_on_drop(&peer);
+        drop(peer);
+        let receiver = socket.clone();
+        let (sent, result) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(read_bytes(&receiver, 1)).unwrap();
+        });
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Err(NETWORK_ERROR)
+        );
+        thread.join().unwrap();
         assert!(socket.closed());
         assert_eq!(socket.write(b"x"), Err(NETWORK_ERROR));
-        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(read_bytes(&socket, 1), Err(NETWORK_ERROR));
     }
 
     #[test]

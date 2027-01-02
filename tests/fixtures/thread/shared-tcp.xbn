@@ -123,8 +123,8 @@ func test_tcp()
         test.assert(false)
     catch err: ValueError
     endtry
+    test.assert(socket2.is_closed(), "failed worker did not close the connection")
     test.assert_equal(blocked.join(timeout=5.0), "closed")
-    test.assert(socket2.is_closed())
     test.assert_equal(len(net.tcp_read(peer2, 1)), 0)
     net.tcp_close(peer2)
 

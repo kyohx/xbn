@@ -1050,7 +1050,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (socket, _) = listener.accept().unwrap();
-        let parent = standard::SharedTcp::new(socket);
+        let parent = standard::SharedTcp::new(&mut Some(socket)).unwrap();
         let shared = parent.clone();
         std::thread::spawn(move || {
             gc::mark_worker();
