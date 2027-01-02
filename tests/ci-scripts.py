@@ -73,6 +73,20 @@ class CachePolicyTest(unittest.TestCase):
                 "version": "tar-zstd-A",
                 "created_at": f"2026-11-28T12:00:{number:02d}Z", "size_in_bytes": 100}
 
+    def test_rotation_rejects_incomplete_restored_archives(self):
+        old = self.entry(1)
+        keys = {"rust": self.entry(2)["key"]}
+        matched = {"rust": old["key"]}
+        self.assertEqual(CACHE.restored_victim(CACHE.MAIN, keys, matched, [old], "rust"), old)
+        for field, values in (("version", [None, "", " ", True]),
+                              ("size_in_bytes", [None, 0, -1, True, 1.0, "100"])):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.assertIsNone(CACHE.restored_victim(
+                        CACHE.MAIN, keys, matched, [dict(old, **{field: value})], "rust"))
+        self.assertIsNone(CACHE.restored_victim(CACHE.MAIN, keys, matched,
+                                                [old, dict(old, id=3)], "rust"))
+
     def test_pruning_keeps_published_snapshot_and_newest_fallback(self):
         entries = [self.entry(i) for i in range(1, 6)]
         entries += [self.entry(6, arch="amd64"), self.entry(7, kind="smoke"),

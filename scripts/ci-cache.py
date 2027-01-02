@@ -305,13 +305,19 @@ def retirement_candidates(api, ref, owned, keep, *, check_stale=True):
     return victims
 
 
+def complete_archive(entry):
+    version = entry.get("version")
+    size = entry.get("size_in_bytes")
+    return isinstance(version, str) and bool(version.strip()) and type(size) is int and size > 0
+
+
 def restored_victim(ref, keys, matched, active, kind):
     """Only a uniquely identified, locally restored main snapshot can rotate."""
     key = matched.get(kind)
     if ref != MAIN or not key or key == keys[kind] or family(key) != family(keys[kind]):
         return None
     restored = [e for e in active if e["ref"] == MAIN and e["key"] == key]
-    if len(restored) != 1 or not restored[0].get("version"):
+    if len(restored) != 1 or not complete_archive(restored[0]):
         return None
     return restored[0]
 
@@ -412,10 +418,7 @@ def save_inputs():
 def saved_entry(entries, ref, base):
     new = [e for e in entries if e["ref"] == ref and e["key"] == base["key"]
            and e["id"] not in base["old_ids"]]
-    if len(new) != 1 or not isinstance(new[0].get("version"), str) or not new[0]["version"].strip():
-        return None
-    size = new[0].get("size_in_bytes")
-    return new[0] if type(size) is int and size > 0 else None
+    return new[0] if len(new) == 1 and complete_archive(new[0]) else None
 
 
 def prepare_save(api, state_path):
