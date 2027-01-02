@@ -88,10 +88,11 @@ def checks(xbn, work):
         "stream-return": ('import files\nfunc worker() -> stream[str]\n    return files.lines("x")\nendfunc', "worker()", "thread.spawn(worker)", ""),
         "listener-input": ('import net\nfunc worker(s: net.TcpListener)\nendfunc', 'worker(net.tcp_listen("127.0.0.1", 0))', 'thread.spawn(worker, net.tcp_listen("127.0.0.1", 0))', ""),
         "udp-input": ('import net\nfunc worker(s: net.UdpSocket)\nendfunc', 'worker(net.udp_bind("127.0.0.1", 0))', 'thread.spawn(worker, net.udp_bind("127.0.0.1", 0))', ""),
-        "shared-tcp-return": ('import net\nfunc worker() -> net.SharedTcpStream\n    return net.tcp_share(net.tcp_connect("127.0.0.1", 1234))\nendfunc', "worker()", "thread.spawn(worker)", ""),
-        "shared-tcp-message": ("import net", "", "thread.channel[net.SharedTcpStream](1)", ""),
-        "shared-tcp-nested-message": ("import net\nstruct Box\n    sockets: net.SharedTcpStream?[]\nendstruct", "", "thread.channel[Box](1)", ""),
-        "socket-input": ('import net\nfunc worker(s: net.TcpStream)\nendfunc', 'worker(net.tcp_connect("127.0.0.1", 1234))', 'thread.spawn(worker, net.tcp_connect("127.0.0.1", 1234))', ""),
+        "tcp-return": ('import net\nfunc worker() -> net.TcpStream\n    return net.tcp_connect("127.0.0.1", 1234)\nendfunc', "worker()", "thread.spawn(worker)", ""),
+        "tcp-message": ("import net", "", "thread.channel[net.TcpStream](1)", ""),
+        "tcp-nested-message": ("import net\nstruct Box\n    sockets: net.TcpStream?[]\nendstruct", "", "thread.channel[Box](1)", ""),
+        "removed-shared-type": ("import net", "", "let peer: net.SharedTcpStream? = null", ""),
+        "removed-share-function": ("import net", "", 'net.tcp_share(net.tcp_connect("127.0.0.1", 1234))', ""),
         "function-value-target": ('func worker()\nendfunc', "", "let f = worker\n    thread.spawn(f)", ""),
         "nested-target": ("", "", "func inner()\n    endfunc\n    thread.spawn(inner)", ""),
         "method-target": ('struct Worker\n    func run()\n    endfunc\nendstruct', "", "let w = Worker()\n    thread.spawn(w.run)", ""),
@@ -348,20 +349,99 @@ def library_spawn_boundary(xbn, work, standalone):
     print("  external library spawn boundary passed", flush=True)
 
 
-def shared_tcp_public_api_rejections(xbn, work):
-    for index, source in enumerate((
-        "import net\npub func exported(socket: net.SharedTcpStream)\nendfunc\n",
-        "import net\npub func exported() -> net.SharedTcpStream\n"
-        '    return net.tcp_share(net.tcp_connect("127.0.0.1", 1234))\nendfunc\n',
-        "import net[SharedTcpStream]\npub func exported(socket: SharedTcpStream?)\nendfunc\n",
-    )):
-        fixture = work / f"shared_public_{index}.xbn"
-        fixture.write_text(source, encoding="utf-8")
-        output = work / f"shared_public_{index}.xbn.lib"
-        execute([xbn, "build", "--emit=lib", fixture, "-o", output], cwd=work,
-                status=1, err=None, stderr_contains=("net.SharedTcpStream",))
-        assert not output.exists()
-    print("  shared TCP public API rejections", flush=True)
+def tcp_public_api(xbn, work, standalone, network, legacy=None):
+    project = work / "tcp-public"
+    project.mkdir()
+    source = project / "sockets.xbn"
+    package = project / "sockets.xbn.lib"
+    source.write_text("""import net
+pub func open(host: str, port: int) -> net.TcpStream
+    return net.tcp_connect(host, port)
+endfunc
+pub func keep(socket: net.TcpStream) -> net.TcpStream
+    return socket
+endfunc
+pub func read(socket: net.TcpStream, count: int) -> bytes
+    return net.tcp_read(socket, count)
+endfunc
+pub func write(socket: net.TcpStream, data: bytes)
+    net.tcp_write(socket, data)
+endfunc
+pub func closed(socket: net.TcpStream) -> bool
+    return is_closed(socket)
+endfunc
+pub func close(socket: net.TcpStream)
+    socket.close()
+endfunc
+""", encoding="utf-8")
+    if legacy:
+        with source.open("a", encoding="utf-8") as file:
+            file.write("""pub func legacy_exchange(socket: net.TcpStream) -> str
+    let share = net.tcp_share(socket)
+    net.tcp_write(share, b"X")
+    let answer = decode(net.tcp_read(share, 1))
+    if share.is_closed() then
+        return "unexpected"
+    endif
+    share.close()
+    return answer
+endfunc
+""")
+    execute([legacy or xbn, "build", "--emit=lib", source, "-o", package], cwd=project)
+    source.unlink()
+    (project / "xbn.toml").write_text('[dependencies]\nsockets = "sockets.xbn.lib"\n',
+                                      encoding="utf-8")
+    app = project / "main.xbn"
+    app.write_text("""import net
+import sockets
+import thread
+import test
+func read_one(socket: net.TcpStream) -> str
+    return decode(net.tcp_read(socket, 1))
+endfunc
+func main()
+    let listener = net.tcp_listen("127.0.0.1", 0)
+    let socket = sockets.open("127.0.0.1", net.tcp_local_port(listener))
+    let peer = net.tcp_accept(listener)
+    let other_alias = sockets.keep(socket)
+    test.assert(not sockets.closed(other_alias))
+    let worker = thread.spawn(read_one, socket)
+    sockets.write(peer, b"A")
+    test.assert_equal(worker.join(timeout=5.0), "A")
+    net.tcp_write(other_alias, b"B")
+    test.assert_equal(decode(sockets.read(peer, 1)), "B")
+    sockets.close(other_alias)
+    test.assert(socket.is_closed())
+    test.assert(sockets.closed(socket))
+    test.assert_equal(len(sockets.read(peer, 1)), 0)
+    test.assert(peer.is_closed())
+    peer.close()
+    listener.close()
+    print("tcp public ok")
+endfunc
+""", encoding="utf-8")
+    if legacy:
+        text = app.read_text(encoding="utf-8").replace(
+            "func main()\n", """func echo(socket: net.TcpStream) -> str
+    let seen = decode(net.tcp_read(socket, 1))
+    net.tcp_write(socket, b"Y")
+    return seen
+endfunc
+func main()
+""").replace("    listener.close()\n", """    let socket2 = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+    let peer2 = net.tcp_accept(listener)
+    let echo_worker = thread.spawn(echo, peer2)
+    test.assert_equal(sockets.legacy_exchange(socket2), "Y")
+    test.assert_equal(echo_worker.join(timeout=5.0), "X")
+    test.assert(socket2.is_closed())
+    peer2.close()
+    listener.close()
+""")
+        app.write_text(text, encoding="utf-8")
+    execute([xbn, "check", app], cwd=project)
+    if network:
+        execute(program(xbn, app, project, standalone), cwd=project, out=b"tcp public ok\n")
+    print("  TCP public API archive compatibility", flush=True)
 
 
 def main():
@@ -370,6 +450,8 @@ def main():
     parser.add_argument("--standalone", action="store_true", help="small distribution-only subset")
     parser.add_argument("--shared-tcp", action="store_true", help="shared TCP fixture only, in addition to selected suite")
     parser.add_argument("--network", action="store_true", help="loopback HTTP and TCP/UDP checks")
+    parser.add_argument("--legacy-xbn", type=lambda p: Path(p).resolve(),
+                        help="create TCP API archive with the older compiler")
     parser.add_argument("--sdk-app", type=lambda p: Path(p).resolve(), help="use existing packaged SDK fixture project")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xbn-thread265-") as temporary:
@@ -381,7 +463,8 @@ def main():
         case(args.xbn, work, "graph", b"construct 11\ngraph ok\n", standalone=args.standalone)
         library_spawn_boundary(args.xbn, work, args.standalone)
         stdin_cases(args.xbn, work, args.standalone)
-        shared_tcp_public_api_rejections(args.xbn, work)
+        tcp_public_api(args.xbn, work, args.standalone, args.network or args.shared_tcp,
+                       args.legacy_xbn)
         if not args.standalone:
             for name, label in (("stdlib-values", "stdlib values"), ("endpoints", "endpoints"), ("timeout", "timeout"),
                                 ("limits", "limits"), ("closure-race", "race"), ("deadline-race", "deadline race"),

@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    io::Read,
-    net::{TcpListener, TcpStream, UdpSocket},
-};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 
 pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> {
     use Operation::*;
@@ -14,7 +11,9 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             let address = (&*host, port);
             let socket = match op {
                 TcpConnect => {
-                    Object::TcpStream(Some(TcpStream::connect(address).map_err(network_error)?))
+                    return TcpConnection::object(
+                        TcpStream::connect(address).map_err(network_error)?,
+                    );
                 }
                 TcpListen => {
                     Object::TcpListener(Some(TcpListener::bind(address).map_err(network_error)?))
@@ -26,41 +25,14 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             };
             Ok(object(socket))
         }
-        TcpRead => {
-            let count = u64::try_from(args.word(1)).map_err(|_| VALUE_ERROR)?;
-            let mut target = args.get_mut(0);
-            let Object::TcpStream(stream) = &mut *target else {
-                unreachable!()
-            };
-            let stream = stream.as_mut().ok_or(NETWORK_ERROR)?;
-            let mut data = vec![0; count.min(64 * 1024) as usize];
-            if !data.is_empty() {
-                let size = loop {
-                    match stream.read(&mut data) {
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        result => break result.map_err(network_error)?,
-                    }
-                };
-                finish_tcp_read(&mut data, size);
-            }
-            Ok(bytes(data))
-        }
-        TcpWrite => {
-            let mut target = args.get_mut(0);
-            let Object::TcpStream(stream) = &mut *target else {
-                unreachable!()
-            };
-            stream
-                .as_mut()
-                .ok_or(NETWORK_ERROR)?
-                .write_all(&args.bytes(1))
-                .map(|_| 0)
-                .map_err(network_error)
-        }
+        TcpRead | TcpWrite => tcp::dispatch(op, args),
         TcpClose | UdpClose => {
             match &mut *args.get_mut(0) {
-                Object::TcpStream(stream) => {
-                    stream.take();
+                value @ Object::ThreadResource(_) if op == TcpClose => {
+                    value
+                        .thread_ref::<TcpConnection>()
+                        .ok_or(VALUE_ERROR)?
+                        .close();
                 }
                 Object::TcpListener(listener) => {
                     listener.take();
@@ -80,7 +52,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             let listener = listener.as_ref().ok_or(NETWORK_ERROR)?;
             if op == TcpAccept {
                 let (stream, _) = listener.accept().map_err(network_error)?;
-                Ok(object(Object::TcpStream(Some(stream))))
+                TcpConnection::object(stream)
             } else {
                 Ok(Word::from(
                     listener.local_addr().map_err(network_error)?.port(),

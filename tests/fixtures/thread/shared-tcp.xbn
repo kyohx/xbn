@@ -4,15 +4,15 @@ import test
 import system
 
 struct Aliases
-    socket: net.SharedTcpStream
-    other: net.SharedTcpStream
+    socket: net.TcpStream
+    other: net.TcpStream
 endstruct
 
-func read_one(socket: net.SharedTcpStream) -> str
+func read_one(socket: net.TcpStream) -> str
     return decode(net.tcp_read(socket, 1))
 endfunc
 
-func await_close(socket: net.SharedTcpStream) -> str
+func await_close(socket: net.TcpStream) -> str
     try
         net.tcp_read(socket, 1)
     catch err: NetworkError
@@ -21,7 +21,7 @@ func await_close(socket: net.SharedTcpStream) -> str
     return "unexpected"
 endfunc
 
-func fail(socket: net.SharedTcpStream)
+func fail(socket: net.TcpStream)
     throw ValueError("worker failure")
 endfunc
 
@@ -57,24 +57,11 @@ func test_tcp()
         endtry
     next
     test.assert(not is_closed(listener))
-    let raw = net.tcp_connect("127.0.0.1", port)
-    let old_alias = raw
+    let socket = net.tcp_connect("127.0.0.1", port)
+    let other_alias = socket
     let peer = net.tcp_accept(listener, timeout=0.0)
-    let socket = net.tcp_share(raw)
-    test.assert(is_closed(raw))
-    test.assert(old_alias.is_closed())
-    net.tcp_close(raw)
-    test.assert(not socket.is_closed())
-    try
-        net.tcp_share(old_alias)
-        test.assert(false)
-    catch err: NetworkError
-    endtry
-    try
-        net.tcp_read(raw, 1)
-        test.assert(false)
-    catch err: NetworkError
-    endtry
+    test.assert(not is_closed(socket))
+    test.assert(not other_alias.is_closed())
     test.assert_equal(len(net.tcp_read(socket, 0)), 0)
     test.assert(not socket.is_closed())
     try
@@ -89,6 +76,10 @@ func test_tcp()
     net.tcp_write(peer, b"B")
     test.assert_equal(reader.join(timeout=5.0), "B")
     test.assert(not socket.is_closed())
+    let accepted_reader = thread.spawn(read_one, peer)
+    net.tcp_write(other_alias, b"C")
+    test.assert_equal(accepted_reader.join(timeout=5.0), "C")
+    test.assert(not peer.is_closed())
 
     let gate = thread.channel[int](1)
     let tx = gate.take_sender()
@@ -107,15 +98,25 @@ func test_tcp()
     for worker in workers
         worker.join(timeout=5.0)
     next
-    let closer = thread.spawn(close_aliases, Aliases(socket, socket))
+    let closer = thread.spawn(close_aliases, Aliases(socket, other_alias))
     closer.join(timeout=5.0)
     test.assert(socket.is_closed())
+    test.assert(other_alias.is_closed())
     net.tcp_close(socket)
     test.assert_equal(len(net.tcp_read(peer, 1)), 0)
+    test.assert(peer.is_closed())
+    try
+        net.tcp_write(peer, b"C")
+        test.assert(false)
+    catch err: NetworkError
+    endtry
     net.tcp_close(peer)
 
-    let socket2 = net.tcp_share(net.tcp_connect("127.0.0.1", port))
+    let socket2 = net.tcp_connect("127.0.0.1", port)
     let peer2 = net.tcp_accept(listener)
+    let accepted2 = thread.spawn(read_one, peer2)
+    net.tcp_write(socket2, b"D")
+    test.assert_equal(accepted2.join(timeout=5.0), "D")
     let blocked = thread.spawn(await_close, socket2)
     let failure = thread.spawn(fail, socket2)
     try
@@ -128,7 +129,7 @@ func test_tcp()
     test.assert_equal(len(net.tcp_read(peer2, 1)), 0)
     net.tcp_close(peer2)
 
-    let socket3 = net.tcp_share(net.tcp_connect("127.0.0.1", port))
+    let socket3 = net.tcp_connect("127.0.0.1", port)
     let peer3 = net.tcp_accept(listener, timeout=1.0)
     net.tcp_close(peer3)
     test.assert_equal(len(net.tcp_read(socket3, 1)), 0)

@@ -28,9 +28,9 @@ pub(super) static SIGNATURES: LazyLock<[Function; 2]> = LazyLock::new(|| {
 });
 
 pub(super) fn native(ty: &Type) -> Option<&'static types::Contract> {
-    use PublicType::{File, SharedTcpStream, TcpListener, TcpStream, UdpSocket};
-    static NATIVE: LazyLock<[types::Contract; 5]> = LazyLock::new(|| {
-        [File, TcpStream, TcpListener, UdpSocket, SharedTcpStream].map(|h| types::Contract {
+    use PublicType::{File, TcpListener, TcpStream, UdpSocket};
+    static NATIVE: LazyLock<[types::Contract; 4]> = LazyLock::new(|| {
+        [File, TcpStream, TcpListener, UdpSocket].map(|h| types::Contract {
             decl: ID,
             arguments: vec![Type::Standard(h)],
         })
@@ -40,7 +40,6 @@ pub(super) fn native(ty: &Type) -> Option<&'static types::Contract> {
         Type::Standard(TcpStream) => 1,
         Type::Standard(TcpListener) => 2,
         Type::Standard(UdpSocket) => 3,
-        Type::Standard(SharedTcpStream) => 4,
         _ => return None,
     };
     Some(&NATIVE[i])

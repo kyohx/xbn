@@ -372,7 +372,7 @@ fn exception_from(status: i32, pending: Word) -> Outcome {
 }
 
 struct WorkerTcpFailure<'a> {
-    sockets: Vec<standard::WeakSharedTcp>,
+    sockets: Vec<standard::WeakTcpConnection>,
     acknowledged: &'a AtomicBool,
 }
 
@@ -459,7 +459,7 @@ fn spawn_graph(
                         gc::mark_worker();
                         standard::install_thread_environment(environment);
                         let mut tcp_failure = WorkerTcpFailure {
-                            sockets: graph.shared_tcp_refs(),
+                            sockets: graph.tcp_refs(),
                             acknowledged: &worker_ready,
                         };
                         let mut outcome = run_worker(function, graph, storage, || {
@@ -1045,19 +1045,19 @@ mod tests {
     }
 
     #[test]
-    fn shared_tcp_restoration_failure_preserves_parent_connection() {
+    fn tcp_restoration_failure_preserves_parent_connection() {
         use std::net::{TcpListener, TcpStream};
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (socket, _) = listener.accept().unwrap();
-        let parent = standard::SharedTcp::new(&mut Some(socket)).unwrap();
+        let parent = standard::TcpConnection::new(socket).unwrap();
         let shared = parent.clone();
         std::thread::spawn(move || {
             gc::mark_worker();
-            let graph = Graph::malformed_with_shared_tcp_for_test(shared);
+            let graph = Graph::malformed_with_tcp_for_test(shared);
             let acknowledged = AtomicBool::new(false);
             let failure = WorkerTcpFailure {
-                sockets: graph.shared_tcp_refs(),
+                sockets: graph.tcp_refs(),
                 acknowledged: &acknowledged,
             };
             assert_eq!(graph.decode(), Err(VALUE_ERROR));

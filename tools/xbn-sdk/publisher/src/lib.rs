@@ -354,18 +354,26 @@ mod tests {
         assert!(wrappers.contains("let value: String"));
     }
     #[test]
-    fn shared_tcp_handles_are_not_public_sdk_types() {
+    fn tcp_handles_are_not_public_sdk_types() {
         let sdk = Bindings::new("demo");
         for source in [
-            "import net\npub func read(socket: net.SharedTcpStream)\nendfunc\n",
-            "import net\npub func make() -> net.SharedTcpStream\nendfunc\n",
-            "import net[SharedTcpStream]\npub func read(socket: SharedTcpStream?)\nendfunc\n",
-            "import net\npub struct Box\nvalue: net.SharedTcpStream[]\nendstruct\n",
+            "import net\npub func read(socket: net.TcpStream)\nendfunc\n",
+            "import net\npub func make() -> net.TcpStream\nendfunc\n",
+            "import net[TcpStream]\npub func read(socket: TcpStream?)\nendfunc\n",
+            "import net\npub struct Box\nvalue: net.TcpStream[]\nendstruct\n",
         ] {
             assert!(sdk.render(source).is_err(), "{source}");
         }
+        assert!(Bindings::new("demo").thread_safe("read").render(
+            "import net\npub func read(socket: net.TcpStream)\nendfunc\n"
+        ).is_err());
         let (_, metadata) = sdk.render("pub func read(value: int)\nendfunc\n").unwrap();
         let mut bad: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        bad["functions"][0]["params"][0]["type"] = "net.TcpStream".into();
+        // Scalar XBN and SDK metadata share the existing format. A native
+        // ABI declaration makes the SDK restriction explicit.
+        bad["native_value_abi"] = "read_only_v1".into();
+        assert!(xb_library_api::decode("demo", &serde_json::to_vec(&bad).unwrap()).is_err());
         bad["functions"][0]["params"][0]["type"] = "net.SharedTcpStream".into();
         assert!(xb_library_api::decode("demo", &serde_json::to_vec(&bad).unwrap()).is_err());
     }
