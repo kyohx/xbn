@@ -1,0 +1,29 @@
+' ワーカーの状態を確認し、時間切れの後で結果を待ち合わせる。
+import thread
+
+' 値が送信されるまで待ち、その値を結果として返す。
+func wait_for_value(rx: thread.Receiver[int]) -> int
+    return rx.receive()
+endfunc
+
+' チャネルで実行を進める時点を制御し、待機と完了を確認する。
+func main()
+    let ch = thread.channel[int](1)
+    let tx = ch.take_sender()
+    let worker = thread.spawn(wait_for_value, ch.take_receiver())
+
+    ' まだ値を送っていないので、ワーカーは終了できない。
+    print(thread.MAX_THREADS, thread.count())
+    print(worker.state() == thread.State.Running)
+    try
+        worker.join(timeout=0.0)
+    catch e: TimeoutError
+        print("まだ待機中です")
+    endtry
+
+    ' タイムアウトはワーカーを停止しない。値を送ると終了できる。
+    tx.send(42)
+    tx.close()
+    print(worker.join())
+    print(thread.count(), worker.state() == thread.State.Completed)
+endfunc

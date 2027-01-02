@@ -1,3 +1,4 @@
+' フィボナッチ数を再帰で計算し、計算時間を表示する。
 import env
 import system
 

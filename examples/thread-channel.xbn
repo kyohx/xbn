@@ -1,24 +1,28 @@
+' チャネルを使い、件数を知らなくても通信の終端まで受信できる。
 import thread
 
 ' 送信端点から数値を順に送る。終了時に端点を解放する。
 func produce(tx: thread.Sender[int])
-    tx.send(10)
-    tx.send(20)
+    for value in [10, 20]
+        tx.send(value)
+    next
 endfunc
 
-' 受信端点で二つの数値と通信の終端を受け取る。
+' EOF まで受信し、ワーカーの終了結果を確認する。
 func main()
-    let ch = thread.channel[int](2)
+    ' 容量1なら、次の送信は空きができるまで待つ。
+    let ch = thread.channel[int](1)
     let worker = thread.spawn(produce, ch.take_sender())
     let rx = ch.take_receiver()
 
-    print(rx.receive())
-    print(rx.receive())
+    while true
+        try
+            print(rx.receive())
+        catch e: EOFError
+            break
+        endtry
+    endwhile
+    ' ワーカーの例外があれば join() で受け取る。
     worker.join()
-
-    try
-        print(rx.receive())
-    catch e: EOFError
-        print("done")
-    endtry
+    print("done")
 endfunc
