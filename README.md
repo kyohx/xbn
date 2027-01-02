@@ -81,7 +81,7 @@ endfunc
 - [スレッドセーフ性リファレンス](docs/XBN-THREAD-SAFETY-REFERENCE.md)
 
 #### 外部ライブラリ
-- [Rust SDK チュートリアル](crates/library-sdk/README.md#チュートリアル)
+- [Rust SDK チュートリアル](tools/xbn-sdk/README.md#チュートリアル)
 - [XBN 開発支援 MCP サーバー](tools/xbn-mcp/README.md)
 
 #### XBNサンプルソースコード

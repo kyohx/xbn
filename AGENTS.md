@@ -23,6 +23,8 @@ HIR の型は [hir.rs](crates/semantic/src/hir.rs)、文の意味解析は [anal
 
 構文を変えるときは [`formatter.rs`](crates/syntax/src/formatter.rs) への影響も確認してください。標準モジュールの関数を変えるときは、[共有シグネチャ](crates/abi/src/standard.rs)と[ランタイムの実装](crates/runtime/src/managed/standard)を照合してください。
 
+Rust 製外部ライブラリの開発者向け SDK とパッカーは [tools/xbn-sdk](tools/xbn-sdk) にあります。
+
 ## 仕様の参照先
 
 - XBN のコードを書く前に、[XBNでつまずきやすい点](docs/XBN-PITFALLS.md)を読んでください。

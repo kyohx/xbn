@@ -9,7 +9,7 @@ edition = "2024"
 crate-type = ["staticlib"]
 
 [dependencies]
-xb-library-sdk = { path = "../../../../crates/library-sdk" }
+xb-library-sdk = { path = "../../../../tools/xbn-sdk" }
 
 [build-dependencies]
-xb-library-sdk-publisher = { path = "../../../../crates/library-sdk/publisher" }
+xb-library-sdk-publisher = { path = "../../../../tools/xbn-sdk/publisher" }

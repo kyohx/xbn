@@ -15,6 +15,9 @@ prepare() {
     # Do not preserve source mtimes: restored Cargo fingerprints must see fresh
     # workspace sources, even when a checkout is older than the cached build.
     cp -R /source/.github /source/Cargo.toml /source/Cargo.lock /source/rust-toolchain.toml /source/compose.yaml /source/crates /source/examples /source/scripts /source/tests .
+    # The SDK is a workspace member, but other tools have independent builds.
+    mkdir -p tools
+    cp -R /source/tools/xbn-sdk tools/
     # ABI and semantic tests compare declarations with the reference itself.
     mkdir -p docs
     cp /source/docs/XBN-THREAD-SAFETY-REFERENCE.md docs/
