@@ -148,6 +148,10 @@ fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
             ExceptionKind::ResourceLimitError,
             "ResourceLimitError: TCP 接続で同じ方向の通信処理を実行中です",
         ),
+        xb_abi::UDP_DIRECTION_BUSY_ERROR => (
+            ExceptionKind::ResourceLimitError,
+            "ResourceLimitError: UDP ソケットで同じ方向の通信処理を実行中です",
+        ),
         _ => (ExceptionKind::Error, "不明な実行時エラーです"),
     }
 }
@@ -296,5 +300,8 @@ mod resource_limit_tests {
         let (kind, tcp) = runtime_error(xb_abi::TCP_DIRECTION_BUSY_ERROR);
         assert_eq!(kind, ExceptionKind::ResourceLimitError);
         assert!(tcp.contains("TCP"));
+        let (kind, udp) = runtime_error(xb_abi::UDP_DIRECTION_BUSY_ERROR);
+        assert_eq!(kind, ExceptionKind::ResourceLimitError);
+        assert!(udp.contains("UDP"));
     }
 }

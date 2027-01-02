@@ -2,6 +2,10 @@
 //! I/O deliberately interpret simultaneous readiness/error/hang-up differently.
 use super::*;
 use std::time::Duration;
+#[cfg(unix)]
+pub(super) use std::os::fd::AsFd as Descriptor;
+#[cfg(windows)]
+pub(super) use std::os::windows::io::AsRawSocket as Descriptor;
 
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
@@ -60,7 +64,7 @@ pub(super) fn milliseconds(remaining: Duration) -> i32 {
 
 #[cfg(unix)]
 pub(super) fn wait(
-    socket: &impl std::os::fd::AsFd,
+    socket: &impl Descriptor,
     direction: Direction,
     remaining: Duration,
 ) -> Result<Wait, i32> {
@@ -85,7 +89,7 @@ pub(super) fn wait(
 
 #[cfg(windows)]
 pub(super) fn wait(
-    socket: &impl std::os::windows::io::AsRawSocket,
+    socket: &impl Descriptor,
     direction: Direction,
     remaining: Duration,
 ) -> Result<Wait, i32> {

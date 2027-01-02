@@ -19,7 +19,7 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                     Object::TcpListener(Some(TcpListener::bind(address).map_err(network_error)?))
                 }
                 UdpBind => {
-                    Object::UdpSocket(Some(UdpSocket::bind(address).map_err(network_error)?))
+                    return UdpEndpoint::object(UdpSocket::bind(address).map_err(network_error)?);
                 }
                 _ => unreachable!(),
             };
@@ -37,8 +37,8 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 Object::TcpListener(listener) => {
                     listener.take();
                 }
-                Object::UdpSocket(socket) => {
-                    socket.take();
+                value @ Object::ThreadResource(_) if op == UdpClose => {
+                    value.thread_ref::<UdpEndpoint>().ok_or(VALUE_ERROR)?.close();
                 }
                 _ => unreachable!(),
             }
@@ -59,49 +59,12 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
                 ))
             }
         }
-        UdpLocalPort | UdpSend | UdpRecv => {
-            let target = args.get(0);
-            let Object::UdpSocket(socket) = &*target else {
-                unreachable!()
-            };
-            let socket = socket.as_ref().ok_or(NETWORK_ERROR)?;
-            match op {
-                UdpLocalPort => Ok(Word::from(
-                    socket.local_addr().map_err(network_error)?.port(),
-                )),
-                UdpSend => {
-                    let port = port(args.word(2), false)?;
-                    let host = args.text(1);
-                    let data = args.bytes(3);
-                    let sent = socket
-                        .send_to(&data, (&*host, port))
-                        .map_err(network_error)?;
-                    if sent != data.len() {
-                        return Err(NETWORK_ERROR);
-                    }
-                    Ok(0)
-                }
-                UdpRecv => {
-                    let mut data = vec![0; 65535];
-                    let (size, peer) = socket.recv_from(&mut data).map_err(network_error)?;
-                    data.truncate(size);
-                    Ok(record(
-                        PublicType::Datagram,
-                        vec![
-                            managed(Object::Bytes(data)),
-                            managed(Object::Text(peer.ip().to_string().into())),
-                            Value::Word(peer.port().into()),
-                        ],
-                    ))
-                }
-                _ => unreachable!(),
-            }
-        }
+        UdpLocalPort | UdpSend | UdpRecv => udp::dispatch(op, args),
         _ => Err(VALUE_ERROR),
     }
 }
 
-fn port(value: Word, allow_zero: bool) -> Result<u16, i32> {
+pub(super) fn port(value: Word, allow_zero: bool) -> Result<u16, i32> {
     let port = u16::try_from(value).map_err(|_| VALUE_ERROR)?;
     if port == 0 && !allow_zero {
         Err(VALUE_ERROR)

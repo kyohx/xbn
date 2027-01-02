@@ -140,10 +140,10 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word], pending: *mut 
             Object::FileLines(lines) => lines.is_closed(),
             value @ Object::ThreadResource(_) => value
                 .thread_ref::<standard::TcpConnection>()
-                .ok_or(VALUE_ERROR)?
-                .closed(),
+                .map(standard::TcpConnection::closed)
+                .or_else(|| value.thread_ref::<standard::UdpEndpoint>().map(standard::UdpEndpoint::closed))
+                .ok_or(VALUE_ERROR)?,
             Object::TcpListener(socket) => socket.is_none(),
-            Object::UdpSocket(socket) => socket.is_none(),
             _ => return Err(VALUE_ERROR),
         })),
         Operation::OptionalValue => {

@@ -48,7 +48,6 @@ enum Object {
     DateTime(chrono::DateTime<chrono::Utc>),
     Duration(chrono::TimeDelta),
     TcpListener(Option<std::net::TcpListener>),
-    UdpSocket(Option<std::net::UdpSocket>),
     OpaqueNative(library_sdk::OpaqueNative),
     NativeStream(library_sdk::NativeStream),
     // These leaf payloads use typed vtables so the ordinary allocation drop
