@@ -371,7 +371,7 @@ impl Operation {
         match self {
             ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
             | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
-            TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
+            TcpRead | TcpWrite | TcpShare | TcpSharedRead | TcpSharedWrite | TcpSharedClose
             | TcpSharedIsClosed => "xb_shared_tcp_op",
             TcpAcceptTimeout => "xb_tcp_accept_timeout",
             GcCollect | GcPending => "xb_gc_op",
@@ -385,7 +385,7 @@ impl Operation {
             | FilesReadBytes | FilesWriteBytes | FilesExists | FilesIsDir | FilesListDir
             | FilesCreateDir | FilesReadLine | FilesLines | FilesSize | FilesCopy | FilesRename
             | FilesRemove => "xb_files_op",
-            TcpConnect | TcpRead | TcpWrite | TcpClose | TcpListen | TcpAccept | TcpLocalPort
+            TcpConnect | TcpClose | TcpListen | TcpAccept | TcpLocalPort
             | UdpBind | UdpLocalPort | UdpSend | UdpRecv | UdpClose => "xb_net_op",
             Input | ReadLine => "xb_console_op",
             IntToFloat | Numeric | FloatNegate | BitNot | IntCast | FloatCast | BoolCast
@@ -436,8 +436,8 @@ mod tcp_abi_tests {
         use Operation::*;
         for (id, op, symbol) in [
             (69, TcpConnect, "xb_net_op"),
-            (70, TcpRead, "xb_net_op"),
-            (71, TcpWrite, "xb_net_op"),
+            (70, TcpRead, "xb_shared_tcp_op"),
+            (71, TcpWrite, "xb_shared_tcp_op"),
             (72, TcpClose, "xb_net_op"),
             (73, TcpListen, "xb_net_op"),
             (74, TcpAccept, "xb_net_op"),

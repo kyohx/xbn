@@ -139,11 +139,16 @@ impl Connection {
     // Linearization point for close is removing the published socket. Existing
     // leases keep the OS descriptor alive until readiness waits leave.
     fn close(&self) -> bool {
-        let socket = self.0.lock().unwrap().socket.take();
+        let (socket, waiting) = {
+            let mut state = self.0.lock().unwrap();
+            (state.socket.take(), state.reading || state.writing)
+        };
         if let Some(socket) = socket {
-            // Repeated close is harmless; even a disconnected peer cannot keep
-            // this socket in the shared object. Shutdown also notifies the peer.
-            let _ = socket.shutdown(Shutdown::Both);
+            // With no lease, dropping the socket closes it immediately.
+            // Active leases retain a descriptor and need explicit shutdown.
+            if waiting {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
             true
         } else {
             false
