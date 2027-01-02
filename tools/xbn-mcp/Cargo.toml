@@ -1,0 +1,20 @@
+[package]
+name = "xbn-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace]
+
+[dependencies]
+rmcp = { version = "=3.17.1", default-features = false, features = ["macros", "server", "transport-io", "base64"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+cap-std = "=4.0.3"
+cap-fs-ext = "=4.0.3"
+tempfile = "3"
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde", "display"] }
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -82,6 +82,7 @@ endfunc
 
 #### 外部ライブラリ
 - [Rust SDK チュートリアル](crates/library-sdk/README.md#チュートリアル)
+- [XBN 開発支援 MCP サーバー](tools/xbn-mcp/README.md)
 
 #### XBNサンプルソースコード
 - [サンプル一覧と実行方法](examples/README.md)
