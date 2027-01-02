@@ -210,6 +210,7 @@ impl Analyzer<'_, '_> {
             Some(module) if named.is_json_codec(module) => {
                 return true;
             }
+            Some(StandardModule::Thread) => { return name.text == "channel"; }
             Some(StandardModule::Test) => {
                 return matches!(
                     name.text.as_str(),

@@ -150,6 +150,18 @@ pub fn decode_with_symbols(module: &str, json: &[u8]) -> Result<(Program, Vec<St
     read(json)?.declarations(module)
 }
 
+/// Decode signatures and their declared worker eligibility in a single pass.
+pub fn decode_with_thread_safety(
+    module: &str,
+    json: &[u8],
+) -> Result<(Program, Vec<String>, Vec<String>), String> {
+    let api = read(json)?;
+    let safe = api.functions.iter().filter(|f| f.thread_safe)
+        .flat_map(|f| f.symbols.iter().cloned()).collect();
+    let (program, symbols) = api.declarations(module)?;
+    Ok((program, symbols, safe))
+}
+
 /// Use the same validation for all payloads when packaging a native library.
 pub fn symbols(module: &str, json: &[u8]) -> Result<Vec<String>, String> {
     decode_with_symbols(module, json).map(|(_, s)| s)

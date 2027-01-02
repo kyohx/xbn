@@ -1,6 +1,6 @@
 # XBN 標準例外リファレンス v0.2（ベータ）
 
-標準例外11種のコンストラクターを収録する。各コンストラクターは例外値を生成し、`throw` がその値を送出する。`catch e: Error` はすべての標準例外を捕捉する。捕捉順や `finally` の規則は [言語仕様書の「例外と診断」](XBN-LANGUAGE-SPEC.md#61-例外と診断) を参照。
+標準例外13種のコンストラクターを収録する。各コンストラクターは例外値を生成し、`throw` がその値を送出する。`catch e: Error` はすべての標準例外を捕捉する。捕捉順や `finally` の規則は [言語仕様書の「例外と診断」](XBN-LANGUAGE-SPEC.md#61-例外と診断) を参照。
 
 ## 目次
 
@@ -15,6 +15,8 @@
 - [`OverflowError`](#overflowerror)
 - [`EOFError`](#eoferror)
 - [`AssertionError`](#assertionerror)
+- [`TimeoutError`](#timeouterror)
+- [`ResourceLimitError`](#resourcelimiterror)
 
 ## 例外コンストラクター
 
@@ -392,7 +394,7 @@ EOFError(message: str) -> EOFError
 
 **戻り値**　EOFError 型の例外値。
 
-**機能説明**　入力の終了を表す例外値を生成する。送出は `throw` で行う。
+**機能説明**　入力の終了を表す例外値を生成する。`input()` が入力の終端に達した場合、およびチャネルの最後の送信権限が消失し、キューが空になった後の受信で送出する。明示的な送出には `throw` を使う。
 
 **サンプルコード**
 
@@ -448,4 +450,80 @@ endfunc
 
 ```text
 AssertionError を捕捉
+```
+
+### `TimeoutError`
+
+**関数名**　`TimeoutError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+TimeoutError(message: str) -> TimeoutError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　TimeoutError 型の例外値。
+
+**機能説明**　チャネルの送受信やワーカーの待ち合わせで指定した待機時間を超えたことを表す例外値を生成する。HTTP 通信のタイムアウトは従来どおり `NetworkError` とする。明示的な送出には `throw` を使う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw TimeoutError("待機時間を超過")
+    catch err: TimeoutError
+        print("TimeoutError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+TimeoutError を捕捉
+```
+
+### `ResourceLimitError`
+
+**関数名**　`ResourceLimitError`
+
+**モジュール名**　組み込み
+
+**関数の書式**
+
+```text
+ResourceLimitError(message: str) -> ResourceLimitError
+```
+
+**引数**
+
+- `message` — 例外に記録するメッセージ。
+
+**戻り値**　ResourceLimitError 型の例外値。
+
+**機能説明**　資源の上限に達したことを表す例外値を生成する。`thread.spawn()` は同時ワーカー数の上限に達すると、この型を送出する。明示的な送出には `throw` を使う。
+
+**サンプルコード**
+
+```basic
+func main()
+    try
+        throw ResourceLimitError("ワーカー数の上限")
+    catch err: ResourceLimitError
+        print("ResourceLimitError を捕捉")
+    endtry
+endfunc
+```
+
+**サンプルコードの実行結果**
+
+```text
+ResourceLimitError を捕捉
 ```

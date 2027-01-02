@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 pub struct LibraryPlan {
     pub export: Option<String>,
     pub imports: HashMap<usize, String>,
+    pub thread_safe_symbols: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Default, Clone)]

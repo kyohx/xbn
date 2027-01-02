@@ -434,6 +434,20 @@ impl Dict {
 }
 
 impl Set {
+    pub(in crate::managed) fn copy_storage(&self) -> ElementStorage {
+        self.key_storage
+    }
+
+    pub(in crate::managed) fn empty_copy(storage: ElementStorage) -> Self {
+        Self {
+            items: Vec::new(),
+            index: None,
+            key_storage: storage,
+        }
+    }
+    pub(in crate::managed) fn insert_copy(&mut self, value: Value) -> Result<(), i32> {
+        push(&mut self.items, &mut self.index, value)
+    }
     pub(in crate::managed) fn has_managed_slots(&self) -> bool {
         self.key_storage.is_managed()
     }

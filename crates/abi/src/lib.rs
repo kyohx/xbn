@@ -240,6 +240,17 @@ operations! {
     UrlParse,
     UrlEscape,
     UrlUnescape,
+    ThreadSpawn,
+    ThreadComplete,
+    ThreadJoin,
+    ThreadChannel,
+    ThreadTakeSender,
+    ThreadTakeReceiver,
+    ThreadSend,
+    ThreadReceive,
+    ThreadClose,
+    ThreadCount,
+    ThreadState,
 }
 
 /// Private boundary used by the typed JSON helpers, not an XBN type descriptor.
@@ -283,6 +294,9 @@ pub const EOF_ERROR: i32 = 14;
 pub const ZERO_DIVISION: i32 = 15;
 pub const INTEGER_OVERFLOW: i32 = 16;
 pub const STREAM_ACTIVE: i32 = 17;
+pub const TIMEOUT_ERROR: i32 = 18;
+pub const RESOURCE_LIMIT_ERROR: i32 = 19;
+pub const THREAD_MAX_THREADS: usize = 64;
 
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -298,10 +312,12 @@ pub enum ExceptionKind {
     OverflowError,
     EOFError,
     AssertionError,
+    TimeoutError,
+    ResourceLimitError,
 }
 
 impl ExceptionKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Error,
         Self::FileError,
         Self::NetworkError,
@@ -313,6 +329,8 @@ impl ExceptionKind {
         Self::OverflowError,
         Self::EOFError,
         Self::AssertionError,
+        Self::TimeoutError,
+        Self::ResourceLimitError,
     ];
 
     pub fn name(self) -> &'static str {
@@ -328,6 +346,8 @@ impl ExceptionKind {
             Self::OverflowError => "OverflowError",
             Self::EOFError => "EOFError",
             Self::AssertionError => "AssertionError",
+            Self::TimeoutError => "TimeoutError",
+            Self::ResourceLimitError => "ResourceLimitError",
         }
     }
 
@@ -340,6 +360,8 @@ impl Operation {
     pub fn runtime_symbol(self) -> &'static str {
         use Operation::*;
         match self {
+            ThreadSpawn | ThreadComplete | ThreadJoin | ThreadChannel | ThreadTakeSender
+            | ThreadTakeReceiver | ThreadSend | ThreadReceive | ThreadClose | ThreadCount | ThreadState => "xb_thread_op",
             GcCollect | GcPending => "xb_gc_op",
             EnvGet | EnvSet | EnvUnset | EnvArgs => "xb_env_op",
             SystemOs | SystemMonotonic | SystemRun => "xb_system_op",

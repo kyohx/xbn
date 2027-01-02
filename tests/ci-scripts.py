@@ -1437,6 +1437,33 @@ class CiScriptsTest(unittest.TestCase):
                             self.assertEqual(rows[0][0], "probe")
                             self.assertEqual(int(rows[0][2]), status)
 
+    def test_linux_prepare_copies_thread_safety_reference(self):
+        # Use the real preparation function with an isolated checkout and workdir.
+        # Simulate the container architecture; do not require Docker on other CI.
+        source = self.root / "source"
+        work = self.root / "work"
+        work.mkdir()
+        for name in (".github", "crates", "examples", "scripts", "tests", "docs"):
+            (source / name).mkdir(parents=True)
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "compose.yaml"):
+            (source / name).touch()
+        reference = Path("docs/XBN-THREAD-SAFETY-REFERENCE.md")
+        shutil.copyfile(ROOT / reference, source / reference)
+        shutil.copyfile(ROOT / "scripts/ci-timing.sh", source / "scripts/ci-timing.sh")
+        script = source / "scripts/test-linux.sh"
+        script.write_text((ROOT / "scripts/test-linux.sh").read_text()
+                          .replace("/source/", f"{source}/"))
+        self.executable("uname", "printf 'Linux aarch64\n'\n")
+        self.executable("rustc", "printf 'rustc test\n'\n")
+        env = dict(self.env, XBN_TEST_ARCH="arm64")
+        result = subprocess.run(["/bin/sh", str(script), "prepare"], cwd=work,
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((work / reference).read_bytes(), (source / reference).read_bytes())
+        # Changes to a compile-time test input must trigger Linux CI by themselves.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertEqual(workflow.count(f"      - '{reference.as_posix()}'\n"), 2)
+
     def test_sccache_cleanup_preserves_test_status(self):
         script = self.copy("scripts/test-linux.sh")
         self.copy("scripts/ci-timing.sh")

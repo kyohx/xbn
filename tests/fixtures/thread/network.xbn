@@ -1,0 +1,73 @@
+import thread
+import env
+import test
+import http
+import net
+
+struct Result
+    response: http.Response
+    packet: net.Datagram
+endstruct
+
+func requests(base: str) -> Result
+    let options = http.request_options(timeout=5.0, headers={"X-Thread": "local"})
+    let plain = http.get(base + "/first")
+    let custom = http.get(base + "/second", options)
+    let post = http.post(base + "/post", "post", options)
+    let put = http.put(base + "/put", b"put")
+    let patch = http.patch(base + "/patch", "patch")
+    let deleted = http.delete(base + "/delete")
+    test.assert_equal(decode(plain.body_bytes), "/first")
+    test.assert_equal(decode(custom.body_bytes), "/second:local")
+    test.assert_equal(decode(post.body_bytes), "post")
+    test.assert_equal(decode(put.body_bytes), "put")
+    test.assert_equal(decode(patch.body_bytes), "patch")
+    test.assert_equal(decode(deleted.body_bytes), "/delete")
+    test.assert_equal(decode(http.delete(base + "/delete", options).body_bytes), "/delete:local")
+    test.assert_equal(decode(http.post(base + "/echo", "string").body_bytes), "string")
+    test.assert_equal(decode(http.post(base + "/echo", b"bytes").body_bytes), "bytes")
+    test.assert_equal(decode(http.post(base + "/echo", b"bytes", options).body_bytes), "bytes")
+    test.assert_equal(decode(http.put(base + "/echo", "string").body_bytes), "string")
+    test.assert_equal(decode(http.put(base + "/echo", "string", options).body_bytes), "string")
+    test.assert_equal(decode(http.put(base + "/echo", b"bytes", options).body_bytes), "bytes")
+    test.assert_equal(decode(http.patch(base + "/echo", b"bytes").body_bytes), "bytes")
+    test.assert_equal(decode(http.patch(base + "/echo", "string", options).body_bytes), "string")
+    test.assert_equal(decode(http.patch(base + "/echo", b"bytes", options).body_bytes), "bytes")
+    with listener = net.tcp_listen("127.0.0.1", 0)
+        with client = net.tcp_connect("127.0.0.1", net.tcp_local_port(listener))
+            with peer = net.tcp_accept(listener)
+                net.tcp_write(client, b"A")
+                test.assert_equal(decode(net.tcp_read(peer, 1)), "A")
+            endwith
+        endwith
+    endwith
+    let extra_listener = net.tcp_listen("127.0.0.1", 0)
+    let extra_client = net.tcp_connect("127.0.0.1", net.tcp_local_port(extra_listener))
+    let extra_peer = net.tcp_accept(extra_listener)
+    net.tcp_close(extra_client)
+    net.tcp_close(extra_peer)
+    net.tcp_close(extra_listener)
+    let extra_udp = net.udp_bind("127.0.0.1", 0)
+    net.udp_close(extra_udp)
+    with socket = net.udp_bind("127.0.0.1", 0)
+        net.udp_send(socket, "127.0.0.1", net.udp_local_port(socket), b"hello")
+        let packet = net.udp_recv(socket)
+        test.assert_equal(decode(packet.data), "hello")
+        return Result(custom, packet)
+    endwith
+endfunc
+
+func main()
+    let url = env.args()[0]
+    let handles: thread.Thread[Result][] = []
+    for i = 1 to 4
+        append(handles, thread.spawn(requests, url))
+    next
+    for h in handles
+        let result = h.join(timeout=15.0)
+        test.assert_equal(result.response.status, 200)
+        test.assert_equal(decode(result.response.body_bytes), "/second:local")
+        test.assert_equal(decode(result.packet.data), "hello")
+    next
+    print("network ok")
+endfunc

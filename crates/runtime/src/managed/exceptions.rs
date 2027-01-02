@@ -1,6 +1,8 @@
 use super::*;
 use xb_abi::{EXCEPTION_SIGNAL, EXIT_SIGNAL, ExceptionKind};
 
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) struct Exception {
     kind: ExceptionKind,
     message: String,
@@ -75,6 +77,8 @@ pub(super) unsafe fn request_exit(code: Word, now: bool, slot: *mut Word) -> Res
     Err(EXIT_SIGNAL)
 }
 
+const _: () = assert!(xb_abi::THREAD_MAX_THREADS == 64);
+
 fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
     match status {
         xb_abi::ADD_OVERFLOW => (
@@ -127,6 +131,14 @@ fn runtime_error(status: i32) -> (ExceptionKind, &'static str) {
         xb_abi::STREAM_ACTIVE => (
             ExceptionKind::ValueError,
             "ValueError: 反復中のストリームを再び反復できません",
+        ),
+        xb_abi::TIMEOUT_ERROR => (
+            ExceptionKind::TimeoutError,
+            "TimeoutError: 待機時間を超えました",
+        ),
+        xb_abi::RESOURCE_LIMIT_ERROR => (
+            ExceptionKind::ResourceLimitError,
+            "ResourceLimitError: ワーカースレッド数の上限 (64) に達しました",
         ),
         _ => (ExceptionKind::Error, "不明な実行時エラーです"),
     }

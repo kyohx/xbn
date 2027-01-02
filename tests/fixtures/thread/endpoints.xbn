@@ -1,0 +1,151 @@
+import thread
+import test
+import gc
+import system
+
+struct Two
+    a: thread.Sender[int]
+    b: thread.Sender[int]
+    payload: int
+endstruct
+
+func use_pair(pair: Two)
+    pair.a.send(pair.payload)
+    pair.a.close()
+    try
+        pair.b.send(99)
+        test.assert(false, "same endpoint alias opened")
+    catch e: ValueError
+    endtry
+endfunc
+
+func orphan_receiver() -> thread.Receiver[int]
+    let ch = thread.channel[int](1)
+    return ch.take_receiver()
+endfunc
+func orphan_sender() -> thread.Sender[int]
+    let ch = thread.channel[int](1)
+    return ch.take_sender()
+endfunc
+func require_eof(rx: thread.Receiver[int])
+    for i = 1 to 2
+        try
+            rx.receive(timeout=0.0)
+            test.assert(false, "EOF not observed")
+        catch e: EOFError
+        endtry
+    next
+endfunc
+func consume(rx: thread.Receiver[int]) -> int
+    return rx.receive(timeout=5.0)
+endfunc
+func produce(tx: thread.Sender[int]) -> int
+    tx.send(41, timeout=5.0)
+    return 9
+endfunc
+
+struct Cycle
+    tx: thread.Sender[int]
+    link: &Cycle? = null
+endstruct
+func lose_sender() -> thread.Receiver[int]
+    let ch = thread.channel[int](1)
+    let cycle = &Cycle(ch.take_sender())
+    cycle.link = cycle
+    return ch.take_receiver()
+endfunc
+func main()
+    let invalids = [0, -1]
+    for n in invalids
+        try
+            thread.channel[int](n)
+            test.assert(false, "invalid capacity")
+        catch e: ValueError
+        endtry
+    next
+    let ch = thread.channel[int](2)
+    let alias_ch = ch
+    let tx = ch.take_sender()
+    let rx = alias_ch.take_receiver()
+    try
+        alias_ch.take_sender()
+        test.assert(false, "sender extracted twice")
+    catch e: ValueError
+    endtry
+    try
+        ch.take_receiver()
+        test.assert(false, "receiver extracted twice")
+    catch e: ValueError
+    endtry
+    let h = thread.spawn(use_pair, Two(tx, tx, 13))
+    test.assert_equal(rx.receive(timeout=5.0), 13)
+    h.join(timeout=5.0)
+    tx.send(14)
+    tx.send(15)
+    let same = tx
+    same.close()
+    tx.close()
+    test.assert_equal(rx.receive(), 14)
+    test.assert_equal(rx.receive(), 15)
+    require_eof(rx)
+    try
+        tx.send(1)
+        test.assert(false, "closed sender")
+    catch e: ValueError
+    endtry
+    try
+        thread.spawn(produce, tx)
+        test.assert(false, "closed sender transferred")
+    catch e: ValueError
+    endtry
+    test.assert_equal(thread.count(), 0)
+    rx.close()
+    try
+        rx.receive()
+        test.assert(false, "closed receiver")
+    catch e: ValueError
+    endtry
+    require_eof(orphan_receiver())
+    try
+        orphan_sender().send(9)
+        test.assert(false, "missing receiver")
+    catch e: ValueError
+    endtry
+    let gc_rx = lose_sender()
+    while gc.pending()
+        gc.collect()
+    endwhile
+    require_eof(gc_rx)
+
+    ' A partially encoded argument must release the already copied good endpoint.
+    let rollback_good = thread.channel[int](1)
+    let good_tx = rollback_good.take_sender()
+    let good_rx = rollback_good.take_receiver()
+    let rollback_bad = thread.channel[int](1)
+    let bad_tx = rollback_bad.take_sender()
+    let bad_rx = rollback_bad.take_receiver()
+    bad_tx.close()
+    try
+        thread.spawn(use_pair, Two(good_tx, bad_tx, 123))
+        test.assert(false, "closed endpoint nested in argument")
+    catch e: ValueError
+    endtry
+    test.assert_equal(thread.count(), 0)
+    good_tx.close()
+    require_eof(good_rx)
+    bad_rx.close()
+
+    let more = thread.channel[int](1)
+    let send = more.take_sender()
+    let receive = more.take_receiver()
+    let worker = thread.spawn(consume, receive)
+    receive.close()
+    send.send(21)
+    test.assert_equal(worker.join(timeout=5.0), 21)
+    try
+        send.send(9, timeout=0.0)
+        test.assert(false, "last receiver disappeared")
+    catch e: ValueError
+    endtry
+    print("endpoints ok")
+endfunc

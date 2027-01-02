@@ -1437,6 +1437,7 @@ endfunc
             &[ModuleId(1), ModuleId(0)],
             false,
             &LibraryPlan {
+                thread_safe_symbols: Default::default(),
                 export: None,
                 imports: HashMap::from([(1, "sdk".into())]),
             },

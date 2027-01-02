@@ -321,9 +321,6 @@ impl Resolver<'_, '_> {
                     *ty = Type::Param(index);
                     return Ok(());
                 }
-                for arg in arguments.iter_mut() {
-                    self.ty(caller, arg, scope, active)?;
-                }
                 if module.is_none()
                     && arguments.is_empty()
                     && let Some(kind) = ExceptionKind::named(&name.text)
@@ -342,6 +339,23 @@ impl Resolver<'_, '_> {
                         .get(&name.text)
                         .map_or(caller, |id| id.0)
                 };
+                if ModuleId(index).standard() == Some(xb_abi::standard::Module::Thread)
+                    && let Some(kind) = xb_syntax::ThreadType::named(&name.text)
+                {
+                    let [arg] = arguments.as_mut_slice() else {
+                        return Err(Diagnostic::new(name.span, "スレッド型には型引数が1つ必要です".into()));
+                    };
+                    if kind == xb_syntax::ThreadType::Thread && super::threads::is_void_spelling(arg) {
+                        *arg = Type::Void;
+                    } else {
+                        self.ty(caller, arg, scope, active)?;
+                    }
+                    *ty = Type::Thread(kind, Box::new(arg.clone()));
+                    return Ok(());
+                }
+                for arg in arguments.iter_mut() {
+                    self.ty(caller, arg, scope, active)?;
+                }
                 if let Some(module) = ModuleId(index).standard() {
                     let standard = xb_abi::standard::PublicType::named(module, &name.text)
                         .ok_or_else(|| unknown(name))?;
@@ -443,6 +457,7 @@ impl Resolver<'_, '_> {
             | Type::SharedStruct(element)
             | Type::Array(element, _)
             | Type::Stream(element)
+            | Type::Thread(_, element)
             | Type::Set(element) => {
                 self.ty(caller, element, scope, active)?;
             }

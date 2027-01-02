@@ -1,0 +1,60 @@
+import thread
+import test
+import system
+
+func await_end(rx: thread.Receiver[int]) -> int
+    try
+        rx.receive()
+        test.assert(false, "gate unexpectedly received")
+    catch e: EOFError
+    endtry
+    return 11
+endfunc
+func fast() -> int
+    return 17
+endfunc
+func main()
+    let ch = thread.channel[int](1)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    let workers: thread.Thread[int][] = []
+    for i = 1 to thread.MAX_THREADS
+        append(workers, thread.spawn(await_end, rx))
+        test.assert_equal(thread.count(), i)
+    next
+    test.assert_equal(len(workers), 64)
+    for h in workers
+        test.assert(h.state() == thread.State.Running)
+    next
+    try
+        thread.spawn(await_end, rx)
+        test.assert(false, "65th worker admitted")
+    catch e: ResourceLimitError
+    endtry
+    try
+        thread.spawn(await_end, rx)
+        test.assert(false, "65th worker admitted")
+    catch e: Error
+    endtry
+    test.assert_equal(thread.count(), 64)
+    tx.close()
+    let start = system.monotonic_ns()
+    while thread.count() > 0
+        test.assert(thread.count() <= 64)
+        test.assert(system.monotonic_ns() - start < 10000000000, "workers failed to finish")
+        system.sleep(0.001)
+    endwhile
+    for h in workers
+        test.assert(h.state() == thread.State.Completed)
+    next
+    for i = 1 to 75
+        let h = thread.spawn(fast)
+        test.assert_equal(h.join(timeout=5.0), 17)
+    next
+    for h in workers
+        test.assert_equal(h.join(timeout=0.0), 11)
+        test.assert(h.state() == thread.State.Completed)
+    next
+    test.assert_equal(thread.count(), 0)
+    print("limits ok")
+endfunc

@@ -1,0 +1,24 @@
+import thread
+
+' 送信端点から数値を順に送る。終了時に端点を解放する。
+func produce(tx: thread.Sender[int])
+    tx.send(10)
+    tx.send(20)
+endfunc
+
+' 受信端点で二つの数値と通信の終端を受け取る。
+func main()
+    let ch = thread.channel[int](2)
+    let worker = thread.spawn(produce, ch.take_sender())
+    let rx = ch.take_receiver()
+
+    print(rx.receive())
+    print(rx.receive())
+    worker.join()
+
+    try
+        print(rx.receive())
+    catch e: EOFError
+        print("done")
+    endtry
+endfunc

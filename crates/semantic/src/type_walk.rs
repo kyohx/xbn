@@ -11,6 +11,7 @@ pub(super) fn map_children<E>(
         Type::SharedStruct(inner) => Type::SharedStruct(Box::new(map(inner)?)),
         Type::Set(inner) => Type::Set(Box::new(map(inner)?)),
         Type::Stream(inner) => Type::Stream(Box::new(map(inner)?)),
+        Type::Thread(kind, inner) => Type::Thread(*kind, Box::new(map(inner)?)),
         Type::Dict(key, value) => Type::Dict(Box::new(map(key)?), Box::new(map(value)?)),
         Type::Function(params, result) => Type::Function(
             params.iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -55,6 +56,7 @@ pub(super) fn children(ty: &Type) -> impl Iterator<Item = &Type> {
         | Type::Optional(inner)
         | Type::Set(inner)
         | Type::Stream(inner)
+        | Type::Thread(_, inner)
         | Type::SharedStruct(inner) => (std::slice::from_ref(inner), None),
         Type::Dict(key, value) => (std::slice::from_ref(key), Some(value)),
         Type::Function(params, result) => (params, result.as_deref()),

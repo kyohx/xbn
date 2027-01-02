@@ -74,4 +74,7 @@ XBN
 )
 sh tests/macos-library-system.sh "$compiler"
 . ./tests/standalone-execution.sh
+python=$(command -v python3)
+env -u XBN_RUNTIME PATH=/nonexistent SDKROOT=/nonexistent DEVELOPER_DIR=/nonexistent \
+    "$python" tests/thread-integration.py "$xbn" --standalone
 printf 'Standalone macOS build tests passed\n'

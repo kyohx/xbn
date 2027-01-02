@@ -1,0 +1,85 @@
+import thread
+import test
+import gc
+
+enum Key
+    First = 3
+endenum
+
+struct Node
+    private number: int
+    next_node: &Node? = null
+    init(n: int)
+        self.number = n
+        print("construct", n)
+    endinit
+    func value() -> int
+        return self.number
+    endfunc
+    func change(n: int)
+        self.number = n
+    endfunc
+endstruct
+struct Graph
+    a: &Node
+    b: &Node
+    nodes: &Node[]
+    lookup: dict[Key, &Node]
+    seen: set[int]
+    raw: bytes
+    maybe: int?
+    missing: str?
+    data: int[]
+    alias_data: int[]
+endstruct
+func modify(g: Graph) -> Graph
+    g.a.change(21)
+    test.assert_equal(g.b.value(), 21)
+    test.assert_equal(g.nodes[0].value(), 21)
+    let same = g.a.next_node
+    if same == null then
+        throw AssertionError("cycle disappeared")
+    endif
+    test.assert_equal(same.value(), 21)
+    same.change(31)
+    test.assert_equal(g.lookup[Key.First].value(), 31)
+    add(g.seen, 7)
+    g.raw[0] = byte(99)
+    test.assert_equal(g.maybe ?? -1, 42)
+    test.assert(g.missing == null)
+    g.data[0] = 55
+    test.assert_equal(g.alias_data[0], 55)
+    return g
+endfunc
+func main()
+    let original = &Node(11)
+    original.next_node = original
+    let arr = [1]
+    let g = Graph(original, original, [original], {Key.First: original}, {1, 2}, b"ABC", 42, null, arr, arr)
+    let h = thread.spawn(modify, g)
+    let received = h.join()
+    test.assert_equal(g.b.value(), 11)
+    test.assert_equal(received.b.value(), 31)
+    test.assert_equal(g.data[0], 1)
+    test.assert_equal(received.data[0], 55)
+    test.assert_equal(received.alias_data[0], 55)
+    test.assert_equal(g.raw[0], byte(65))
+    test.assert_equal(received.raw[0], byte(99))
+    test.assert(not contains(g.seen, 7))
+    test.assert(contains(received.seen, 7))
+    let ch = thread.channel[Graph](1)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    tx.send(received)
+    received.b.change(61)
+    received.data[0] = 77
+    let msg = rx.receive()
+    test.assert_equal(msg.b.value(), 31)
+    test.assert_equal(msg.data[0], 55)
+    msg.a.change(71)
+    test.assert_equal(msg.nodes[0].value(), 71)
+    test.assert_equal(received.b.value(), 61)
+    tx.close()
+    rx.close()
+    print("graph ok")
+endfunc

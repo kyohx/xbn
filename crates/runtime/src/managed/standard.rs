@@ -12,6 +12,7 @@ mod number;
 pub(super) use number::display_float;
 mod string;
 mod system;
+pub(super) use system::{thread_environment, install_thread_environment};
 mod testing;
 mod url_api;
 

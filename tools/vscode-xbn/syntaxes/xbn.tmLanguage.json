@@ -73,7 +73,7 @@
         { "name": "storage.type.builtin.xbn", "match": "\\b(?:int|float|bool|byte|str|bytes|dict|set|stream)\\b" },
         {
           "name": "support.type.exception.xbn",
-          "match": "\\b(?:Error|FileError|NetworkError|ProcessError|ValueError|IndexError|KeyError|ZeroDivisionError|OverflowError|EOFError|AssertionError)\\b"
+          "match": "\\b(?:Error|FileError|NetworkError|ProcessError|ValueError|IndexError|KeyError|ZeroDivisionError|OverflowError|EOFError|AssertionError|TimeoutError|ResourceLimitError)\\b"
         },
         {
           "name": "support.function.builtin.xbn",

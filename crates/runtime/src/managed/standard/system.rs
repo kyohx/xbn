@@ -3,19 +3,37 @@ use std::{
     collections::HashMap,
     env,
     process::{Command, Stdio},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 struct EnvironmentChange {
     name: String,
     value: Option<String>,
 }
 
+/// An owned copy of XBN environment changes. Only strings and tombstones cross
+/// the worker boundary, never a borrow of another thread's map.
+pub(in crate::managed) struct ThreadEnvironment(HashMap<String, EnvironmentChange>);
+
+// Initialize before the generated main body. Each thread caches the same
+// immutable Instant in TLS so repeated reads keep the existing fast path.
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
 thread_local! {
     // A timed-out DNS resolver may still be reading the host environment.
     // Keep language changes local and pass them explicitly to child processes.
     static ENVIRONMENT: RefCell<HashMap<String, EnvironmentChange>> = RefCell::default();
-    static START: Instant = Instant::now();
+    static START: Instant = *PROCESS_START.get_or_init(Instant::now);
+}
+
+pub(in crate::managed) fn thread_environment() -> ThreadEnvironment {
+    ENVIRONMENT.with(|environment| ThreadEnvironment(environment.borrow().clone()))
+}
+
+pub(in crate::managed) fn install_thread_environment(environment: ThreadEnvironment) {
+    ENVIRONMENT.with(|current| *current.borrow_mut() = environment.0);
 }
 
 #[unsafe(no_mangle)]
@@ -199,6 +217,59 @@ fn run(args: Arguments<'_>) -> Result<Word, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_environment_is_a_snapshot() {
+        let key = "XBN_TEST_THREAD_ENV".to_owned();
+        let removed = "XBN_TEST_REMOVED_ENV".to_owned();
+        ENVIRONMENT.with(|env| {
+            let mut env = env.borrow_mut();
+            env.insert(
+                key.clone(),
+                EnvironmentChange {
+                    name: key.clone(),
+                    value: Some("before".into()),
+                },
+            );
+            env.insert(
+                removed.clone(),
+                EnvironmentChange {
+                    name: removed.clone(),
+                    value: None,
+                },
+            );
+        });
+        let snapshot = thread_environment();
+        ENVIRONMENT.with(|env| {
+            env.borrow_mut().get_mut(&key).unwrap().value = Some("after".into());
+        });
+        let child_key = key.clone();
+        std::thread::spawn(move || {
+            install_thread_environment(snapshot);
+            ENVIRONMENT.with(|env| {
+                let mut env = env.borrow_mut();
+                assert_eq!(env[&child_key].value.as_deref(), Some("before"));
+                assert_eq!(env[&removed].value, None);
+                env.get_mut(&child_key).unwrap().value = Some("worker".into());
+            });
+        })
+        .join()
+        .unwrap();
+        ENVIRONMENT.with(|env| {
+            assert_eq!(env.borrow()[&key].value.as_deref(), Some("after"));
+            env.borrow_mut().clear();
+        });
+    }
+
+    #[test]
+    fn worker_clock_uses_process_origin() {
+        xb_start_clock();
+        let origin = START.with(|start| *start);
+        let worker_origin = std::thread::spawn(|| START.with(|start| *start))
+            .join()
+            .unwrap();
+        assert_eq!(origin, worker_origin);
+    }
 
     #[test]
     fn sleep_rounds_up_without_waiting_at_the_boundaries() {

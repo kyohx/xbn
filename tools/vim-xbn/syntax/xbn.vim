@@ -18,7 +18,7 @@ syntax match xbnDeclaredFunction /[A-Za-z_][A-Za-z0-9_]*/ contained
 syntax match xbnDeclaredType /[A-Za-z_][A-Za-z0-9_]*/ contained
 syntax keyword xbnBuiltin print
 syntax keyword xbnType int float bool byte str bytes dict set stream
-syntax keyword xbnException Error FileError NetworkError ProcessError ValueError IndexError KeyError ZeroDivisionError OverflowError EOFError AssertionError
+syntax keyword xbnException Error FileError NetworkError ProcessError ValueError IndexError KeyError ZeroDivisionError OverflowError EOFError AssertionError TimeoutError ResourceLimitError
 syntax keyword xbnBoolean true false
 syntax keyword xbnNull null
 syntax keyword xbnOperator not and or

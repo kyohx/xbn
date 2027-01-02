@@ -10,6 +10,7 @@ pub struct LocalId(pub u32);
 
 #[derive(Debug)]
 pub struct HirProgram {
+    pub uses_threads: bool,
     pub libraries: LibraryLinkage,
     pub functions: Vec<HirFunction>,
     pub entry: FunctionId,

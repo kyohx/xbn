@@ -216,9 +216,18 @@ fn call_slot(
 fn load_gc_work(
     builder: &mut FunctionBuilder,
     pointer: cranelift_codegen::ir::Type,
-    has_work: cranelift_codegen::ir::GlobalValue,
+    has_work: (
+        Option<cranelift_codegen::ir::GlobalValue>,
+        Option<cranelift_codegen::ir::FuncRef>,
+    ),
 ) -> Value {
-    let address = builder.ins().symbol_value(pointer, has_work);
+    if let Some(local) = has_work.1 {
+        let call = builder.ins().call(local, &[]);
+        return builder.inst_results(call)[0];
+    }
+    let address = builder
+        .ins()
+        .symbol_value(pointer, has_work.0.expect("legacy global GC flag"));
     builder
         .ins()
         .atomic_load(pointer, MemFlagsData::trusted(), address)
@@ -242,7 +251,10 @@ fn define_body<'a>(
     let release = module.declare_func_in_func(runtime_ids.release, func);
     let gc = runtime_ids.gc.as_ref().map(|gc| {
         (
-            module.declare_data_in_func(gc.has_work, func),
+            (
+                gc.has_work.map(|id| module.declare_data_in_func(id, func)),
+                gc.local_pending.map(|id| module.declare_func_in_func(id, func)),
+            ),
             module.declare_func_in_func(gc.safe_point, func),
         )
     });

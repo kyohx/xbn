@@ -72,9 +72,24 @@ linked_functions=$(awk '$NF ~ /^xb_fn_[0-9]+$/ && $7 != "UND" { count++ } END { 
 test "$object_functions" -gt "$linked_functions"
 test "$linked_functions" -ge 1
 
+# A program without thread operations must not retain the concrete resource
+# destructors. Generic RawVec symbols may have aliases for other element
+# types at the same address; do not mistake them for thread runtime code.
+awk '$4 == "FUNC" && $7 != "UND" &&
+    ($NF ~ /^xb_thread_(op|finish_main)$/ ||
+     $NF ~ /7managed7threads.*5Right5close/ ||
+     $NF ~ /9drop_glue.*7managed7threads(8Receiver|5Queue|7Outcome)/ ||
+     $NF ~ /9drop_glue.*7managed15thread_transfer(8JsonNode|4Node|5Graph)/ ||
+     $NF ~ /3Arc.*7managed(7threads(6Shared|6Worker)|15thread_transfer5Graph).*9drop_slow/) {
+    print "Unused thread resource processing remains:", $NF > "/dev/stderr"
+    retained = 1
+} END { exit retained }' "$workdir/function-sections-exe-symbols"
+
 build() {
     standalone_build "$1" -o "$workdir/program"
 }
 . ./tests/linux-stdlib.sh
 . ./tests/standalone-execution.sh
+python=$(command -v python3)
+env -u XBN_RUNTIME PATH=/nonexistent "$python" tests/thread-integration.py "$xbn" --standalone
 printf 'Standalone Linux build tests passed\n'

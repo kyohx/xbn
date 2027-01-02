@@ -85,6 +85,12 @@ impl World<'_> {
         let mut codec_index = 0;
         let mut wrapper_index = 0;
         loop {
+            let thread_default = self.instances.borrow_mut().thread_defaults.remove(&functions.len());
+            if let Some(default) = thread_default {
+                let module = default.module;
+                functions.push(self.lower_thread_default(default).map_err(|diagnostic| ProjectDiagnostic { module, diagnostic })?);
+                continue;
+            }
             if let Some(nested) = self.instances.borrow_mut().nested.remove(&functions.len()) {
                 functions.push(nested);
                 continue;

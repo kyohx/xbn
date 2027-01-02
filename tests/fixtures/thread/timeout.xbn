@@ -1,0 +1,104 @@
+import thread
+import test
+import system
+
+func blocked(rx: thread.Receiver[int]) -> int
+    return rx.receive()
+endfunc
+func fail(rx: thread.Receiver[int]) -> int
+    rx.receive()
+    throw KeyError("worker")
+endfunc
+func main()
+    let ch = thread.channel[int](1)
+    let tx = ch.take_sender()
+    let rx = ch.take_receiver()
+    let h = thread.spawn(blocked, rx)
+    rx.close()
+    for invalid in [-1.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 18446744073709551616.0]
+        try
+            h.join(timeout=invalid)
+            test.assert(false, "invalid join")
+        catch e: ValueError
+        endtry
+    next
+    try
+        h.join(timeout=0.0)
+        test.assert(false, "join did not timeout")
+    catch e: TimeoutError
+        test.assert(h.state() == thread.State.Running)
+    endtry
+    let start = system.monotonic_ns()
+    try
+        h.join(timeout=0.015625)
+        test.assert(false, "join did not timeout")
+    catch e: Error
+        test.assert(system.monotonic_ns() - start >= 15625000)
+    endtry
+    test.assert_equal(thread.count(), 1)
+    tx.send(7, timeout=0.0)
+    test.assert_equal(h.join(timeout=5.0), 7)
+    test.assert(h.state() == thread.State.Completed)
+    let local = thread.channel[int](1)
+    let send = local.take_sender()
+    let receive = local.take_receiver()
+    for invalid in [-1.0, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 18446744073709551616.0]
+        try
+            send.send(9, timeout=invalid)
+            test.assert(false, "invalid send")
+        catch e: ValueError
+        endtry
+        try
+            receive.receive(timeout=invalid)
+            test.assert(false, "invalid receive")
+        catch e: ValueError
+        endtry
+    next
+    try
+        receive.receive(timeout=0.0)
+        test.assert(false, "empty receive")
+    catch e: TimeoutError
+    endtry
+    send.send(1, timeout=0.0)
+    try
+        send.send(2, timeout=0.0)
+        test.assert(false, "full send")
+    catch e: TimeoutError
+    endtry
+    start = system.monotonic_ns()
+    try
+        send.send(3, timeout=0.015625)
+        test.assert(false, "full send waited incorrectly")
+    catch e: TimeoutError
+        test.assert(system.monotonic_ns() - start >= 15625000)
+    endtry
+    test.assert_equal(receive.receive(timeout=0.0), 1)
+    start = system.monotonic_ns()
+    try
+        receive.receive(timeout=0.015625)
+        test.assert(false, "timeout message was queued")
+    catch e: TimeoutError
+        test.assert(system.monotonic_ns() - start >= 15625000)
+    endtry
+    let bad = thread.spawn(fail, receive)
+    receive.close()
+    try
+        bad.join(timeout=0.0)
+        test.assert(false, "unexpected completion")
+    catch e: TimeoutError
+    endtry
+    send.send(8)
+    try
+        bad.join(timeout=5.0)
+        test.assert(false, "worker exception missing")
+    catch e: KeyError
+        test.assert(bad.state() == thread.State.Failed)
+    endtry
+    try
+        bad.join(timeout=0.0)
+        test.assert(false, "worker exception consumed twice")
+    catch e: ValueError
+    endtry
+    test.assert_equal(thread.count(), 0)
+    print("timeout ok")
+endfunc

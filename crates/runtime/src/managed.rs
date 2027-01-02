@@ -8,6 +8,8 @@ mod ownership;
 mod standard;
 mod streams;
 mod text_bytes;
+mod threads;
+mod thread_transfer;
 
 use text_bytes::{Text, byte};
 
@@ -50,6 +52,9 @@ enum Object {
     UdpSocket(Option<std::net::UdpSocket>),
     OpaqueNative(library_sdk::OpaqueNative),
     NativeStream(library_sdk::NativeStream),
+    // These leaf payloads use typed vtables so the ordinary allocation drop
+    // path does not keep the unused thread runtime alive at link time.
+    ThreadResource(threads::Resource),
 }
 
 fn object(value: Object) -> Word {

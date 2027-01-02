@@ -1,0 +1,36 @@
+import thread
+import words
+import counts
+import test
+import system
+import env
+import files
+import path
+
+let kept: thread.Sender[int]? = null
+
+struct Job
+    gate: thread.Receiver[int]
+    directory: str
+endstruct
+
+func worker(job: Job)
+    words.tls_gate(job.directory)
+    try
+        job.gate.receive()
+    catch e: EOFError
+        print(words.decorate("worker"))
+    endtry
+    files.write_text(path.join(job.directory, "before-thread-exit"), "done")
+endfunc
+
+func main()
+    let directory = env.args()[0]
+    files.write_text(path.join(directory, "tls-release"), "release")
+    let ch = thread.channel[int](1)
+    kept = ch.take_sender()
+    let rx = ch.take_receiver()
+    thread.spawn(worker, Job(rx, directory))
+    rx.close()
+    print("main")
+endfunc

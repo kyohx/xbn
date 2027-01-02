@@ -80,6 +80,9 @@ pub(crate) fn resolve(modules: &[Module<'_>]) -> Result<Vec<SelectedNames>, Proj
                                 .filter(|ty| ty.module() == standard)
                                 .map(|ty| ty.name()),
                         )
+                        .chain(xb_syntax::ThreadType::ALL.into_iter()
+                            .filter(|_| standard == xb_abi::standard::Module::Thread)
+                            .map(xb_syntax::ThreadType::name))
                         .map(|name| (name, true))
                         .collect()
                 } else {
