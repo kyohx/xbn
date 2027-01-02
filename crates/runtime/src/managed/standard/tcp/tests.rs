@@ -539,7 +539,7 @@ fn tcp_failed_graph_or_closed_alias_preserves_other_owners() {
     let record = Handle::new(Object::Record(vec![
         Value::Ref(handle.clone()),
         Value::Ref(handle.clone()),
-        Value::Ref(Handle::new(Object::TcpListener(None))),
+        Value::Ref(Handle::new(Object::File(None))),
     ]));
     use super::super::super::thread_transfer::Graph;
     assert!(matches!(

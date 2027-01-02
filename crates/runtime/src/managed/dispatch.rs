@@ -142,8 +142,8 @@ pub(super) unsafe fn execute(operation: Operation, args: &[Word], pending: *mut 
                 .thread_ref::<standard::TcpConnection>()
                 .map(standard::TcpConnection::closed)
                 .or_else(|| value.thread_ref::<standard::UdpEndpoint>().map(standard::UdpEndpoint::closed))
+                .or_else(|| value.thread_ref::<standard::TcpListenerResource>().map(standard::TcpListenerResource::closed))
                 .ok_or(VALUE_ERROR)?,
-            Object::TcpListener(socket) => socket.is_none(),
             _ => return Err(VALUE_ERROR),
         })),
         Operation::OptionalValue => {

@@ -1,0 +1,84 @@
+' 二つの受付ワーカーで8件の平方計算を処理するローカルTCPサーバー。
+import net
+import thread
+
+' 1バイトの数字（ASCII 0〜9）を送り、平方値を1バイトで受け取る。
+struct Request
+    port: int
+    number: int
+endstruct
+
+' クライアントとの通信だけを担当する。無効な要求や切断は処理できない。
+func handle_client(peer: net.TcpStream) -> bool
+    with active = peer
+        let data = net.tcp_read(active, 1)
+        if len(data) != 1 then
+            return false
+        endif
+        let n = int(data[0]) - 48
+        if n < 0 or n > 9 then
+            return false
+        endif
+        let reply = b"0"
+        reply[0] = byte(n * n)
+        net.tcp_write(active, reply)
+        return true
+    endwith
+endfunc
+
+' 同じリスナーで受付を繰り返す。個別接続の故障は次の受付を妨げない。
+func serve(listener: net.TcpListener) -> int
+    let completed = 0
+    while true
+        try
+            let peer = net.tcp_accept(listener)
+            try
+                if handle_client(peer) then
+                    completed += 1
+                endif
+            catch error: NetworkError
+                ' この接続だけが失敗した。リスナーは使い続ける。
+            endtry
+        catch error: NetworkError
+            if listener.is_closed() then
+                break
+            endif
+            throw error
+        endtry
+    endwhile
+    return completed
+endfunc
+
+' 独立したクライアントとして要求を送り、計算結果を返す。
+func square(request: Request) -> int
+    with peer = net.tcp_connect("127.0.0.1", request.port)
+        let data = b"0"
+        data[0] = byte(48 + request.number)
+        net.tcp_write(peer, data)
+        let reply = net.tcp_read(peer, 1)
+        if len(reply) != 1 then
+            throw NetworkError("応答がありません")
+        endif
+        return int(reply[0])
+    endwith
+endfunc
+
+func main()
+    with listener = net.tcp_listen("127.0.0.1", 0)
+        let port = net.tcp_local_port(listener)
+        let a = thread.spawn(serve, listener)
+        let b = thread.spawn(serve, listener)
+        let clients: thread.Thread[int][] = []
+        for n = 1 to 8
+            append(clients, thread.spawn(square, Request(port, n)))
+        next
+        let total = 0
+        for client in clients
+            total += client.join(timeout=5.0)
+        next
+        ' 新規受付だけを止める。各ワーカーの配分はOSに任せる。
+        listener.close()
+        let completed = a.join(timeout=5.0) + b.join(timeout=5.0)
+        print(completed, total)
+    endwith
+endfunc

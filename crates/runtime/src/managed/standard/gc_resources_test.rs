@@ -133,7 +133,9 @@ fn loopback_listener_releases_its_port_at_close_last_share_or_cycle_collection()
     for case in CASES {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let resource = Handle::new(Object::TcpListener(Some(listener)));
+        let resource = Handle::new(Object::thread_resource(
+            TcpListenerResource::new(listener).unwrap(),
+        ));
         check_lifetime(
             case,
             resource,

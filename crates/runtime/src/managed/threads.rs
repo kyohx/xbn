@@ -1052,11 +1052,13 @@ mod tests {
         let (socket, _) = listener.accept().unwrap();
         let parent = standard::TcpConnection::new(socket).unwrap();
         let udp = standard::UdpEndpoint::new(std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap()).unwrap();
+        let listener = standard::TcpListenerResource::new(listener).unwrap();
         let shared = parent.clone();
         let shared_udp = udp.clone();
+        let shared_listener = listener.clone();
         std::thread::spawn(move || {
             gc::mark_worker();
-            let graph = Graph::malformed_with_sockets_for_test(shared, shared_udp);
+            let graph = Graph::malformed_with_sockets_for_test(shared, shared_udp, shared_listener);
             let acknowledged = AtomicBool::new(false);
             let failure = WorkerSocketFailure {
                 sockets: graph.socket_refs(),
@@ -1072,15 +1074,17 @@ mod tests {
         }).join().unwrap();
         assert!(!parent.closed());
         assert!(!udp.closed());
+        assert!(!listener.closed());
         // Once start has been acknowledged, an unsuccessful worker has to
         // stop the same shared connection, rather than leaving peers waiting.
         let acknowledged = AtomicBool::new(true);
         drop(WorkerSocketFailure {
-            sockets: vec![parent.downgrade(), udp.downgrade()],
+            sockets: vec![parent.downgrade(), udp.downgrade(), listener.downgrade()],
             acknowledged: &acknowledged,
         });
         assert!(parent.closed());
         assert!(udp.closed());
+        assert!(listener.closed());
         drop(peer);
     }
 

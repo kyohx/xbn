@@ -9,56 +9,37 @@ pub(super) fn dispatch(op: Operation, args: Arguments<'_>) -> Result<Word, i32> 
             let port = port(args.word(1), op != TcpConnect)?;
             let host = args.text(0);
             let address = (&*host, port);
-            let socket = match op {
+            match op {
                 TcpConnect => {
-                    return TcpConnection::object(
-                        TcpStream::connect(address).map_err(network_error)?,
-                    );
+                    TcpConnection::object(TcpStream::connect(address).map_err(network_error)?)
                 }
                 TcpListen => {
-                    Object::TcpListener(Some(TcpListener::bind(address).map_err(network_error)?))
+                    TcpListenerResource::object(TcpListener::bind(address).map_err(network_error)?)
                 }
-                UdpBind => {
-                    return UdpEndpoint::object(UdpSocket::bind(address).map_err(network_error)?);
-                }
+                UdpBind => UdpEndpoint::object(UdpSocket::bind(address).map_err(network_error)?),
                 _ => unreachable!(),
-            };
-            Ok(object(socket))
+            }
         }
         TcpRead | TcpWrite => tcp::dispatch(op, args),
         TcpClose | UdpClose => {
-            match &mut *args.get_mut(0) {
-                value @ Object::ThreadResource(_) if op == TcpClose => {
-                    value
-                        .thread_ref::<TcpConnection>()
-                        .ok_or(VALUE_ERROR)?
-                        .close();
+            let value = args.get(0);
+            if op == TcpClose {
+                if let Some(stream) = value.thread_ref::<TcpConnection>() {
+                    stream.close();
+                } else if let Some(listener) = value.thread_ref::<TcpListenerResource>() {
+                    listener.close();
+                } else {
+                    return Err(VALUE_ERROR);
                 }
-                Object::TcpListener(listener) => {
-                    listener.take();
-                }
-                value @ Object::ThreadResource(_) if op == UdpClose => {
-                    value.thread_ref::<UdpEndpoint>().ok_or(VALUE_ERROR)?.close();
-                }
-                _ => unreachable!(),
+            } else {
+                value
+                    .thread_ref::<UdpEndpoint>()
+                    .ok_or(VALUE_ERROR)?
+                    .close();
             }
             Ok(0)
         }
-        TcpAccept | TcpLocalPort => {
-            let target = args.get(0);
-            let Object::TcpListener(listener) = &*target else {
-                unreachable!()
-            };
-            let listener = listener.as_ref().ok_or(NETWORK_ERROR)?;
-            if op == TcpAccept {
-                let (stream, _) = listener.accept().map_err(network_error)?;
-                TcpConnection::object(stream)
-            } else {
-                Ok(Word::from(
-                    listener.local_addr().map_err(network_error)?.port(),
-                ))
-            }
-        }
+        TcpAccept | TcpAcceptTimeout | TcpLocalPort => listener::dispatch(op, args),
         UdpLocalPort | UdpSend | UdpRecv => udp::dispatch(op, args),
         _ => Err(VALUE_ERROR),
     }

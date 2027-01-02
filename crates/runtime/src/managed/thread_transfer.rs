@@ -103,6 +103,7 @@ enum Node {
     Receiver(Receiver),
     TcpConnection(standard::TcpConnection),
     UdpEndpoint(standard::UdpEndpoint),
+    TcpListener(standard::TcpListenerResource),
 }
 
 pub(super) struct Graph {
@@ -173,6 +174,8 @@ impl Encoder {
                     Node::TcpConnection(socket.clone())
                 } else if let Some(socket) = v.thread_ref::<standard::UdpEndpoint>() {
                     Node::UdpEndpoint(socket.clone())
+                } else if let Some(listener) = v.thread_ref::<standard::TcpListenerResource>() {
+                    Node::TcpListener(listener.clone())
                 } else {
                     return Err(VALUE_ERROR);
                 }
@@ -191,6 +194,7 @@ impl Graph {
             .filter_map(|(node, _)| match node {
                 Node::TcpConnection(socket) => Some(socket.downgrade()),
                 Node::UdpEndpoint(socket) => Some(socket.downgrade()),
+                Node::TcpListener(listener) => Some(listener.downgrade()),
                 _ => None,
             })
             .collect()
@@ -260,6 +264,7 @@ impl Graph {
                 Node::Receiver(r) => Object::thread_resource(r.share()?),
                 Node::TcpConnection(socket) => Object::thread_resource(socket.clone()),
                 Node::UdpEndpoint(socket) => Object::thread_resource(socket.clone()),
+                Node::TcpListener(listener) => Object::thread_resource(listener.clone()),
             };
             heap.handles.push(Handle::new_classified(value, *tracked));
         }
@@ -479,9 +484,9 @@ mod tests {
 
 #[cfg(test)]
 impl Graph {
-    pub(super) fn malformed_with_sockets_for_test(tcp: standard::TcpConnection, udp: standard::UdpEndpoint) -> Self {
+    pub(super) fn malformed_with_sockets_for_test(tcp: standard::TcpConnection, udp: standard::UdpEndpoint, listener: standard::TcpListenerResource) -> Self {
         let mut graph = Self::malformed_for_test();
-        for node in [Node::TcpConnection(tcp), Node::UdpEndpoint(udp)] {
+        for node in [Node::TcpConnection(tcp), Node::UdpEndpoint(udp), Node::TcpListener(listener)] {
             let index = graph.nodes.len();
             graph.nodes.push((node, false));
             let Node::Record(fields) = &mut graph.nodes[0].0 else { unreachable!() };
